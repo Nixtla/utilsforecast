@@ -284,6 +284,21 @@ def test_loss(engine, utils_fn, single_fn):
     np.testing.assert_allclose(actual[models], expected[models])
 
 
+def test_rmae_rejects_polars_nan_baseline():
+    import polars as pl
+
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "y": [2.0, 4.0],
+            "model": [1.0, 3.0],
+            "naive": [1.0, float("nan")],
+        }
+    )
+    with pytest.raises(ValueError, match=r"baseline model \(naive\) contains NaNs"):
+        ufl.rmae(df, ["model"], baseline="naive")
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_wape_equals_nd(engine):
     """WAPE is an alias of ND; both must produce identical results."""
