@@ -495,7 +495,10 @@ def rmae(
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
     """
     df = nw.from_native(df)
-    if df[baseline].is_null().any():
+    baseline_values = df[baseline]
+    if baseline_values.is_null().any() or (
+        baseline_values.dtype.is_float() and baseline_values.is_nan().any()
+    ):
         raise ValueError(f"baseline model ({baseline}) contains NaNs.")
     mae_df = mae(df, models, id_col, target_col, cutoff_col)
     scales = (
