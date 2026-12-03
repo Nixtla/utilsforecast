@@ -629,3 +629,38 @@ def test_fill_gaps_polars_mismatched_bound(ds, start):
     freq = 1 if isinstance(ds[0], int) else "1d"
     with pytest.raises(ValueError):
         fill_gaps(df, freq=freq, start=start)
+
+
+@pytest.mark.parametrize(
+    "freq,ds,expected",
+    [
+        (
+            "QS",
+            ["2020-01-01", "2020-07-01"],
+            ["2020-01-01", "2020-04-01", "2020-07-01"],
+        ),
+        (
+            "2QS",
+            ["2020-01-01", "2021-01-01"],
+            ["2020-01-01", "2020-07-01", "2021-01-01"],
+        ),
+        (
+            "2QE",
+            ["2020-03-31", "2021-03-31"],
+            ["2020-03-31", "2020-09-30", "2021-03-31"],
+        ),
+        (
+            "3QS",
+            ["2020-01-01", "2021-07-01"],
+            ["2020-01-01", "2020-10-01", "2021-07-01"],
+        ),
+    ],
+)
+def test_fill_gaps_pandas_multi_quarter_freq(freq, ds, expected):
+    # 2QS steps by two quarters, like polars' "2q"
+    df = pd.DataFrame(
+        {"unique_id": ["a", "a"], "ds": pd.to_datetime(ds), "y": [1.0, 2.0]}
+    )
+    filled = fill_gaps(df, freq=freq)
+    assert filled["ds"].dt.strftime("%Y-%m-%d").tolist() == expected
+    assert filled["y"].notna().sum() == 2
