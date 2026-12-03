@@ -97,7 +97,10 @@ def _create_train_with_cutoffs(
 
     if cutoff_col in group_cols:
         cutoffs_df = nw.from_native(df).select(*group_cols).unique()
-        train_df = train_df.join(cutoffs_df, on=id_col, how="inner").filter(
+        # a train_df that already has one window per cutoff is matched on the
+        # cutoff too; joining on the id alone repeated every row once per cutoff
+        on = [id_col, cutoff_col] if cutoff_col in train_df.columns else id_col
+        train_df = train_df.join(cutoffs_df, on=on, how="inner").filter(
             nw.col(time_col) <= nw.col(cutoff_col)
         )
 

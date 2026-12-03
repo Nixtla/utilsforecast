@@ -732,3 +732,41 @@ def test_tweedie_deviance_vs_sklearn(power):
         ufl.tweedie_deviance(df, ["model"], power=power)["model"].iloc[0],
         sklearn_metrics.mean_tweedie_deviance(y, pred, power=power),
     )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("metric", ["mase", "msse", "rmsse"])
+def test_scaled_losses_with_one_train_window_per_cutoff(engine, metric):
+    # cross-validation forecasts and a train_df that already holds each
+    # cutoff's own training window (rows up to that cutoff, tagged with it)
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "ds": [4, 5],
+            "cutoff": [3, 4],
+            "y": [40.0, 50.0],
+            "model": [30.0, 40.0],
+        }
+    )
+    train_df = pd.DataFrame(
+        {
+            "unique_id": ["a"] * 7,
+            "ds": [1, 2, 3, 1, 2, 3, 4],
+            "cutoff": [3, 3, 3, 4, 4, 4, 4],
+            "y": [10.0, 20.0, 30.0, 10.0, 20.0, 30.0, 40.0],
+        }
+    )
+    plain_train_df = train_df[train_df["cutoff"] == 4].drop(columns="cutoff")
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        df, train_df, plain_train_df = map(pl.from_pandas, (df, train_df, plain_train_df))
+    fn = getattr(ufl, metric)
+    with_windows = nw.from_native(fn(df, ["model"], seasonality=1, train_df=train_df))
+    without_windows = nw.from_native(
+        fn(df, ["model"], seasonality=1, train_df=plain_train_df)
+    )
+    # every window has steps of 10, so the scale is the same either way
+    np.testing.assert_allclose(
+        with_windows.sort("cutoff")["model"].to_numpy(),
+        without_windows.sort("cutoff")["model"].to_numpy(),
+    )
