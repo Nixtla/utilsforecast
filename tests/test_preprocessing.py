@@ -658,9 +658,51 @@ def test_fill_gaps_polars_mismatched_bound(ds, start):
 )
 def test_fill_gaps_pandas_multi_quarter_freq(freq, ds, expected):
     # 2QS steps by two quarters, like polars' "2q"
+    try:
+        pd.tseries.frequencies.to_offset("QE")
+    except ValueError:
+        # older pandas spells quarter end as "Q"
+        freq = freq.replace("QE", "Q")
     df = pd.DataFrame(
         {"unique_id": ["a", "a"], "ds": pd.to_datetime(ds), "y": [1.0, 2.0]}
     )
     filled = fill_gaps(df, freq=freq)
     assert filled["ds"].dt.strftime("%Y-%m-%d").tolist() == expected
     assert filled["y"].notna().sum() == 2
+
+
+@pytest.mark.parametrize(
+    "freq,ds_a,ds_b,expected_a,expected_b",
+    [
+        (
+            "2D",
+            ["2020-01-01", "2020-01-03"],
+            ["2020-01-02", "2020-01-04"],
+            ["2020-01-01", "2020-01-03"],
+            ["2020-01-02", "2020-01-04"],
+        ),
+        (
+            "2QS",
+            ["2020-01-01", "2021-01-01"],
+            ["2020-04-01", "2021-04-01"],
+            ["2020-01-01", "2020-07-01", "2021-01-01"],
+            ["2020-04-01", "2020-10-01", "2021-04-01"],
+        ),
+    ],
+)
+def test_fill_gaps_pandas_offset_series_stop_at_global_end(
+    freq, ds_a, ds_b, expected_a, expected_b
+):
+    # series b is one step unit later than series a and sets the global end
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a", "b", "b"],
+            "ds": pd.to_datetime(ds_a + ds_b),
+            "y": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
+    filled = fill_gaps(df, freq=freq)
+    by_id = filled.groupby("unique_id")["ds"]
+    assert by_id.get_group("a").dt.strftime("%Y-%m-%d").tolist() == expected_a
+    assert by_id.get_group("b").dt.strftime("%Y-%m-%d").tolist() == expected_b
+    assert filled["y"].notna().sum() == 4
