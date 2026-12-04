@@ -173,7 +173,7 @@ def id_time_grid(
             # hours are represented as 'h' in numpy
             freq = "h"
         elif isinstance(offset.base, (pd.offsets.QuarterBegin, pd.offsets.QuarterEnd)):
-            n = 3
+            n *= 3
             freq = "M"
         elif isinstance(offset.base, (pd.offsets.YearBegin, pd.offsets.YearEnd)):
             freq = "Y"
@@ -205,11 +205,14 @@ def id_time_grid(
         delta = freq
     times_by_id = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
     starts = _determine_bound(start, freq, times_by_id, "min")
-    ends = _determine_bound(end, freq, times_by_id, "max") + delta
-    sizes = ((ends - starts) / delta).astype(np.int64)
-    times = np.hstack(
-        [np.arange(start, end, delta) for start, end in zip(starts, ends)]
-    )
+    ends = _determine_bound(end, freq, times_by_id, "max")
+    # Stop at the bound itself. With a step larger than one unit, a series whose
+    # timestamps are offset from the series that sets a global bound would
+    # otherwise get a point past the bound, and a size that disagrees with its range.
+    unit = np.timedelta64(1, freq) if isinstance(freq, str) else 1
+    ranges = [np.arange(start, end + unit, delta) for start, end in zip(starts, ends)]
+    sizes = [len(r) for r in ranges]
+    times = np.hstack(ranges)
     uids = np.repeat(times_by_id.index, sizes)
     if isinstance(freq, str):
         if isinstance(offset.base, pd.offsets.BusinessDay):
