@@ -629,3 +629,51 @@ def test_fill_gaps_polars_mismatched_bound(ds, start):
     freq = 1 if isinstance(ds[0], int) else "1d"
     with pytest.raises(ValueError):
         fill_gaps(df, freq=freq, start=start)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "ds, freq, end, expected",
+    [
+        # each serie stays on its own grid and never goes past `end`
+        (
+            [0, 2, 6, 1, 5],
+            2,
+            "global",
+            {"a": [0, 2, 4, 6], "b": [1, 3, 5]},
+        ),
+        (
+            [0, 2, 6, 1, 5],
+            2,
+            8,
+            {"a": [0, 2, 4, 6, 8], "b": [1, 3, 5, 7]},
+        ),
+        (
+            pd.to_datetime(
+                ["2020-01-01", "2020-01-03", "2020-01-07", "2020-01-02", "2020-01-06"]
+            ),
+            "2D",
+            "global",
+            {
+                "a": pd.to_datetime(
+                    ["2020-01-01", "2020-01-03", "2020-01-05", "2020-01-07"]
+                ),
+                "b": pd.to_datetime(["2020-01-02", "2020-01-04", "2020-01-06"]),
+            },
+        ),
+    ],
+)
+def test_fill_gaps_multi_step_freq_different_offsets(engine, ds, freq, end, expected):
+    df = pd.DataFrame(
+        {"unique_id": ["a", "a", "a", "b", "b"], "ds": ds, "y": np.arange(5.0)}
+    )
+    if engine == "polars":
+        df = pl.from_pandas(df)
+        if isinstance(freq, str):
+            freq = freq.lower()
+    res = fill_gaps(df, freq=freq, end=end)
+    if engine == "polars":
+        res = res.to_pandas()
+    for uid, times in expected.items():
+        assert res.loc[res["unique_id"] == uid, "ds"].tolist() == list(times)
+    assert res["y"].notna().sum() == 5
