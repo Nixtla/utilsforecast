@@ -48,3 +48,10 @@ def test_evaluate_metric_names_match_snapshot(engine, case, agg_fn):
 
 def test_signatures_snapshot_exists():
     assert (SNAP / "signatures.json").exists()
+
+
+def test_polars_missing_frame_has_nan_not_null():
+    df, _ = _cases["polars"]["missing_cutoff"]
+    for col in ("y", "m1"):
+        assert df[col].is_nan().sum() == 1
+        assert df[col].null_count() == 0

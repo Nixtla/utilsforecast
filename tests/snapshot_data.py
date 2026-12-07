@@ -65,7 +65,11 @@ def snapshot_cases(engine):
     cases = _pandas_cases()
     if engine == "polars":
         cases = {
-            k: (pl.from_pandas(df), pl.from_pandas(tr)) for k, (df, tr) in cases.items()
+            k: (
+                pl.from_pandas(df, nan_to_null=False),
+                pl.from_pandas(tr, nan_to_null=False),
+            )
+            for k, (df, tr) in cases.items()
         }
     return cases
 
@@ -146,12 +150,16 @@ def _enc(v):
     return str(v)
 
 
-def describe(out):
-    """Snapshot record of a result frame; row order is preserved."""
+# polars row order varies run to run for these (unordered group_by): sort by keys
+UNORDERED_POLARS = {"mqloss"}
+
+
+def describe(out, sort=False):
+    """Snapshot record of a result frame; row order is preserved unless `sort`."""
     is_pl = isinstance(out, pl.DataFrame)
-    if is_pl:
-        # polars mqloss row order varies run to run (unordered group_by): sort by keys
-        out = out.sort([c for c in ("unique_id", "cutoff") if c in out.columns])
+    if is_pl and sort:
+        keys = [c for c in ("unique_id", "cutoff") if c in out.columns]
+        out = out.sort(keys, maintain_order=True)
     cols = list(out.columns)
     data = out.to_dict(as_series=False) if is_pl else out.to_dict("list")
     rec = {
@@ -163,15 +171,15 @@ def describe(out):
     return rec
 
 
-def _safe(fn):
+def _safe(fn, sort=False):
     try:
-        return describe(fn())
+        return describe(fn(), sort)
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
 def metric_record(name, df, train):
-    return _safe(lambda: METRIC_CALLS[name](df, train))
+    return _safe(lambda: METRIC_CALLS[name](df, train), name in UNORDERED_POLARS)
 
 
 def names_record(df, train, agg_fn):
