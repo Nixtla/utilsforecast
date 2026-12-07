@@ -960,9 +960,10 @@ def test_volatility_pairs_across_a_missing_cutoff(engine):
         import polars as pl
 
         df = pl.from_pandas(df)
-    # no series has cutoff 2, so there is no gap against the other series to warn about
-    fpc = ufl.forecast_percentage_change(df, ["model"])
-    ev = ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
+    with pytest.warns(UserWarning, match=r"not evenly spaced for 1 series .*'id0'"):
+        fpc = ufl.forecast_percentage_change(df, ["model"])
+    with pytest.warns(UserWarning, match="not evenly spaced"):
+        ev = ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
     fpc = volatility_to_pandas(fpc, engine)
     ev = volatility_to_pandas(ev, engine)
     assert fpc["cutoff"].tolist() == ev["cutoff"].tolist() == [0, 1, 3]
@@ -981,6 +982,23 @@ def test_volatility_warns_for_series_missing_a_cutoff(engine):
 
         df = pl.from_pandas(df)
     with pytest.warns(UserWarning, match=r"not evenly spaced for 1 series .*'id1'"):
+        ufl.forecast_percentage_change(df, ["model"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("n_series", [1, 2])
+def test_volatility_warns_when_all_series_miss_a_cutoff(engine, n_series):
+    # 4 windows minus cutoff 2: steps are 1, 2, 1 for every serie
+    full = volatility_df("pandas", [[10.0, 10.0]] * 4, h=2, y=10.0)
+    full = full[full["cutoff"] != 2]
+    df = pd.concat(
+        [full.assign(unique_id=f"id{i}") for i in range(n_series)], ignore_index=True
+    )
+    if engine == "polars":
+        import polars as pl
+
+        df = pl.from_pandas(df)
+    with pytest.warns(UserWarning, match=rf"not evenly spaced for {n_series} series"):
         ufl.forecast_percentage_change(df, ["model"])
 
 

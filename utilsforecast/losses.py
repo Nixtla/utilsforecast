@@ -1313,8 +1313,8 @@ def _consecutive_forecast_pairs(
             _fcd=nw.col(cutoff_col).rank(method="dense").over(id_col).cast(nw.Int64)
         )
     )
-    _warn_uneven_cutoffs(cutoffs, id_col=id_col, cutoff_col=cutoff_col)
     df = df.join(cutoffs, on=[id_col, cutoff_col])
+    _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
     before = df.select(id_col, time_col, "_fcd", target_col, *models)
     update = df.select(
         id_col,
@@ -1333,19 +1333,28 @@ def _consecutive_forecast_pairs(
     return pairs, cutoffs.select(cutoff_col, id_col)
 
 
-def _warn_uneven_cutoffs(cutoffs: nw.DataFrame, id_col: str, cutoff_col: str) -> None:
-    """Warn about series that skip a cutoff other series have, e.g. a missing window."""
-    cutoffs = cutoffs.with_columns(
-        _gcd=nw.col(cutoff_col).rank(method="dense").cast(nw.Int64)
-    )
-    previous = cutoffs.select(
+def _warn_uneven_cutoffs(
+    df: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, time_col: str, cutoff_col: str
+) -> None:
+    """Warn about series with a revision spanning more steps than the smallest in `df`.
+
+    A step is the number of forecast periods between consecutive cutoffs of a serie.
+    A single gap in a run where every serie shares it cannot be detected.
+    """
+    following = cutoffs.select(
         id_col,
-        (nw.col("_fcd") + 1).alias("_fcd"),
-        nw.col("_gcd").alias("_previous_gcd"),
+        (nw.col("_fcd") - 1).alias("_fcd"),
+        nw.col(cutoff_col).alias("_next_cutoff"),
+    )
+    steps = (
+        cutoffs.join(following, on=[id_col, "_fcd"])
+        .join(df.select(id_col, time_col, cutoff_col), on=[id_col, cutoff_col])
+        .filter(nw.col(time_col) <= nw.col("_next_cutoff"))
+        .group_by(id_col, "_fcd")
+        .agg(nw.col(time_col).count().alias("_step"))
     )
     gaps = (
-        cutoffs.join(previous, on=[id_col, "_fcd"])
-        .filter(nw.col("_gcd") - nw.col("_previous_gcd") > 1)
+        steps.filter(nw.col("_step") > steps["_step"].min())
         .select(id_col)
         .unique()
         .sort(id_col)
