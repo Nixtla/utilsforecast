@@ -315,7 +315,6 @@ class _Output:
     prefix: str
 
     def col(self, part: str) -> str:
-        """Internal column of this output: a component or a bookkeeping column."""
         return f"{self.prefix}{part}"
 
 
@@ -326,7 +325,6 @@ def _run(
     ctx: Ctx,
     params: Mapping[str, Any],
 ) -> IntoDataFrameT:
-    """Run one loss on `df`: one row per `[cutoff, id]`, one column per output."""
     if isinstance(loss, _FunctionLoss):
         return loss._apply(df, models, ctx, params)
 
@@ -364,7 +362,6 @@ def _run(
 def _prediction_cols(
     loss: Loss, models: Any, params: Mapping[str, Any]
 ) -> dict[str, list[str]]:
-    """Output name -> prediction columns, per `input_kind`."""
     kind = loss.input_kind
     if kind == "point":
         return {m: [m] for m in models}
@@ -381,11 +378,6 @@ def _prediction_cols(
 def _cast_inputs(
     frame: nw.DataFrame, target: list[str], outputs: list[_Output]
 ) -> nw.DataFrame:
-    """Make every input a float column where null is the only missing value.
-
-    Non-float inputs become Float64 (float32 stays float32) and NaN becomes
-    null, so both backends agree on what is missing.
-    """
     inputs = list(target)
     for out in outputs:
         inputs += [c for c in out.pred_cols if c not in inputs]
@@ -400,7 +392,6 @@ def _cast_inputs(
 
 
 def _revision_keys(frame: nw.DataFrame, ctx: Ctx) -> nw.DataFrame:
-    """Every `(cutoff, id)` of the input, taken before `_prepare` drops some."""
     if ctx.cutoff_col not in frame.columns:
         raise ValueError(
             f"Forecast volatility compares forecasts across cutoffs, but `df` has "
@@ -418,12 +409,6 @@ def _compute_rows(
     ctx: Ctx,
     params: Mapping[str, Any],
 ) -> tuple[nw.DataFrame, dict[str, list[str]]]:
-    """`_rows` of every output, plus a flag for the rows with a missing input.
-
-    Returns the rows and the component names of each output. The flag reads the
-    declared inputs, not the components, because a comparison such as
-    `y <= hi` hides a missing `y`.
-    """
     y = nw.col(ctx.target_col)
     row_params = {**params, "zero_division": ctx.zero_division}
     exprs = []
@@ -447,11 +432,6 @@ def _compute_rows(
 def _mask_missing_rows(
     rows: nw.DataFrame, outputs: list[_Output], components: dict[str, list[str]]
 ) -> nw.DataFrame:
-    """Null every component of a missing row and flag each row valid / missing.
-
-    A row is missing when one of its inputs is, or when a component came out
-    null or NaN (e.g. a zero denominator without `zero_division`).
-    """
     schema = rows.schema
     exprs = []
     for out in outputs:
@@ -479,7 +459,6 @@ def _aggregate(
     components: dict[str, list[str]],
     group_cols: list[str],
 ) -> nw.DataFrame:
-    """Per group: `agg` (mean or sum) of each component, and the row counts."""
     exprs = []
     for out in outputs:
         for component in components[out.name]:
@@ -497,11 +476,6 @@ def _finalize_outputs(
     ctx: Ctx,
     params: Mapping[str, Any],
 ) -> nw.DataFrame:
-    """`_finalize` of every output, null where the missing-values rule says so.
-
-    A group needs one valid row to have a value (so a sum over nothing is null,
-    not 0); with `skipna=False` it also needs to have no missing row.
-    """
     exprs = []
     for out in outputs:
         g = Agg(out.prefix, ctx)
@@ -603,7 +577,6 @@ class _FunctionLoss(Loss):
         raise NotImplementedError("function losses run as a whole frame")
 
     def _apply(self, df: Any, models: Any, ctx: Ctx, params: Mapping[str, Any]):
-        """Call `fn` with the arguments it declared, then sort its output."""
         kwargs = {
             **params,
             "df": df,
@@ -628,7 +601,6 @@ class _FunctionLoss(Loss):
 
 
 def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
-    """`[cutoff, id]` for cross-validation output, `[id]` otherwise."""
     if cutoff_col in df.columns:
         return [cutoff_col, id_col]
     return [id_col]
@@ -642,7 +614,6 @@ def _check_toggles(loss: Loss, skipna: Any, zero_division: Any) -> None:
 
 
 def _first_passed(call_value: Any, constructor_value: Any, default: Any) -> Any:
-    """The call-time value, else the constructor's, else the default."""
     if call_value is not _DEFAULT:
         return call_value
     if constructor_value is not _DEFAULT:
@@ -651,7 +622,6 @@ def _first_passed(call_value: Any, constructor_value: Any, default: Any) -> Any:
 
 
 def _pred_exprs(kind: str, cols: list[str]) -> Any:
-    """The `pred` argument of `_rows` for one output, shaped by `input_kind`."""
     exprs = [nw.col(c) for c in cols]
     if kind == "quantiles":
         return exprs
@@ -665,7 +635,6 @@ def _any_true(flags: list[nw.Expr]) -> nw.Expr:
 
 
 def _train_windows(df: nw.DataFrame, ctx: Ctx) -> nw.DataFrame:
-    """`train_df` sorted by time, cut into one window per `(id, cutoff)` of `df`."""
     train = nw.from_native(ctx.train_df, eager_only=True)
     df_ids = set(df[ctx.id_col].unique().to_list())
     train_ids = set(train[ctx.id_col].unique().to_list())
