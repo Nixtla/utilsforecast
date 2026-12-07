@@ -100,4 +100,3 @@ show_missing = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--cov utilsforecast -vv"
-markers = ["missing_snapshot: snapshot of outputs on data with NaN/zeros (regenerable)"]
