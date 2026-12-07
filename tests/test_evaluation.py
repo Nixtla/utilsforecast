@@ -707,6 +707,11 @@ def test_losses_match_reference_implementation(setup_series, setup_models):
     reason="does not work on pandas >= 3.0",
 )
 def test_distributed_evaluate(setup_series):
+    import test_loss_engine
+    from pyspark import cloudpickle
+
+    # spark workers cannot import test modules: ship the test losses by value
+    cloudpickle.register_pickle_by_value(test_loss_engine)
     level = [80, 95]
     spark = SparkSession.builder.getOrCreate()
     spark.sparkContext.setLogLevel("FATAL")
@@ -719,9 +724,10 @@ def test_distributed_evaluate(setup_series):
     dask_df = dd.from_pandas(setup_series, npartitions=2)
     spark_df = spark.createDataFrame(setup_series).repartition(2)
     for distributed_df, use_train in product([dask_df, spark_df], [True, False]):
-        distr_metrics = [rmse, mae]
+        distr_metrics = [rmse, mae, _AbsError()]
         if use_train:
             distr_metrics.append(partial(mase, seasonality=7))
+            distr_metrics.append(partial(_Mase(), seasonality=7))
             local_train = setup_series
             distr_train = distributed_df
         else:
@@ -1517,3 +1523,205 @@ def test_plot_pareto_2d_polars():
 
     import matplotlib.pyplot as plt
     plt.close("all")
+
+
+# ========================================
+# Loss metrics, deprecation and agg_by
+# ========================================
+
+import warnings  # noqa: E402
+
+from test_loss_engine import _AbsError, _Fpc, _Mase  # noqa: E402
+
+from utilsforecast.losses import Loss  # noqa: E402
+
+
+def _assert_frame_equal(engine, result, expected):
+    if engine == "pandas":
+        pd.testing.assert_frame_equal(result, expected)
+    else:
+        pl.testing.assert_frame_equal(result, expected)
+
+
+def _overlapping_cv(engine):
+    series = generate_series(3, n_models=2, level=[80, 95], engine="pandas")
+    folds = []
+    for cutoff in pd.to_datetime(["2000-02-01", "2000-02-02", "2000-02-03"]):
+        fold = series[series["ds"] > cutoff].groupby("unique_id", observed=True).head(4)
+        folds.append(fold.assign(cutoff=cutoff))
+    df = pd.concat(folds, ignore_index=True)
+    train = series.drop(columns=[c for c in series.columns if c.startswith("model")])
+    if engine == "polars":
+        df, train = pl.from_pandas(df), pl.from_pandas(train)
+    return df, train
+
+
+def _rename_metric(df, name):
+    return ufp.assign_columns(df, "metric", name)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "loss, builtin, name",
+    [
+        (_AbsError(), mae, "abs_err"),
+        (partial(_Mase(), seasonality=2), partial(mase, seasonality=2), "mase"),
+        (_Fpc(), forecast_percentage_change, "fpc"),
+    ],
+)
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_evaluate_accepts_loss_instances(engine, loss, builtin, name, cutoff):
+    df, train = _overlapping_cv(engine)
+    if not cutoff:
+        if loss.__class__ is _Fpc:
+            pytest.skip("revision losses need cutoffs")
+        df = ufp.drop_columns(df, "cutoff")
+        df = nw.from_native(df).unique(["unique_id", "ds"], keep="first")
+        df = nw.maybe_reset_index(df.sort("unique_id", "ds")).to_native()
+    expected = evaluate(df, [builtin], train_df=train)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        result = evaluate(df, [loss], train_df=train)
+    _assert_frame_equal(engine, result, _rename_metric(expected, name))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_accepts_partial_of_loss(engine):
+    df, train = _overlapping_cv(engine)
+    expected = evaluate(df, [partial(mase, seasonality=2)], train_df=train)
+    result = evaluate(df, [partial(partial(_Mase()), seasonality=2)], train_df=train)
+    _assert_frame_equal(engine, result, expected)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "fn, kind",
+    [
+        (quantile_loss, "quantile"),
+        (mqloss, "quantiles"),
+        (coverage, "interval"),
+        (partial(rmae, baseline="model1"), "point"),
+    ],
+)
+def test_evaluate_loss_name_expansion(engine, fn, kind):
+    df, _ = _overlapping_cv(engine)
+    expected = evaluate(df, [fn], level=[80, 95])
+    loss = Loss.from_function(
+        fn.func if isinstance(fn, partial) else fn, input_kind=kind
+    )
+    if isinstance(fn, partial):
+        loss = partial(loss, **fn.keywords)
+    result = evaluate(df, [loss], level=[80, 95])
+    # function losses sort their output; legacy polars outputs can be unordered
+    keys = ["unique_id", "cutoff", "metric"]
+    result = nw.maybe_reset_index(nw.from_native(result).sort(keys)).to_native()
+    expected = nw.maybe_reset_index(nw.from_native(expected).sort(keys)).to_native()
+    _assert_frame_equal(engine, result, expected)
+
+
+def test_evaluate_loss_without_level_raises(setup_series):
+    loss = Loss.from_function(coverage, input_kind="interval")
+    with pytest.raises(ValueError, match="setting `level`"):
+        evaluate(setup_series, [loss])
+
+
+def test_evaluate_loss_without_train_raises(setup_series):
+    with pytest.raises(ValueError, match="require y_train"):
+        evaluate(setup_series, [partial(_Mase(), seasonality=7)])
+    train = setup_series[setup_series["unique_id"] != 0]
+    with pytest.raises(ValueError, match="missing from the train_df"):
+        evaluate(setup_series, [partial(_Mase(), seasonality=7)], train_df=train)
+
+
+def my_metric(df, models, id_col, target_col):
+    return mae(df, models, id_col, target_col)
+
+
+def test_plain_function_warns(setup_series):
+    with pytest.warns(FutureWarning, match="Loss.from_function"):
+        evaluate(setup_series, [my_metric])
+    with pytest.warns(FutureWarning, match="Loss.from_function"):
+        evaluate(setup_series, [partial(my_metric)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evaluate(
+            setup_series,
+            [
+                mae,
+                partial(mase, seasonality=7),
+                partial(partial(rmae), baseline="model1"),
+            ],
+            train_df=setup_series,
+        )
+        evaluate(setup_series, [_AbsError()])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", [None, "mean"])
+def test_agg_by_default_matches_today(engine, agg_fn):
+    df, _ = generate_cv_series(engine=engine)
+    metrics = [mae, _AbsError()]
+    _assert_frame_equal(
+        engine,
+        evaluate(df, metrics, agg_fn=agg_fn, agg_by=None),
+        evaluate(df, metrics, agg_fn=agg_fn),
+    )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_agg_by_empty_one_row_per_metric(engine):
+    df, _ = generate_cv_series(engine=engine)
+    res = nw.from_native(evaluate(df, [mae, mse], agg_fn="mean", agg_by=[]))
+    assert res.columns == ["metric", "model0", "model1"]
+    assert res["metric"].to_list() == ["mae", "mse"]
+    full = nw.from_native(evaluate(df, [mae, mse]))
+    expected = full.filter(nw.col("metric") == "mae")["model0"].mean()
+    np.testing.assert_allclose(res["model0"][0], expected)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_agg_by_unique_id(engine):
+    df, _ = generate_cv_series(n_series=4, engine=engine)
+    res = nw.from_native(evaluate(df, [mae, mse], agg_fn="mean", agg_by=["unique_id"]))
+    assert res.columns == ["unique_id", "metric", "model0", "model1"]
+    assert res.shape[0] == 4 * 2
+    full = nw.from_native(evaluate(df, [mae, mse]))
+    expected = (
+        full.group_by("unique_id", "metric")
+        .agg(nw.col("model0", "model1").mean())
+        .sort("unique_id", "metric")
+    )
+    got = res.sort("unique_id", "metric")
+    np.testing.assert_allclose(got["model0"].to_numpy(), expected["model0"].to_numpy())
+    np.testing.assert_allclose(got["model1"].to_numpy(), expected["model1"].to_numpy())
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_agg_by_unique_id_weighted_per_series_equals_mean(engine):
+    df, _ = generate_cv_series(n_series=4, engine=engine)
+    ids = nw.from_native(df).select("unique_id").unique().sort("unique_id")
+    weights = ids.with_columns(
+        weight=nw.new_series("weight", [1.0, 2.0, 3.0, 4.0], nw.Float64, backend=engine)
+    )
+    weights = nw.maybe_reset_index(weights).to_native()
+    weighted = evaluate(
+        df, [mae], agg_fn="weighted_mean", weights=weights, agg_by=["unique_id"]
+    )
+    plain = evaluate(df, [mae], agg_fn="mean", agg_by=["unique_id"])
+    weighted, plain = nw.from_native(weighted), nw.from_native(plain)
+    assert weighted.columns == ["unique_id", "metric", "model0", "model1"]
+    plain = plain.sort("unique_id", "metric")
+    weighted = weighted.sort("unique_id", "metric")
+    np.testing.assert_allclose(
+        weighted["model0"].to_numpy(), plain["model0"].to_numpy()
+    )
+
+
+def test_agg_by_invalid_raises(setup_series):
+    with pytest.raises(ValueError, match="agg_by"):
+        evaluate(setup_series, [mae], agg_fn="mean", agg_by=["metric"])
+
+
+def test_agg_by_without_agg_fn_raises(setup_series):
+    with pytest.raises(ValueError, match="agg_by"):
+        evaluate(setup_series, [mae], agg_by=["unique_id"])

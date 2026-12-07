@@ -6,7 +6,9 @@ __all__ = ["evaluate"]
 import inspect
 import re
 import reprlib
-from typing import Callable, Dict, List, Optional, Union, get_origin
+import warnings
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_origin
 
 import narwhals.stable.v2 as nw
 import numpy as np
@@ -14,6 +16,7 @@ import pandas as pd
 
 import utilsforecast.processing as ufp
 
+from ._loss_base import Loss
 from .compat import AnyDFType, DFType, DistributedDFType, pl, pl_DataFrame
 from .losses import _get_group_cols
 
@@ -27,6 +30,64 @@ def _function_name(f: Callable):
     else:
         name = f.__name__
     return name
+
+
+def _as_loss(metric: Callable) -> Optional[Tuple[Loss, Dict[str, Any]]]:
+    """The `Loss` behind `metric` (unwrapping partials) and its bound params."""
+    args: List[Any] = []
+    params: Dict[str, Any] = {}
+    while isinstance(metric, partial):
+        args = [*metric.args, *args]
+        params = {**metric.keywords, **params}
+        metric = metric.func
+    if not isinstance(metric, Loss):
+        return None
+    if args:
+        bound = inspect.signature(metric).bind_partial(*args).arguments
+        params = {**bound, **params}
+    return metric, params
+
+
+def _metric_names(
+    loss: Loss,
+    params: Dict[str, Any],
+    level: Optional[List[int]],
+    models: List[str],
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """(metric name, call kwargs) for every output of `loss`, per `input_kind`."""
+    name = loss.name
+    if "baseline" in params:
+        name = f"{name}_{params['baseline']}"
+    kind = loss.input_kind
+    if kind == "point":
+        return [(name, {**params, "models": models})]
+    if level is None:
+        raise ValueError(f"{name} requires setting `level`")
+    if kind == "quantiles":
+        return [
+            (
+                name,
+                {
+                    **params,
+                    "quantiles": _quantiles_from_levels(level),
+                    "models": {m: _models_from_levels(m, level) for m in models},
+                },
+            )
+        ]
+    out = []
+    for lvl in level:
+        if kind == "interval":
+            out.append(
+                (f"{name}_level{lvl}", {**params, "level": lvl, "models": models})
+            )
+        elif kind == "quantile":
+            quantiles = _quantiles_from_levels([lvl])
+            for q, side in zip(quantiles, ["lo", "hi"]):
+                q_models = {m: f"{m}-{side}-{lvl}" for m in models}
+                out.append((f"{name}_q{q}", {**params, "q": q, "models": q_models}))
+        else:
+            raise ValueError(f"Unknown input_kind: {kind}")
+    return out
 
 
 def _check_weights_are_finite(weights: nw.DataFrame) -> None:
@@ -120,8 +181,8 @@ def _weighted_mean_agg(
     target_col: str,
     cutoff_col: str,
     model_cols: List[str],
+    group_cols: List[str],
 ) -> DFType:
-    group_cols = [cutoff_col, "metric"] if cutoff_col in df.columns else ["metric"]
     join_cols = [id_col]
     weights_df = _get_weights(
         df=forecasts_df,
@@ -218,6 +279,78 @@ def _weighted_mean_agg(
         .sort(*group_cols)
         .to_native()
     )
+
+
+def _evaluate_legacy(
+    metric: Callable,
+    df: DFType,
+    model_cols: List[str],
+    train_df: Optional[DFType],
+    level: Optional[List[int]],
+    id_col: str,
+    time_col: str,
+    target_col: str,
+    cutoff_col: str,
+) -> List[DFType]:
+    """Run a plain-function metric, reading its needs from its signature."""
+    func = metric
+    while isinstance(func, partial):
+        func = func.func
+    if getattr(func, "__module__", None) != "utilsforecast.losses":
+        warnings.warn(
+            "Passing plain functions as metrics is deprecated; wrap them with "
+            "Loss.from_function (plain functions will stop being accepted in 2.0).",
+            FutureWarning,
+            stacklevel=3,
+        )
+    results = []
+    metric_name = _function_name(metric)
+    kwargs = dict(df=df, models=model_cols, id_col=id_col, target_col=target_col)
+    metric_params = inspect.signature(metric).parameters
+    if "train_df" in metric_params:
+        kwargs["train_df"] = train_df
+    for col_param, col in (("cutoff_col", cutoff_col), ("time_col", time_col)):
+        if col_param in metric_params:
+            kwargs[col_param] = col
+    if "baseline" in metric_params:
+        metric_name = f"{metric_name}_{metric_params['baseline'].default}"
+    if "q" in metric_params or metric_params["models"].annotation is Dict[str, str]:
+        assert level is not None  # we've already made sure of this above
+        for lvl in level:
+            quantiles = _quantiles_from_levels([lvl])
+            for q, side in zip(quantiles, ["lo", "hi"]):
+                kwargs["models"] = {
+                    model: f"{model}-{side}-{lvl}" for model in model_cols
+                }
+                if "q" in metric_params:
+                    # this is for calibration, since it uses the predictions for q
+                    # but doesn't use it
+                    kwargs["q"] = q
+                result = metric(**kwargs)
+                result = ufp.assign_columns(result, "metric", f"{metric_name}_q{q}")
+                results.append(result)
+    elif "quantiles" in metric_params:
+        assert level is not None  # we've already made sure of this above
+        quantiles = _quantiles_from_levels(level)
+        kwargs["quantiles"] = quantiles
+        kwargs["models"] = {
+            model: _models_from_levels(model, level) for model in model_cols
+        }
+        result = metric(**kwargs)
+        result = ufp.assign_columns(result, "metric", metric_name)
+        results.append(result)
+    elif "level" in metric_params:
+        assert level is not None  # we've already made sure of this above
+        for lvl in level:
+            kwargs["level"] = lvl
+            result = metric(**kwargs)
+            result = ufp.assign_columns(result, "metric", f"{metric_name}_level{lvl}")
+            results.append(result)
+    else:
+        result = metric(**kwargs)
+        result = ufp.assign_columns(result, "metric", metric_name)
+        results.append(result)
+    return results
 
 
 def _evaluate_wrapper(
@@ -346,14 +479,20 @@ def evaluate(
     cutoff_col: str = "cutoff",
     agg_fn: Optional[str] = None,
     weights: Optional[Union[str, AnyDFType]] = None,
+    *,
+    agg_by: Optional[List[str]] = None,
 ) -> AnyDFType:
     """Evaluate forecast using different metrics.
 
     Args:
         df (pandas, polars, dask or spark DataFrame): Forecasts to evaluate.
             Must have `id_col`, `time_col`, `target_col` and models' predictions.
-        metrics (list of callable): Functions with arguments `df`, `models`,
-            `id_col`, `target_col` and optionally `train_df`.
+        metrics (list of Loss or callable): Losses to compute: `Loss` instances
+            or `functools.partial`s of them, whose keywords are passed as the
+            loss parameters (e.g. `partial(mase, seasonality=7)`). Plain
+            functions with arguments `df`, `models`, `id_col`, `target_col` and
+            optionally `train_df` are deprecated: wrap them with
+            `Loss.from_function`.
         models (list of str, optional): Names of the models to evaluate.
             If `None` will use every column in the dataframe after removing
             id, time and target. Defaults to None.
@@ -378,16 +517,35 @@ def evaluate(
             is present in `df`, it can also contain `cutoff_col` for cutoff-level
             weights. If `df` has `cutoff_col` but the weights dataframe does not,
             the same per-series weight is used for every cutoff.
+        agg_by (list of str, optional): Keys kept when aggregating with `agg_fn`,
+            any subset of `[id_col, cutoff_col]`. `[]` gives one row per metric,
+            `[id_col]` one row per series and metric across cutoffs. The
+            aggregation is one step over the per-(id, cutoff) scores, so with
+            uneven cutoffs series are weighted by their number of cutoffs. With
+            `agg_fn='weighted_mean'`, `agg_by=[id_col]` and per-series weights,
+            the weights are constant within each group and the result equals a
+            plain mean. If `None`, keeps `cutoff_col` when present.
+            Defaults to None.
 
     Returns:
         pandas, polars, dask or spark DataFrame: Metrics with one row per
-            (id, metric) combination and one column per model. If `agg_fn` is
-            not `None`, there is only one row per metric.
+            (id, cutoff, metric) combination and one column per model. If
+            `agg_fn` is not `None`, there is one row per metric and each key in
+            `agg_by` (by default per metric and cutoff, if present).
     """
     if weights is not None and agg_fn != "weighted_mean":
         raise ValueError("`weights` can only be used with `agg_fn='weighted_mean'`.")
     if agg_fn == "weighted_mean" and weights is None:
         raise ValueError("`agg_fn='weighted_mean'` requires setting `weights`.")
+    if agg_by is not None:
+        if agg_fn is None:
+            raise ValueError("`agg_by` requires setting `agg_fn`.")
+        invalid = set(agg_by) - {id_col, cutoff_col}
+        if invalid:
+            raise ValueError(
+                f"`agg_by` must be a subset of {[id_col, cutoff_col]}, "
+                f"got {sorted(invalid)}."
+            )
     if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
         return _distributed_evaluate(
             df=df,
@@ -409,6 +567,7 @@ def evaluate(
     else:
         model_cols = models
     forecasts_df = df
+    specs = [_as_loss(m) for m in metrics]
 
     # interval cols
     if level is not None:
@@ -427,8 +586,13 @@ def evaluate(
     else:
         requires_level = [
             m
-            for m in metrics
-            if get_origin(inspect.signature(m).parameters["models"].annotation) is dict
+            for m, spec in zip(metrics, specs)
+            if (
+                spec[0].input_kind != "point"
+                if spec is not None
+                else get_origin(inspect.signature(m).parameters["models"].annotation)
+                is dict
+            )
         ]
         if requires_level:
             raise ValueError(
@@ -436,13 +600,17 @@ def evaluate(
             )
 
     # y_train
-    metric_requires_y_train = {
-        _function_name(m): "train_df" in inspect.signature(m).parameters
-        for m in metrics
-    }
-    y_train_metrics = [
-        m for m, requires_yt in metric_requires_y_train.items() if requires_yt
-    ]
+    y_train_metrics = list(
+        dict.fromkeys(
+            _function_name(m)
+            for m, spec in zip(metrics, specs)
+            if (
+                spec[0].needs_train
+                if spec is not None
+                else "train_df" in inspect.signature(m).parameters
+            )
+        )
+    )
     if y_train_metrics:
         if train_df is None:
             raise ValueError(
@@ -457,55 +625,33 @@ def evaluate(
             )
 
     results_per_metric = []
-    for metric in metrics:
-        metric_name = _function_name(metric)
-        kwargs = dict(df=df, models=model_cols, id_col=id_col, target_col=target_col)
-        if metric_requires_y_train[metric_name]:
-            kwargs["train_df"] = train_df
-        metric_params = inspect.signature(metric).parameters
-        for col_param, col in (("cutoff_col", cutoff_col), ("time_col", time_col)):
-            if col_param in metric_params:
-                kwargs[col_param] = col
-        if "baseline" in metric_params:
-            metric_name = f"{metric_name}_{metric_params['baseline'].default}"
-        if "q" in metric_params or metric_params["models"].annotation is Dict[str, str]:
-            assert level is not None  # we've already made sure of this above
-            for lvl in level:
-                quantiles = _quantiles_from_levels([lvl])
-                for q, side in zip(quantiles, ["lo", "hi"]):
-                    kwargs["models"] = {
-                        model: f"{model}-{side}-{lvl}" for model in model_cols
-                    }
-                    if "q" in metric_params:
-                        # this is for calibration, since it uses the predictions for q
-                        # but doesn't use it
-                        kwargs["q"] = q
-                    result = metric(**kwargs)
-                    result = ufp.assign_columns(result, "metric", f"{metric_name}_q{q}")
-                    results_per_metric.append(result)
-        elif "quantiles" in metric_params:
-            assert level is not None  # we've already made sure of this above
-            quantiles = _quantiles_from_levels(level)
-            kwargs["quantiles"] = quantiles
-            kwargs["models"] = {
-                model: _models_from_levels(model, level) for model in model_cols
-            }
-            result = metric(**kwargs)
-            result = ufp.assign_columns(result, "metric", metric_name)
-            results_per_metric.append(result)
-        elif "level" in metric_params:
-            assert level is not None  # we've already made sure of this above
-            for lvl in level:
-                kwargs["level"] = lvl
-                result = metric(**kwargs)
-                result = ufp.assign_columns(
-                    result, "metric", f"{metric_name}_level{lvl}"
+    for metric, spec in zip(metrics, specs):
+        if spec is None:
+            results_per_metric.extend(
+                _evaluate_legacy(
+                    metric,
+                    df=df,
+                    model_cols=model_cols,
+                    train_df=train_df,
+                    level=level,
+                    id_col=id_col,
+                    time_col=time_col,
+                    target_col=target_col,
+                    cutoff_col=cutoff_col,
                 )
-                results_per_metric.append(result)
-        else:
-            result = metric(**kwargs)
-            result = ufp.assign_columns(result, "metric", metric_name)
-            results_per_metric.append(result)
+            )
+            continue
+        loss, params = spec
+        cols = dict(
+            id_col=id_col,
+            target_col=target_col,
+            cutoff_col=cutoff_col,
+            time_col=time_col,
+            train_df=train_df,
+        )
+        for name, kwargs in _metric_names(loss, params, level, model_cols):
+            result = loss._call(df, **{**kwargs, **cols})
+            results_per_metric.append(ufp.assign_columns(result, "metric", name))
     if isinstance(df, pd.DataFrame):
         df = pd.concat(results_per_metric).reset_index(drop=True)
     else:
@@ -519,6 +665,10 @@ def evaluate(
     model_cols = [c for c in df.columns if c not in id_cols]
     df = df[id_cols + model_cols]
     if agg_fn is not None:
+        if agg_by is None:
+            group_cols = id_cols[1:]  # exclude id_col
+        else:
+            group_cols = [c for c in id_cols if c in agg_by or c == "metric"]
         if agg_fn == "weighted_mean":
             assert weights is not None
             df = _weighted_mean_agg(
@@ -529,9 +679,9 @@ def evaluate(
                 target_col=target_col,
                 cutoff_col=cutoff_col,
                 model_cols=model_cols,
+                group_cols=group_cols,
             )
         else:
-            group_cols = id_cols[1:]  # exclude id_col
             df = ufp.group_by_agg(
                 df,
                 by=group_cols,
