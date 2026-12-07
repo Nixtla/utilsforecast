@@ -1334,18 +1334,20 @@ def _consecutive_forecast_pairs(
 
 
 def _warn_uneven_cutoffs(cutoffs: nw.DataFrame, id_col: str, cutoff_col: str) -> None:
-    """Warn about series whose cutoffs are unevenly spaced, e.g. a missing window."""
+    """Warn about series that skip a cutoff other series have, e.g. a missing window."""
+    cutoffs = cutoffs.with_columns(
+        _gcd=nw.col(cutoff_col).rank(method="dense").cast(nw.Int64)
+    )
     previous = cutoffs.select(
         id_col,
         (nw.col("_fcd") + 1).alias("_fcd"),
-        nw.col(cutoff_col).alias("_previous_cutoff"),
+        nw.col("_gcd").alias("_previous_gcd"),
     )
     gaps = (
         cutoffs.join(previous, on=[id_col, "_fcd"])
-        .select(id_col, (nw.col(cutoff_col) - nw.col("_previous_cutoff")).alias("_gap"))
-        .group_by(id_col)
-        .agg(nw.col("_gap").n_unique())
-        .filter(nw.col("_gap") > 1)
+        .filter(nw.col("_gcd") - nw.col("_previous_gcd") > 1)
+        .select(id_col)
+        .unique()
         .sort(id_col)
     )
     if gaps.shape[0] > 0:

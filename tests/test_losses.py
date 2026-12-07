@@ -960,16 +960,56 @@ def test_volatility_pairs_across_a_missing_cutoff(engine):
         import polars as pl
 
         df = pl.from_pandas(df)
-    with pytest.warns(UserWarning, match=r"not evenly spaced for 1 series .*'id0'"):
-        fpc = ufl.forecast_percentage_change(df, ["model"])
-    with pytest.warns(UserWarning, match="not evenly spaced"):
-        ev = ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
+    # no series has cutoff 2, so there is no gap against the other series to warn about
+    fpc = ufl.forecast_percentage_change(df, ["model"])
+    ev = ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
     fpc = volatility_to_pandas(fpc, engine)
     ev = volatility_to_pandas(ev, engine)
     assert fpc["cutoff"].tolist() == ev["cutoff"].tolist() == [0, 1, 3]
     np.testing.assert_allclose(fpc["model"], [np.nan, 0.0, 200 * 20 / 60])
     # EV of the d4 revision is 10 - (5 - 15) = 20, scale is 3 pairs * |10| / 2 cutoffs
     np.testing.assert_allclose(ev["model"], [np.nan, 0.0, 20 / 15])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_volatility_warns_for_series_missing_a_cutoff(engine):
+    full = volatility_df("pandas", [[10.0, 10.0]] * 3, h=2, y=10.0)
+    gap = full[full["cutoff"] != 1].assign(unique_id="id1")
+    df = pd.concat([full, gap], ignore_index=True)
+    if engine == "polars":
+        import polars as pl
+
+        df = pl.from_pandas(df)
+    with pytest.warns(UserWarning, match=r"not evenly spaced for 1 series .*'id1'"):
+        ufl.forecast_percentage_change(df, ["model"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_volatility_month_end_cutoffs_do_not_warn(engine):
+    # month lengths differ, but no cutoff is missing
+    cutoffs = pd.date_range("2024-01-31", periods=3, freq="ME")
+    df = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "unique_id": "id0",
+                    "ds": pd.date_range(c + pd.offsets.MonthEnd(1), periods=3, freq="ME"),
+                    "cutoff": c,
+                    "y": 10.0,
+                    "model": 10.0 + i,
+                }
+            )
+            for i, c in enumerate(cutoffs)
+        ],
+        ignore_index=True,
+    )
+    if engine == "polars":
+        import polars as pl
+
+        df = pl.from_pandas(df)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ufl.forecast_percentage_change(df, ["model"])
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
