@@ -1336,10 +1336,12 @@ def _consecutive_forecast_pairs(
 def _warn_uneven_cutoffs(
     df: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, time_col: str, cutoff_col: str
 ) -> None:
-    """Warn about series with a revision spanning more steps than the smallest in `df`.
+    """Warn about series with a revision spanning more steps than the usual one in `df`.
 
     A step is the number of forecast periods between consecutive cutoffs of a serie.
-    A single gap in a run where every serie shares it cannot be detected.
+    The usual step is the most common one (the smallest on ties), so a window that
+    lost a row is not mistaken for the spacing. A single gap in a run where every
+    serie shares it cannot be detected.
     """
     following = cutoffs.select(
         id_col,
@@ -1353,8 +1355,13 @@ def _warn_uneven_cutoffs(
         .group_by(id_col, "_fcd")
         .agg(nw.col(time_col).count().alias("_step"))
     )
+    if steps.shape[0] == 0:
+        return
+    usual = (
+        steps["_step"].value_counts().sort("count", "_step", descending=[True, False])
+    )["_step"][0]
     gaps = (
-        steps.filter(nw.col("_step") > steps["_step"].min())
+        steps.filter(nw.col("_step") > usual)
         .select(id_col)
         .unique()
         .sort(id_col)
