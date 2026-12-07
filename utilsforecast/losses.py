@@ -1,6 +1,7 @@
 """Loss functions for model evaluation."""
 
 __all__ = [
+    "Loss",
     "mae",
     "mse",
     "rmse",
@@ -36,6 +37,8 @@ from typing import Callable, Dict, List, Union
 import narwhals.stable.v2 as nw
 import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
+
+from ._loss_base import Loss
 
 
 def _get_group_cols(df: IntoDataFrameT, id_col: str, cutoff_col: str) -> list[str]:

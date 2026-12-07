@@ -117,10 +117,11 @@ METRIC_CALLS = {
         df, MODELS
     ),
 }
-assert set(METRIC_CALLS) == set(L.__all__), set(METRIC_CALLS) ^ set(L.__all__)
+LOSS_NAMES = [n for n in L.__all__ if n != "Loss"]  # Loss is the base class
+assert set(METRIC_CALLS) == set(LOSS_NAMES), set(METRIC_CALLS) ^ set(LOSS_NAMES)
 
 # callables for evaluate(): same params bound with partial
-EVAL_METRICS = {n: getattr(L, n) for n in L.__all__}
+EVAL_METRICS = {n: getattr(L, n) for n in LOSS_NAMES}
 EVAL_METRICS["mase"] = partial(L.mase, seasonality=SEAS)
 EVAL_METRICS["msse"] = partial(L.msse, seasonality=SEAS)
 EVAL_METRICS["rmsse"] = partial(L.rmsse, seasonality=SEAS)
@@ -214,7 +215,7 @@ def names_record(df, train, agg_fn):
 
 def signatures():
     out = {}
-    for n in L.__all__:
+    for n in LOSS_NAMES:
         ps = inspect.signature(getattr(L, n)).parameters.values()
         out[n] = [
             [p.name, None if p.default is p.empty else repr(p.default)]
