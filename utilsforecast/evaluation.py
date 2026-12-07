@@ -462,9 +462,10 @@ def evaluate(
         kwargs = dict(df=df, models=model_cols, id_col=id_col, target_col=target_col)
         if metric_requires_y_train[metric_name]:
             kwargs["train_df"] = train_df
-            kwargs["cutoff_col"] = cutoff_col
-            kwargs["time_col"] = time_col
         metric_params = inspect.signature(metric).parameters
+        for col_param, col in (("cutoff_col", cutoff_col), ("time_col", time_col)):
+            if col_param in metric_params:
+                kwargs[col_param] = col
         if "baseline" in metric_params:
             metric_name = f"{metric_name}_{metric_params['baseline'].default}"
         if "q" in metric_params or metric_params["models"].annotation is Dict[str, str]:
