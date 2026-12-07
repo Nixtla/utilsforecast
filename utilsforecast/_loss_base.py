@@ -3,7 +3,7 @@
 import reprlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import narwhals.stable.v2 as nw
 from narwhals.stable.v2.typing import IntoDataFrame, IntoDataFrameT
@@ -135,6 +135,87 @@ class Loss(ABC):
         )
         return _run(self, df, models, ctx, params)
 
+    @classmethod
+    def from_function(
+        cls,
+        fn: Callable,
+        *,
+        input_kind: str = "point",
+        needs_train: bool = False,
+        name: Optional[str] = None,
+        pass_cols: Sequence[str] = (),
+    ) -> "Loss":
+        """Wrap a whole-frame metric `fn(df, models, id_col, target_col, ...)`.
+
+        `fn` gets `train_df` when `needs_train`, and `cutoff_col` / `time_col` when
+        listed in `pass_cols`. Its output is sorted by `(cutoff, id)`; grouping and
+        missing values stay its own job, so `skipna` / `zero_division` do not apply.
+        """
+        return _FunctionLoss(fn, input_kind, needs_train, name, pass_cols)
+
+
+class _FunctionLoss(Loss):
+    def __init__(
+        self,
+        fn: Callable,
+        input_kind: str,
+        needs_train: bool,
+        name: Optional[str],
+        pass_cols: Sequence[str],
+    ):
+        unknown = set(pass_cols) - {"cutoff_col", "time_col"}
+        if unknown:
+            raise ValueError(
+                f"pass_cols accepts 'cutoff_col' and 'time_col', got {sorted(unknown)}"
+            )
+        self.fn = fn
+        self.name = name or fn.__name__
+        self.input_kind = input_kind
+        self.needs_train = needs_train
+        self.pass_cols = tuple(pass_cols)
+        super().__init__()
+
+    def __call__(
+        self,
+        df,
+        models,
+        id_col="unique_id",
+        target_col="y",
+        cutoff_col="cutoff",
+        time_col="ds",
+        train_df=None,
+        *,
+        skipna=_DEFAULT,
+        zero_division=_DEFAULT,
+    ):
+        if skipna is not _DEFAULT:
+            raise TypeError(f"{self.name} does not accept skipna")
+        return self._call(
+            df,
+            models,
+            id_col=id_col,
+            target_col=target_col,
+            cutoff_col=cutoff_col,
+            time_col=time_col,
+            train_df=train_df,
+            zero_division=zero_division,
+        )
+
+    def _rows(self, y, pred, params):  # noqa: ARG002
+        raise NotImplementedError("function losses run as a whole frame")
+
+    def _apply(self, df: Any, models: Any, ctx: Ctx, params: Mapping[str, Any]):
+        kwargs = dict(params, df=df, models=models)
+        kwargs.update(id_col=ctx.id_col, target_col=ctx.target_col)
+        if self.needs_train:
+            kwargs["train_df"] = ctx.train_df
+        kwargs.update({c: getattr(ctx, c) for c in self.pass_cols})
+        res = nw.from_native(self.fn(**kwargs), eager_only=True)
+        keys = [c for c in (ctx.cutoff_col, ctx.id_col) if c in res.columns]
+        if keys:
+            res = res.sort(*keys)
+        return nw.maybe_reset_index(res).to_native()
+
 
 class Scale(ABC):
     """Per-group denominator of a scaled loss, read as `g.scale` in `_finalize`."""
@@ -217,7 +298,9 @@ def _resolve(
     raise ValueError(f"Unknown input_kind: {kind}")
 
 
-def _pred(kind: str, cols: list[str]) -> Any:
+def _pred(kind: str, cols: list[str], revision: bool = False) -> Any:
+    if revision:  # (forecast, its revision from the next cutoff)
+        return _pred(kind, cols), _pred(kind, [f"{c}_update" for c in cols])
     exprs = [nw.col(c) for c in cols]
     if kind == "quantiles":
         return exprs
@@ -235,6 +318,9 @@ def _run(
 ) -> IntoDataFrameT:
     from .losses import _get_group_cols
 
+    if isinstance(spec, _FunctionLoss):
+        return spec._apply(df, models, ctx, params)
+
     # 1. cast non-float inputs; NaN -> null so null means missing on both backends
     frame = nw.from_native(df, eager_only=True)
     cols = _resolve(spec, models, params)
@@ -249,8 +335,16 @@ def _run(
     )
     # 2-3.
     spec._validate(frame, cols, params)
+    if spec.revision:
+        if ctx.cutoff_col not in frame.columns:
+            raise ValueError(
+                f"Forecast volatility compares forecasts across cutoffs, but `df` has "
+                f"no '{ctx.cutoff_col}' column. Pass cross-validation output."
+            )
+        keys = frame.select(ctx.cutoff_col, ctx.id_col).unique()
     frame = spec._prepare(frame, models, ctx, params)
     group_cols = _get_group_cols(frame, ctx.id_col, ctx.cutoff_col)
+    row_params = {**params, "zero_division": ctx.zero_division}
 
     # 4-5. components per model plus the input mask
     y = nw.col(ctx.target_col)
@@ -258,10 +352,12 @@ def _run(
     exprs = []
     for i, (name, pcols) in enumerate(cols.items()):
         p = f"{_P}{i}_"
-        rows = spec._rows(y, _pred(spec.input_kind, pcols), params)
+        rows = spec._rows(y, _pred(spec.input_kind, pcols, spec.revision), row_params)
         comps[name] = [f"{p}{k}" for k in rows]
         exprs += [e.alias(f"{p}{k}") for k, e in rows.items()]
         in_cols = target + pcols
+        if spec.revision:
+            in_cols += [f"{c}_update" for c in pcols]
         exprs.append(
             nw.any_horizontal(
                 *(nw.col(c).is_null() for c in in_cols), ignore_nulls=False
@@ -304,5 +400,8 @@ def _run(
         if not ctx.skipna:
             ok = ok & (nw.col(f"{_P}{i}__n_missing") == 0)
         out.append(nw.when(ok).then(spec._finalize(g, params)).alias(name))
-    res = grouped.select(*group_cols, *out).sort(*group_cols)
+    res = grouped.select(*group_cols, *out)
+    if spec.revision:  # the first cutoff of each serie has no revision: null
+        res = keys.join(res, on=group_cols, how="left")
+    res = res.sort(*group_cols)
     return nw.maybe_reset_index(res).to_native()

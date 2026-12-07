@@ -8,8 +8,8 @@ import polars.testing
 import pytest
 
 import utilsforecast.losses as ufl
-from utilsforecast._loss_base import _DEFAULT, SeasonalNaive, safe_div
-from utilsforecast.losses import Loss
+from utilsforecast._loss_base import _DEFAULT, Ctx, SeasonalNaive, _run, safe_div
+from utilsforecast.losses import Loss, _consecutive_forecast_pairs
 
 MODELS = ["m1", "m2"]
 
@@ -374,3 +374,157 @@ def test_zero_scale_is_null(engine):
     assert res[MODELS].isna().all().all()
     res = _to_pd(_Mase()(df, MODELS, 2, train, zero_division=0.0))
     assert (res[MODELS] == 0.0).all().all()
+
+
+class _Fpc(Loss):
+    name = "fpc"
+    revision = True
+    uses_target = False
+    ratio = True
+
+    def __call__(
+        self,
+        df,
+        models,
+        id_col="unique_id",
+        time_col="ds",
+        target_col="y",
+        cutoff_col="cutoff",
+        *,
+        skipna=_DEFAULT,
+        zero_division=_DEFAULT,
+    ):
+        return self._call(
+            df,
+            models,
+            id_col=id_col,
+            target_col=target_col,
+            cutoff_col=cutoff_col,
+            time_col=time_col,
+            skipna=skipna,
+            zero_division=zero_division,
+        )
+
+    def _prepare(self, df, models, ctx, params):  # noqa: ARG002
+        pairs, _ = _consecutive_forecast_pairs(
+            df, models, ctx.id_col, ctx.time_col, ctx.target_col, ctx.cutoff_col
+        )
+        return pairs
+
+    def _rows(self, y, pred, params):  # noqa: ARG002
+        before, update = pred
+        den = update.abs() + before.abs()
+        return {
+            "value": safe_div(
+                200 * (update - before).abs(), den, params["zero_division"]
+            )
+        }
+
+
+def _cv_frame(engine, drop_cutoff=None):
+    """Overlapping windows: cutoffs 0..3, horizon 3, one 0/0 pair and one NaN."""
+    rng = np.random.default_rng(2)
+    rows = [
+        {"unique_id": u, "cutoff": c, "ds": c + h}
+        for u in ["a", "b", "c"]
+        for c in range(4)
+        for h in range(1, 4)
+        if not (u == "b" and c == drop_cutoff)
+    ]
+    df = pd.DataFrame(rows)
+    df["y"] = rng.uniform(1, 10, len(df))
+    df["m1"] = df["y"] + rng.normal(0, 1, len(df))
+    df["m2"] = df["y"] * rng.uniform(0.8, 1.2, len(df))
+    zero = (df["unique_id"] == "a") & (df["ds"] == 3) & df["cutoff"].isin([1, 2])
+    df.loc[zero, "m2"] = 0.0
+    df.loc[(df["unique_id"] == "c") & (df["ds"] == 4), "m1"] = np.nan
+    return df if engine == "pandas" else _pl(df)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_matches_forecast_percentage_change(engine):
+    df = _cv_frame(engine)
+    res = _Fpc()(df, MODELS, zero_division=0.0)
+    _assert_eq(engine, res, ufl.forecast_percentage_change(df, MODELS))
+    first = _to_pd(res).query("cutoff == 0")
+    assert first[MODELS].isna().all().all()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_keeps_uneven_cutoff_warning(engine):
+    df = _cv_frame(engine, drop_cutoff=2)
+    with pytest.warns(UserWarning, match="not evenly spaced"):
+        res = _Fpc()(df, MODELS, zero_division=0.0)
+    with pytest.warns(UserWarning, match="not evenly spaced"):
+        exp = ufl.forecast_percentage_change(df, MODELS)
+    _assert_eq(engine, res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_requires_cutoff(engine):
+    class _NoPairs(_Fpc):  # the engine checks, not the pairing helper
+        def _prepare(self, df, models, ctx, params):  # noqa: ARG002
+            return df
+
+    df = _frame(engine, cutoff=False)
+    with pytest.raises(ValueError, match="Forecast volatility compares forecasts"):
+        _NoPairs()(df, MODELS)
+
+
+def scored(df, models, id_col, target_col):
+    """A whole-frame metric written the old way: returns rows in reverse order."""
+    df = _to_pd(df)
+    keys = [c for c in ["cutoff", id_col] if c in df.columns]
+    res = (
+        df.assign(**{m: (df[target_col] - df[m]).abs() for m in models})
+        .groupby(keys, as_index=False)[models]
+        .mean()
+        .iloc[::-1]
+    )
+    return res
+
+
+def _with_cols(df, models, id_col, target_col, cutoff_col, time_col):
+    assert (cutoff_col, time_col) == ("cutoff", "ds")
+    return scored(df, models, id_col, target_col)
+
+
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_from_function_runs_plain_metric_on_cv_data(cutoff):
+    df = _to_pd(_frame("pandas", cutoff))
+    loss = Loss.from_function(scored)
+    assert isinstance(loss, Loss) and loss.__name__ == "scored"
+    ctx = Ctx("unique_id", "y", "cutoff", "ds", None, True, None)
+    for res in [_run(loss, df, MODELS, ctx, {}), loss(df, MODELS)]:
+        pd.testing.assert_frame_equal(res, ufl.mae(df, MODELS).reset_index(drop=True))
+
+
+def test_from_function_options():
+    df = _to_pd(_frame("pandas"))
+    loss = Loss.from_function(
+        _with_cols, name="cols", pass_cols=["cutoff_col", "time_col"]
+    )
+    assert loss.__name__ == "cols"
+    pd.testing.assert_frame_equal(
+        loss(df, MODELS), ufl.mae(df, MODELS).reset_index(drop=True)
+    )
+    with pytest.raises(TypeError):
+        loss(df, MODELS, skipna=False)
+    with pytest.raises(TypeError):
+        loss(df, MODELS, zero_division=0.0)
+    with pytest.raises(ValueError, match="pass_cols"):
+        Loss.from_function(scored, pass_cols=["weights"])
+    restored = pickle.loads(pickle.dumps(loss))
+    assert restored.fn is _with_cols
+
+
+def test_from_function_passes_train_df():
+    df, train = _scale_data()
+    seen = {}
+
+    def with_train(df, models, id_col, target_col, train_df):
+        seen["train"] = train_df
+        return scored(df, models, id_col, target_col)
+
+    Loss.from_function(with_train, needs_train=True)(df, MODELS, train_df=train)
+    assert seen["train"] is train
