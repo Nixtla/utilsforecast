@@ -1,5 +1,6 @@
 """`Loss` base class and the engine that runs every loss."""
 
+import reprlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
@@ -70,7 +71,7 @@ class Loss(ABC):
     needs_train: bool = False
     uses_target: bool = True
     agg: str = "mean"  # mean | sum
-    scale: Optional[Any] = None  # a `Scale` component
+    scale: Optional["Scale"] = None
     ratio: bool = False
 
     def __init__(
@@ -133,6 +134,70 @@ class Loss(ABC):
             zero_division=_pick(zero_division, self.zero_division, None),
         )
         return _run(self, df, models, ctx, params)
+
+
+class Scale(ABC):
+    """Per-group denominator of a scaled loss, read as `g.scale` in `_finalize`."""
+
+    @abstractmethod
+    def compute(
+        self, df: nw.DataFrame, ctx: Ctx, params: Mapping[str, Any]
+    ) -> nw.DataFrame:
+        """Group columns of `df` plus a `"scale"` column."""
+
+
+def _train_windows(df: nw.DataFrame, ctx: Ctx) -> nw.DataFrame:
+    """`train_df` sorted by time, cut into one window per `(id, cutoff)` of `df`."""
+    from .losses import _get_group_cols
+
+    train = nw.from_native(ctx.train_df, eager_only=True)
+    missing = set(df[ctx.id_col].unique().to_list()) - set(
+        train[ctx.id_col].unique().to_list()
+    )
+    if missing:
+        raise ValueError(
+            f"The following series are missing from the train_df: {reprlib.repr(missing)}"
+        )
+    group_cols = _get_group_cols(df, ctx.id_col, ctx.cutoff_col)
+    if ctx.cutoff_col in group_cols and ctx.cutoff_col not in train.columns:
+        cutoffs = df.select(*group_cols).unique()
+        train = train.join(cutoffs, on=ctx.id_col).filter(
+            nw.col(ctx.time_col) <= nw.col(ctx.cutoff_col)
+        )
+    return train.sort(*group_cols, ctx.time_col)
+
+
+class SeasonalNaive(Scale):
+    """`loss` of the seasonal naive forecast over each training window."""
+
+    def __init__(self, loss: Loss):
+        self.loss = loss
+
+    def compute(
+        self, df: nw.DataFrame, ctx: Ctx, params: Mapping[str, Any]
+    ) -> nw.DataFrame:
+        from .losses import _get_group_cols
+
+        train = _train_windows(df, ctx)
+        group_cols = _get_group_cols(df, ctx.id_col, ctx.cutoff_col)
+        lag = f"{_P}lag"
+        train = train.with_columns(
+            nw.col(ctx.target_col)
+            .shift(params["seasonality"])
+            .over(*group_cols)
+            .alias(lag)
+        )
+        # the first `seasonality` rows of each window have no lag: always skip them
+        scale = self.loss._call(
+            train.select(*group_cols, ctx.target_col, lag).to_native(),
+            [lag],
+            id_col=ctx.id_col,
+            target_col=ctx.target_col,
+            cutoff_col=ctx.cutoff_col,
+            time_col=ctx.time_col,
+            skipna=True,
+        )
+        return nw.from_native(scale, eager_only=True).rename({lag: "scale"})
 
 
 def _resolve(
@@ -227,6 +292,9 @@ def _run(
         for k in ("_n_valid", "_n_missing")
     ]
     grouped = rows_df.with_columns(masked).group_by(*group_cols).agg(*aggs)
+    if spec.scale is not None:
+        scale = spec.scale.compute(frame, ctx, params).rename({"scale": _SCALE})
+        grouped = grouped.join(scale, on=group_cols, how="left")
 
     # 6-7. finalize, then the missing-values rule
     out = []

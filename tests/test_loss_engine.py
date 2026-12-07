@@ -8,7 +8,7 @@ import polars.testing
 import pytest
 
 import utilsforecast.losses as ufl
-from utilsforecast._loss_base import _DEFAULT, safe_div
+from utilsforecast._loss_base import _DEFAULT, SeasonalNaive, safe_div
 from utilsforecast.losses import Loss
 
 MODELS = ["m1", "m2"]
@@ -263,3 +263,114 @@ def test_call_none_overrides_constructor_zero_division(engine):
 def test_explicit_none_zero_division_rejected_on_non_ratio_loss():
     with pytest.raises(TypeError):
         _AbsError(zero_division=None)
+
+
+class _Mase(Loss):
+    name = "mase"
+    needs_train = True
+    ratio = True
+    scale = SeasonalNaive(_AbsError())
+
+    def __call__(
+        self,
+        df,
+        models,
+        seasonality,
+        train_df,
+        id_col="unique_id",
+        target_col="y",
+        cutoff_col="cutoff",
+        time_col="ds",
+        *,
+        skipna=_DEFAULT,
+        zero_division=_DEFAULT,
+    ):
+        return self._call(
+            df,
+            models,
+            id_col=id_col,
+            target_col=target_col,
+            cutoff_col=cutoff_col,
+            time_col=time_col,
+            train_df=train_df,
+            skipna=skipna,
+            zero_division=zero_division,
+            seasonality=seasonality,
+        )
+
+    def _rows(self, y, pred, params):  # noqa: ARG002
+        return {"value": (y - pred).abs()}
+
+    def _finalize(self, g, params):  # noqa: ARG002
+        return safe_div(g["value"], g.scale, g.ctx.zero_division)
+
+
+def _scale_data(cutoff=True):
+    """Pandas forecast frame (cutoffs 5 and 7) and sorted train frame (ds 0..9)."""
+    df = _to_pd(_frame("pandas", cutoff))
+    if cutoff:
+        df["cutoff"] = df["cutoff"].map({1: 5, 2: 7})
+    rng = np.random.default_rng(1)
+    train = pd.DataFrame(
+        [{"unique_id": u, "ds": t} for u in ["a", "b", "c"] for t in range(10)]
+    )
+    train["y"] = rng.uniform(1, 10, len(train))
+    return df, train
+
+
+def _engine(engine, *dfs):
+    return [d if engine == "pandas" else _pl(d) for d in dfs]
+
+
+def _assert_eq(engine, res, exp):
+    if engine == "pandas":
+        pd.testing.assert_frame_equal(res, exp.reset_index(drop=True))
+    else:
+        pl.testing.assert_frame_equal(res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_seasonal_naive_matches_mase(engine, cutoff):
+    df, train = _engine(engine, *_scale_data(cutoff))
+    res = _Mase()(df, MODELS, 2, train)
+    exp = ufl.mase(df, MODELS, seasonality=2, train_df=train)
+    _assert_eq(engine, res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_seasonal_naive_sorts_train_by_time(engine, cutoff):
+    df, train = _scale_data(cutoff)
+    shuffled = train.sample(frac=1.0, random_state=0)
+    df, train, shuffled = _engine(engine, df, train, shuffled)
+    _assert_eq(engine, _Mase()(df, MODELS, 2, shuffled), _Mase()(df, MODELS, 2, train))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_seasonal_naive_train_with_cutoff_column(engine):
+    df, train = _scale_data()
+    windows = pd.concat(
+        [train[train["ds"] <= c].assign(cutoff=c) for c in [5, 7]], ignore_index=True
+    )
+    df, train, windows = _engine(engine, df, train, windows)
+    _assert_eq(engine, _Mase()(df, MODELS, 2, windows), _Mase()(df, MODELS, 2, train))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_missing_train_series_raises(engine):
+    df, train = _scale_data()
+    df, train = _engine(engine, df, train[train["unique_id"] != "b"])
+    with pytest.raises(ValueError, match="missing from the train_df: {'b'}"):
+        _Mase()(df, MODELS, 2, train)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_zero_scale_is_null(engine):
+    df, train = _scale_data(cutoff=False)
+    train["y"] = 3.0
+    df, train = _engine(engine, df, train)
+    res = _to_pd(_Mase()(df, MODELS, 2, train))
+    assert res[MODELS].isna().all().all()
+    res = _to_pd(_Mase()(df, MODELS, 2, train, zero_division=0.0))
+    assert (res[MODELS] == 0.0).all().all()
