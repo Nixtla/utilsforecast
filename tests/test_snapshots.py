@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 from snapshot_data import (
-    AGG_FNS, METRIC_CALLS, metric_record, names_record, snapshot_cases,
+    AGG_FNS,
+    METRIC_CALLS,
+    metric_record,
+    names_record,
+    snapshot_cases,
 )
 
 SNAP = Path(__file__).parent / "snapshots"

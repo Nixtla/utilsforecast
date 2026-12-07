@@ -10,7 +10,12 @@ import json
 from pathlib import Path
 
 from snapshot_data import (
-    AGG_FNS, METRIC_CALLS, metric_record, names_record, signatures, snapshot_cases,
+    AGG_FNS,
+    METRIC_CALLS,
+    metric_record,
+    names_record,
+    signatures,
+    snapshot_cases,
 )
 
 OUT = Path(__file__).parent / "snapshots"

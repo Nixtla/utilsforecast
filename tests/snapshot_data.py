@@ -70,46 +70,46 @@ def snapshot_cases(engine):
     return cases
 
 
-def _qmap(q_cols):
+def _qmap():
     return {m: [f"{m}-lo-80", m, f"{m}-hi-80"] for m in MODELS}
 
 
 _q = {m: f"{m}-lo-80" for m in MODELS}
 # name -> f(df, train_df); direct call with the params the plan fixes
 METRIC_CALLS = {
-    "mae": lambda df, tr: L.mae(df, MODELS),
-    "mse": lambda df, tr: L.mse(df, MODELS),
-    "rmse": lambda df, tr: L.rmse(df, MODELS),
-    "bias": lambda df, tr: L.bias(df, MODELS),
-    "cfe": lambda df, tr: L.cfe(df, MODELS),
-    "pis": lambda df, tr: L.pis(df, MODELS),
+    "mae": lambda df, _tr: L.mae(df, MODELS),
+    "mse": lambda df, _tr: L.mse(df, MODELS),
+    "rmse": lambda df, _tr: L.rmse(df, MODELS),
+    "bias": lambda df, _tr: L.bias(df, MODELS),
+    "cfe": lambda df, _tr: L.cfe(df, MODELS),
+    "pis": lambda df, _tr: L.pis(df, MODELS),
     "spis": lambda df, tr: L.spis(df, MODELS, train_df=tr),
-    "mape": lambda df, tr: L.mape(df, MODELS),
-    "wape": lambda df, tr: L.wape(df, MODELS),
-    "smape": lambda df, tr: L.smape(df, MODELS),
+    "mape": lambda df, _tr: L.mape(df, MODELS),
+    "wape": lambda df, _tr: L.wape(df, MODELS),
+    "smape": lambda df, _tr: L.smape(df, MODELS),
     "mase": lambda df, tr: L.mase(df, MODELS, seasonality=SEAS, train_df=tr),
-    "rmae": lambda df, tr: L.rmae(df, MODELS, baseline=BASELINE),
-    "nd": lambda df, tr: L.nd(df, MODELS),
+    "rmae": lambda df, _tr: L.rmae(df, MODELS, baseline=BASELINE),
+    "nd": lambda df, _tr: L.nd(df, MODELS),
     "msse": lambda df, tr: L.msse(df, MODELS, seasonality=SEAS, train_df=tr),
     "rmsse": lambda df, tr: L.rmsse(df, MODELS, seasonality=SEAS, train_df=tr),
-    "quantile_loss": lambda df, tr: L.quantile_loss(df, _q, q=Q),
+    "quantile_loss": lambda df, _tr: L.quantile_loss(df, _q, q=Q),
     "scaled_quantile_loss": lambda df, tr: L.scaled_quantile_loss(
         df, _q, seasonality=SEAS, train_df=tr, q=Q
     ),
-    "mqloss": lambda df, tr: L.mqloss(df, _qmap(0), quantiles=np.array(QS)),
+    "mqloss": lambda df, _tr: L.mqloss(df, _qmap(), quantiles=np.array(QS)),
     "scaled_mqloss": lambda df, tr: L.scaled_mqloss(
-        df, _qmap(0), quantiles=np.array(QS), seasonality=SEAS, train_df=tr
+        df, _qmap(), quantiles=np.array(QS), seasonality=SEAS, train_df=tr
     ),
-    "coverage": lambda df, tr: L.coverage(df, MODELS, level=LEVEL),
-    "winkler_score": lambda df, tr: L.winkler_score(df, MODELS, level=LEVEL),
-    "calibration": lambda df, tr: L.calibration(df, _q),
-    "scaled_crps": lambda df, tr: L.scaled_crps(df, _qmap(0), quantiles=np.array(QS)),
-    "tweedie_deviance": lambda df, tr: L.tweedie_deviance(df, MODELS, power=POWER),
-    "linex": lambda df, tr: L.linex(df, MODELS, a=A),
-    "excess_volatility": lambda df, tr: L.excess_volatility(
-        df, _qmap(0), quantiles=np.array(QS)
+    "coverage": lambda df, _tr: L.coverage(df, MODELS, level=LEVEL),
+    "winkler_score": lambda df, _tr: L.winkler_score(df, MODELS, level=LEVEL),
+    "calibration": lambda df, _tr: L.calibration(df, _q),
+    "scaled_crps": lambda df, _tr: L.scaled_crps(df, _qmap(), quantiles=np.array(QS)),
+    "tweedie_deviance": lambda df, _tr: L.tweedie_deviance(df, MODELS, power=POWER),
+    "linex": lambda df, _tr: L.linex(df, MODELS, a=A),
+    "excess_volatility": lambda df, _tr: L.excess_volatility(
+        df, _qmap(), quantiles=np.array(QS)
     ),
-    "forecast_percentage_change": lambda df, tr: L.forecast_percentage_change(
+    "forecast_percentage_change": lambda df, _tr: L.forecast_percentage_change(
         df, MODELS
     ),
 }
@@ -178,13 +178,25 @@ def names_record(df, train, agg_fn):
     def run():
         kw = {"weights": "auto"} if agg_fn == "weighted_mean" else {}
         # metrics that raise on this frame (see the snapshot) are left out
-        ms = [f for n, f in EVAL_METRICS.items() if "error" not in metric_record(n, df, train)]
+        ms = [
+            f
+            for n, f in EVAL_METRICS.items()
+            if "error" not in metric_record(n, df, train)
+        ]
         out = evaluate(
-            df, ms, train_df=train, level=LEVELS,
-            agg_fn=agg_fn, **kw,
+            df,
+            ms,
+            train_df=train,
+            level=LEVELS,
+            agg_fn=agg_fn,
+            **kw,
         )
         col = out["metric"]
-        return {"metric": [str(x) for x in (col.to_list() if hasattr(col, "to_list") else col)]}
+        return {
+            "metric": [
+                str(x) for x in (col.to_list() if hasattr(col, "to_list") else col)
+            ]
+        }
 
     try:
         return run()
