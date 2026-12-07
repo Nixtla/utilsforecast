@@ -242,6 +242,28 @@ def test_evaluate_forwards_time_and_cutoff_cols_to_volatility_metrics(engine, me
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_cutoff_col_with_plain_metric(engine):
+    series = generate_series(3, n_models=1, engine="pandas")
+    df = pd.concat(
+        [
+            series.assign(cutoff=pd.Timestamp("2000-01-05") + pd.Timedelta(days=i))
+            for i in range(2)
+        ],
+        ignore_index=True,
+    )
+    renamed = df.rename(columns={"cutoff": "fold"})
+    if engine == "polars":
+        df, renamed = pl.from_pandas(df), pl.from_pandas(renamed)
+    expected = evaluate(df, [mae])
+    result = evaluate(renamed, [mae], cutoff_col="fold")
+    result = nw.from_native(result).rename({"fold": "cutoff"}).to_native()
+    if engine == "pandas":
+        pd.testing.assert_frame_equal(result, expected)
+    else:
+        pl.testing.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_evaluate_weighted_mean(engine):
     df = pd.DataFrame(
         {

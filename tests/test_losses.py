@@ -812,9 +812,17 @@ def test_excess_volatility_hand_computed(engine, y, expected):
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_excess_volatility_is_null_when_scale_is_zero(engine):
     # all-zero y with a real revision has no scale to divide by
-    df = volatility_df(engine, [[10.0, 10.0], [20.0, 20.0]], h=2, y=0.0)
+    zero = volatility_df("pandas", [[10.0, 10.0], [20.0, 20.0]], h=2, y=0.0)
+    live = volatility_df("pandas", [[10.0, 10.0], [20.0, 20.0]], h=2, y=10.0)
+    df = pd.concat([zero, live.assign(unique_id="id1")], ignore_index=True)
+    if engine == "polars":
+        import polars as pl
+
+        df = pl.from_pandas(df)
     res = ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
-    assert volatility_to_pandas(res, engine)["model"].isna().all()
+    res = volatility_to_pandas(res, engine).set_index(["unique_id", "cutoff"])["model"]
+    assert res["id0"].isna().all()
+    assert res["id1"].loc[1:].notna().all()
 
 
 def test_excess_volatility_is_never_negative():
@@ -1007,6 +1015,23 @@ def test_volatility_warns_when_all_series_miss_a_cutoff(engine, n_series):
 
         df = pl.from_pandas(df)
     with pytest.warns(UserWarning, match=rf"not evenly spaced for {n_series} series"):
+        ufl.forecast_percentage_change(df, ["model"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_volatility_dropped_row_does_not_warn_for_every_series(engine):
+    # step_size 2, h 4: dropping one row shrinks a single window, not the spacing
+    full = volatility_df("pandas", [[10.0] * 4] * 4, h=4, step_size=2, y=10.0)
+    df = pd.concat(
+        [full.assign(unique_id=f"id{i}") for i in range(3)], ignore_index=True
+    )
+    df = df[~((df["unique_id"] == "id0") & (df["cutoff"] == 2) & (df["ds"] == 3))]
+    if engine == "polars":
+        import polars as pl
+
+        df = pl.from_pandas(df)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         ufl.forecast_percentage_change(df, ["model"])
 
 
