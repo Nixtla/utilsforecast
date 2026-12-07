@@ -1377,7 +1377,7 @@ def _valid(expr: nw.Expr) -> nw.Expr:
 
 def _pinball_expr(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
     error = target - pred
-    return nw.max_horizontal(q * error, (q - 1) * error)
+    return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
 
 
 def excess_volatility(
