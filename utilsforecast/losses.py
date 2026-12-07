@@ -1360,12 +1360,7 @@ def _warn_uneven_cutoffs(
     usual = (
         steps["_step"].value_counts().sort("count", "_step", descending=[True, False])
     )["_step"][0]
-    gaps = (
-        steps.filter(nw.col("_step") > usual)
-        .select(id_col)
-        .unique()
-        .sort(id_col)
-    )
+    gaps = steps.filter(nw.col("_step") > usual).select(id_col).unique().sort(id_col)
     if gaps.shape[0] > 0:
         uneven = gaps[id_col].to_list()
         warnings.warn(
