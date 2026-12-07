@@ -3,6 +3,7 @@
 import reprlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import narwhals.stable.v2 as nw
@@ -10,6 +11,7 @@ from narwhals.stable.v2.typing import IntoDataFrame, IntoDataFrameT
 
 _P = "__ufl_"  # prefix of internal columns, cannot collide with user columns
 _SCALE = f"{_P}scale"
+_INPUT_KINDS = ("point", "quantile", "quantiles", "interval")
 
 
 class _Default:
@@ -25,6 +27,24 @@ _DEFAULT: Any = _Default()
 def _pick(*values: Any) -> Any:
     """First value that was passed (not `_DEFAULT`)."""
     return next(v for v in values if v is not _DEFAULT)
+
+
+def _check_skipna(skipna: Any) -> None:
+    if skipna is not _DEFAULT and not isinstance(skipna, bool):
+        raise TypeError(f"skipna must be a bool, got {skipna!r}")
+
+
+def _check_input_kind(kind: str) -> None:
+    if kind not in _INPUT_KINDS:
+        raise ValueError(f"input_kind must be one of {_INPUT_KINDS}, got {kind!r}")
+
+
+def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
+    if cutoff_col in df.columns:
+        group_cols = [cutoff_col, id_col]
+    else:
+        group_cols = [id_col]
+    return group_cols
 
 
 @dataclass(frozen=True)
@@ -65,6 +85,44 @@ class Agg:
 
 
 class Loss(ABC):
+    """A loss, run by one engine that owns missing values, grouping and naming.
+
+    Class attributes:
+        name: output and metric name, also exposed as `__name__` and `repr`.
+        input_kind: predictions the loss reads: `"point"` (one column per
+            model), `"quantile"` (`models` maps output name to a column; gets
+            `q`), `"quantiles"` (name to a list of columns; gets `quantiles`) or
+            `"interval"` (`<model>-lo/hi-<level>` columns; gets `level`).
+        revision: pairs each forecast with its revision from the next cutoff;
+            `_prepare` must then add a `<col>_update` column per prediction column.
+        needs_train: the loss reads `train_df` (`evaluate` requires it).
+        uses_target: False when the target column is not an input.
+        agg: `"mean"` or `"sum"`, applied to every component per group.
+        scale: a `Scale` joined per group, read as `g.scale` in `_finalize`.
+        ratio: the loss divides, so it accepts `zero_division`.
+
+    Hooks (only `_rows` is required):
+        `_validate(df, cols, params)`: raise on bad data before anything runs.
+        `_prepare(df, models, ctx, params)`: reshape the frame; only revision
+            losses override it.
+        `_rows(y, pred, params)`: per-row components as a dict of expressions
+            with no aliases, e.g. `{"num": ..., "den": ...}`. `pred` is built
+            from `input_kind` (a `(before, update)` pair when `revision`); the
+            resolved `zero_division` is in `params["zero_division"]`.
+        `_finalize(g, params)`: combine aggregated components (`g["num"]`,
+            `g.scale`); the default is `g["value"]`. Read `zero_division` from
+            `g.ctx.zero_division` and divide with `safe_div`.
+
+    `skipna` (bool, default True) and `zero_division` (float or None, default
+    None, ratio losses only) can be set in the constructor or per call; the call
+    wins. Unset values hold the `_DEFAULT` sentinel (shown as `default`).
+
+    Subclasses write `__call__` with the explicit public signature, `skipna` /
+    `zero_division` keyword-only and defaulting to `_DEFAULT`, and a one-line
+    body: `return self._call(df, models, id_col=id_col, ..., skipna=skipna)`,
+    passing loss parameters (`seasonality`, `q`, ...) as keywords.
+    """
+
     name: str
     input_kind: str = "point"  # point | quantile | quantiles | interval
     revision: bool = False
@@ -74,6 +132,10 @@ class Loss(ABC):
     scale: Optional["Scale"] = None
     ratio: bool = False
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _check_input_kind(cls.input_kind)
+
     def __init__(
         self,
         *,
@@ -82,9 +144,13 @@ class Loss(ABC):
     ):
         if zero_division is not _DEFAULT and not self.ratio:
             raise TypeError(f"{self.name} does not accept zero_division")
+        _check_skipna(skipna)
         self.skipna = skipna
         self.zero_division = zero_division
         self.__name__ = self.name
+
+    def __repr__(self) -> str:
+        return self.name
 
     def _validate(
         self, df: nw.DataFrame, cols: dict[str, list[str]], params: Mapping[str, Any]
@@ -124,6 +190,7 @@ class Loss(ABC):
     ):
         if zero_division is not _DEFAULT and not self.ratio:
             raise TypeError(f"{self.name} does not accept zero_division")
+        _check_skipna(skipna)
         ctx = Ctx(
             id_col=id_col,
             target_col=target_col,
@@ -148,7 +215,8 @@ class Loss(ABC):
         """Wrap a whole-frame metric `fn(df, models, id_col, target_col, ...)`.
 
         `fn` gets `train_df` when `needs_train`, and `cutoff_col` / `time_col` when
-        listed in `pass_cols`. Its output is sorted by `(cutoff, id)`; grouping and
+        listed in `pass_cols`; any other keyword (e.g. from a `partial`) is
+        forwarded to it. Its output is sorted by `(cutoff, id)`; grouping and
         missing values stay its own job, so `skipna` / `zero_division` do not apply.
         """
         return _FunctionLoss(fn, input_kind, needs_train, name, pass_cols)
@@ -168,8 +236,16 @@ class _FunctionLoss(Loss):
             raise ValueError(
                 f"pass_cols accepts 'cutoff_col' and 'time_col', got {sorted(unknown)}"
             )
+        _check_input_kind(input_kind)
+        if name is None:
+            inner = fn
+            while isinstance(inner, partial):
+                inner = inner.func
+            name = getattr(inner, "__name__", None)
+            if name is None:
+                raise ValueError(f"Cannot infer a name for {fn!r}: pass `name=`.")
         self.fn = fn
-        self.name = name or fn.__name__
+        self.name = name
         self.input_kind = input_kind
         self.needs_train = needs_train
         self.pass_cols = tuple(pass_cols)
@@ -184,12 +260,8 @@ class _FunctionLoss(Loss):
         cutoff_col="cutoff",
         time_col="ds",
         train_df=None,
-        *,
-        skipna=_DEFAULT,
-        zero_division=_DEFAULT,
+        **params,
     ):
-        if skipna is not _DEFAULT:
-            raise TypeError(f"{self.name} does not accept skipna")
         return self._call(
             df,
             models,
@@ -198,8 +270,24 @@ class _FunctionLoss(Loss):
             cutoff_col=cutoff_col,
             time_col=time_col,
             train_df=train_df,
-            zero_division=zero_division,
+            **params,
         )
+
+    def _call(  # type: ignore[override]
+        self,
+        df,
+        models,
+        *,
+        id_col,
+        target_col,
+        cutoff_col,
+        time_col="ds",
+        train_df=None,
+        **params,
+    ):
+        # skipna / zero_division are not engine toggles here: they go to `fn`
+        ctx = Ctx(id_col, target_col, cutoff_col, time_col, train_df, True, None)
+        return _run(self, df, models, ctx, params)
 
     def _rows(self, y, pred, params):  # noqa: ARG002
         raise NotImplementedError("function losses run as a whole frame")
@@ -229,8 +317,6 @@ class Scale(ABC):
 
 def _train_windows(df: nw.DataFrame, ctx: Ctx) -> nw.DataFrame:
     """`train_df` sorted by time, cut into one window per `(id, cutoff)` of `df`."""
-    from .losses import _get_group_cols
-
     train = nw.from_native(ctx.train_df, eager_only=True)
     missing = set(df[ctx.id_col].unique().to_list()) - set(
         train[ctx.id_col].unique().to_list()
@@ -257,8 +343,6 @@ class SeasonalNaive(Scale):
     def compute(
         self, df: nw.DataFrame, ctx: Ctx, params: Mapping[str, Any]
     ) -> nw.DataFrame:
-        from .losses import _get_group_cols
-
         train = _train_windows(df, ctx)
         group_cols = _get_group_cols(df, ctx.id_col, ctx.cutoff_col)
         lag = f"{_P}lag"
@@ -316,8 +400,6 @@ def _run(
     ctx: Ctx,
     params: Mapping[str, Any],
 ) -> IntoDataFrameT:
-    from .losses import _get_group_cols
-
     if isinstance(spec, _FunctionLoss):
         return spec._apply(df, models, ctx, params)
 

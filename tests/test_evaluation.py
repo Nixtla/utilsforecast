@@ -1531,7 +1531,7 @@ def test_plot_pareto_2d_polars():
 
 import warnings  # noqa: E402
 
-from test_loss_engine import _AbsError, _Fpc, _Mase  # noqa: E402
+from test_loss_engine import _AbsError, _Fpc, _Mase, scored  # noqa: E402
 
 from utilsforecast.losses import Loss  # noqa: E402
 
@@ -1725,3 +1725,27 @@ def test_agg_by_invalid_raises(setup_series):
 def test_agg_by_without_agg_fn_raises(setup_series):
     with pytest.raises(ValueError, match="agg_by"):
         evaluate(setup_series, [mae], agg_by=["unique_id"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "metric, match",
+    [
+        (partial(_AbsError(), bogus=1), "bogus"),
+        (_Mase(), "seasonality"),
+        (partial(Loss.from_function(scored), skipna=False), "skipna"),
+        (partial(_AbsError(), ["model1"]), "keywords"),
+    ],
+)
+def test_evaluate_checks_loss_params(engine, metric, match):
+    df, train = _overlapping_cv(engine)
+    with pytest.raises(TypeError, match=match):
+        evaluate(df, [metric], train_df=train)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_agg_by_cutoff_without_cutoff_column_raises(engine):
+    df, _ = _overlapping_cv(engine)
+    df = ufp.drop_columns(df, "cutoff")
+    with pytest.raises(ValueError, match="cutoff"):
+        evaluate(df, [mae], agg_fn="mean", agg_by=["cutoff"])

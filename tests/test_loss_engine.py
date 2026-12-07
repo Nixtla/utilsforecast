@@ -1,6 +1,7 @@
 import pickle
 from functools import partial
 
+import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -473,15 +474,15 @@ def test_revision_requires_cutoff(engine):
 
 def scored(df, models, id_col, target_col):
     """A whole-frame metric written the old way: returns rows in reverse order."""
-    df = _to_pd(df)
+    df = nw.from_native(df, eager_only=True)
     keys = [c for c in ["cutoff", id_col] if c in df.columns]
     res = (
-        df.assign(**{m: (df[target_col] - df[m]).abs() for m in models})
-        .groupby(keys, as_index=False)[models]
-        .mean()
-        .iloc[::-1]
+        df.with_columns((nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models)
+        .group_by(keys)
+        .agg(nw.col(*models).mean())
+        .sort(keys, descending=True)
     )
-    return res
+    return res.to_native()
 
 
 def _with_cols(df, models, id_col, target_col, cutoff_col, time_col):
@@ -489,14 +490,15 @@ def _with_cols(df, models, id_col, target_col, cutoff_col, time_col):
     return scored(df, models, id_col, target_col)
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("cutoff", [True, False])
-def test_from_function_runs_plain_metric_on_cv_data(cutoff):
-    df = _to_pd(_frame("pandas", cutoff))
+def test_from_function_runs_plain_metric_on_cv_data(engine, cutoff):
+    df = _frame(engine, cutoff)
     loss = Loss.from_function(scored)
     assert isinstance(loss, Loss) and loss.__name__ == "scored"
     ctx = Ctx("unique_id", "y", "cutoff", "ds", None, True, None)
     for res in [_run(loss, df, MODELS, ctx, {}), loss(df, MODELS)]:
-        pd.testing.assert_frame_equal(res, ufl.mae(df, MODELS).reset_index(drop=True))
+        _assert_eq(engine, res, ufl.mae(df, MODELS))
 
 
 def test_from_function_options():
@@ -528,3 +530,56 @@ def test_from_function_passes_train_df():
 
     Loss.from_function(with_train, needs_train=True)(df, MODELS, train_df=train)
     assert seen["train"] is train
+
+
+def _with_k(df, models, id_col, target_col, k):
+    res = nw.from_native(scored(df, models, id_col, target_col), eager_only=True)
+    return res.with_columns(nw.col(*models) * k).to_native()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_from_function_partial_forwards_params(engine):
+    df = _frame(engine)
+    res = partial(Loss.from_function(_with_k), k=2)(df, MODELS)
+    exp = nw.from_native(ufl.mae(df, MODELS)).with_columns(nw.col(*MODELS) * 2)
+    _assert_eq(engine, res, exp.to_native())
+
+
+def test_from_function_name_from_partial():
+    assert Loss.from_function(partial(partial(_with_k), k=2)).name == "_with_k"
+
+    class _NoName:
+        def __call__(self, df, models, id_col, target_col):
+            return scored(df, models, id_col, target_col)
+
+    with pytest.raises(ValueError, match="name="):
+        Loss.from_function(_NoName())
+    assert Loss.from_function(_NoName(), name="x").name == "x"
+
+
+def test_input_kind_validated():
+    with pytest.raises(ValueError, match="input_kind"):
+        Loss.from_function(scored, input_kind="bogus")
+    with pytest.raises(ValueError, match="input_kind"):
+
+        class _Bad(_AbsError):
+            input_kind = "bogus"
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_skipna_must_be_bool(engine):
+    with pytest.raises(TypeError, match="skipna"):
+        _AbsError(skipna=None)
+    with pytest.raises(TypeError, match="skipna"):
+        _AbsError()(_one_group(engine, [2.0]), ["m1"], skipna=None)
+
+
+def test_repr_is_name():
+    assert repr(_AbsError()) == "abs_err"
+    assert repr(Loss.from_function(scored)) == "scored"
+
+
+def test_get_group_cols_lives_in_loss_base():
+    import utilsforecast._loss_base as base
+
+    assert ufl._get_group_cols is base._get_group_cols

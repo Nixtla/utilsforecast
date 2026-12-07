@@ -38,15 +38,7 @@ import narwhals.stable.v2 as nw
 import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
-from ._loss_base import Loss
-
-
-def _get_group_cols(df: IntoDataFrameT, id_col: str, cutoff_col: str) -> list[str]:
-    if cutoff_col in df.columns:
-        group_cols = [cutoff_col, id_col]
-    else:
-        group_cols = [id_col]
-    return group_cols
+from ._loss_base import Loss, _get_group_cols
 
 
 def _base_docstring(*args, **kwargs) -> Callable:

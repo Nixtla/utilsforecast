@@ -32,19 +32,51 @@ def _function_name(f: Callable):
     return name
 
 
+# arguments `evaluate` passes to every loss itself
+_SUPPLIED = {
+    "df",
+    "models",
+    "id_col",
+    "target_col",
+    "cutoff_col",
+    "time_col",
+    "train_df",
+    "q",
+    "quantiles",
+    "level",
+}
+
+
 def _as_loss(metric: Callable) -> Optional[Tuple[Loss, Dict[str, Any]]]:
-    """The `Loss` behind `metric` (unwrapping partials) and its bound params."""
-    args: List[Any] = []
+    """The `Loss` behind `metric` (unwrapping partials) and its bound params.
+
+    The params are checked against the loss's `__call__` signature."""
+    has_args = False
     params: Dict[str, Any] = {}
     while isinstance(metric, partial):
-        args = [*metric.args, *args]
+        has_args = has_args or bool(metric.args)
         params = {**metric.keywords, **params}
         metric = metric.func
     if not isinstance(metric, Loss):
         return None
-    if args:
-        bound = inspect.signature(metric).bind_partial(*args).arguments
-        params = {**bound, **params}
+    name = metric.name
+    if has_args:
+        raise TypeError(f"{name}: pass loss parameters as keywords to `partial`.")
+    sig = inspect.signature(metric.__call__).parameters
+    if not any(p.kind is p.VAR_KEYWORD for p in sig.values()):
+        unknown = sorted(set(params) - set(sig))
+        if unknown:
+            raise TypeError(f"{name} got unexpected keyword arguments: {unknown}")
+    missing = [
+        n
+        for n, p in sig.items()
+        if p.default is p.empty
+        and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+        and n not in _SUPPLIED
+        and n not in params
+    ]
+    if missing:
+        raise TypeError(f"{name} is missing required arguments: {missing}")
     return metric, params
 
 
@@ -524,8 +556,9 @@ def evaluate(
             uneven cutoffs series are weighted by their number of cutoffs. With
             `agg_fn='weighted_mean'`, `agg_by=[id_col]` and per-series weights,
             the weights are constant within each group and the result equals a
-            plain mean. If `None`, keeps `cutoff_col` when present.
-            Defaults to None.
+            plain mean, but a series whose weight is 0 raises the "sum of
+            weights ... must be different from zero" error. If `None`, keeps
+            `cutoff_col` when present. Defaults to None.
 
     Returns:
         pandas, polars, dask or spark DataFrame: Metrics with one row per
@@ -545,6 +578,10 @@ def evaluate(
             raise ValueError(
                 f"`agg_by` must be a subset of {[id_col, cutoff_col]}, "
                 f"got {sorted(invalid)}."
+            )
+        if cutoff_col in agg_by and cutoff_col not in df.columns:
+            raise ValueError(
+                f"`agg_by` contains '{cutoff_col}', but `df` has no such column."
             )
     if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
         return _distributed_evaluate(
