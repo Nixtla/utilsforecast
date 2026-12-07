@@ -11,6 +11,21 @@ _P = "__ufl_"  # prefix of internal columns, cannot collide with user columns
 _SCALE = f"{_P}scale"
 
 
+class _Default:
+    """Marks a toggle that was not passed, so an explicit None can still win."""
+
+    def __repr__(self) -> str:
+        return "default"
+
+
+_DEFAULT: Any = _Default()
+
+
+def _pick(*values: Any) -> Any:
+    """First value that was passed (not `_DEFAULT`)."""
+    return next(v for v in values if v is not _DEFAULT)
+
+
 @dataclass(frozen=True)
 class Ctx:
     id_col: str
@@ -59,9 +74,12 @@ class Loss(ABC):
     ratio: bool = False
 
     def __init__(
-        self, *, skipna: Optional[bool] = None, zero_division: Optional[float] = None
+        self,
+        *,
+        skipna: Optional[bool] = _DEFAULT,
+        zero_division: Optional[float] = _DEFAULT,
     ):
-        if zero_division is not None and not self.ratio:
+        if zero_division is not _DEFAULT and not self.ratio:
             raise TypeError(f"{self.name} does not accept zero_division")
         self.skipna = skipna
         self.zero_division = zero_division
@@ -99,24 +117,20 @@ class Loss(ABC):
         cutoff_col,
         time_col="ds",
         train_df=None,
-        skipna=None,
-        zero_division=None,
+        skipna=_DEFAULT,
+        zero_division=_DEFAULT,
         **params,
     ):
-        if zero_division is not None and not self.ratio:
+        if zero_division is not _DEFAULT and not self.ratio:
             raise TypeError(f"{self.name} does not accept zero_division")
-        # ponytail: None means "not passed", so a call cannot reset a
-        # constructor zero_division back to None; add a sentinel if needed.
         ctx = Ctx(
             id_col=id_col,
             target_col=target_col,
             cutoff_col=cutoff_col,
             time_col=time_col,
             train_df=train_df,
-            skipna=next((v for v in (skipna, self.skipna) if v is not None), True),
-            zero_division=zero_division
-            if zero_division is not None
-            else self.zero_division,
+            skipna=_pick(skipna, self.skipna, True),
+            zero_division=_pick(zero_division, self.zero_division, None),
         )
         return _run(self, df, models, ctx, params)
 

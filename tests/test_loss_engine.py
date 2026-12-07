@@ -8,7 +8,7 @@ import polars.testing
 import pytest
 
 import utilsforecast.losses as ufl
-from utilsforecast._loss_base import safe_div
+from utilsforecast._loss_base import _DEFAULT, safe_div
 from utilsforecast.losses import Loss
 
 MODELS = ["m1", "m2"]
@@ -25,7 +25,7 @@ class _AbsError(Loss):
         target_col="y",
         cutoff_col="cutoff",
         *,
-        skipna=None,
+        skipna=_DEFAULT,
     ):
         return self._call(
             df,
@@ -65,8 +65,8 @@ class _Ratio(Loss):
         target_col="y",
         cutoff_col="cutoff",
         *,
-        skipna=None,
-        zero_division=None,
+        skipna=_DEFAULT,
+        zero_division=_DEFAULT,
     ):
         return self._call(
             df,
@@ -98,7 +98,12 @@ def _frame(engine, cutoff=True):
     df["y"] = rng.uniform(1, 10, len(df))
     df["m1"] = df["y"] + rng.normal(0, 1, len(df))
     df["m2"] = df["y"] * 1.1
-    return df if engine == "pandas" else pl.from_pandas(df)
+    return df if engine == "pandas" else _pl(df)
+
+
+def _pl(df):
+    # keep NaN as NaN: pl.from_pandas turns NaN into null by default
+    return pl.from_pandas(df, nan_to_null=False)
 
 
 def _to_pd(df):
@@ -109,7 +114,7 @@ def _one_group(engine, m1, y=None):
     df = pd.DataFrame(
         {"unique_id": ["a"] * len(m1), "y": y or [1.0] * len(m1), "m1": m1}
     )
-    return df if engine == "pandas" else pl.from_pandas(df)
+    return df if engine == "pandas" else _pl(df)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -128,7 +133,7 @@ def test_engine_matches_mae_on_complete_data(engine, cutoff):
 def test_engine_sorts_and_resets_index(engine):
     df = _to_pd(_frame(engine)).sample(frac=1.0, random_state=1)
     if engine == "polars":
-        df = pl.from_pandas(df)
+        df = _pl(df)
     res = _to_pd(_AbsError()(df, MODELS))
     keys = res[["cutoff", "unique_id"]]
     pd.testing.assert_frame_equal(
@@ -151,7 +156,7 @@ def test_engine_casts_integers(engine):
         {"unique_id": ["a"], "y": np.float32([0.0]), "m1": np.float32([2.0])}
     )
     if engine == "polars":
-        df, f32 = pl.from_pandas(df), pl.from_pandas(f32)
+        df, f32 = _pl(df), _pl(f32)
     assert _to_pd(_SqError()(df, ["m1"]))["m1"].iloc[0] == 65025.0
     res = _SqError()(f32, ["m1"])
     assert str(res["m1"].dtype).lower() == "float32"
@@ -218,3 +223,43 @@ def test_name_and_pickle():
     fn = pickle.loads(pickle.dumps(partial(inst, skipna=False)))
     res = fn(_one_group("pandas", [2.0, np.nan]), ["m1"])
     assert pd.isna(res["m1"].iloc[0])
+
+
+def test_polars_frame_holds_nan():
+    df = _one_group("polars", [2.0, np.nan])
+    assert df["m1"].is_nan().sum() == 1 and df["m1"].null_count() == 0
+
+
+@pytest.mark.parametrize("skipna", [True, False])
+def test_polars_null_and_nan_agree(skipna):
+    nan = _one_group("polars", [2.0, 3.0, np.nan, 5.0])
+    null = pl.from_pandas(nan.to_pandas())  # NaN -> null
+    assert null["m1"].null_count() == 1
+    res = [_AbsError()(d, ["m1"], skipna=skipna) for d in (nan, null)]
+    pl.testing.assert_frame_equal(*res)
+
+
+def test_polars_nan_component_is_missing():
+    # 0 * inf = NaN inside _rows, not in the inputs
+    df = _pl(
+        pd.DataFrame({"unique_id": ["a", "a"], "y": [np.inf, 1.0], "m1": [0.0, 2.0]})
+    )
+
+    class _Prod(_AbsError):
+        def _rows(self, y, pred, params):  # noqa: ARG002
+            return {"value": y * pred}
+
+    assert _Prod()(df, ["m1"])["m1"][0] == 2.0
+    assert _Prod()(df, ["m1"], skipna=False)["m1"][0] is None
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_call_none_overrides_constructor_zero_division(engine):
+    df = _one_group(engine, [1.0, 2.0], y=[0.0, 0.0])
+    res = _Ratio(zero_division=0.0)(df, ["m1"], zero_division=None)
+    assert pd.isna(_to_pd(res)["m1"].iloc[0])
+
+
+def test_explicit_none_zero_division_rejected_on_non_ratio_loss():
+    with pytest.raises(TypeError):
+        _AbsError(zero_division=None)
