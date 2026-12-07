@@ -1415,7 +1415,9 @@ def excess_volatility(
 
     Each row sums the EV of the revisions made at one cutoff and divides it by a
     per-serie scale, $\\sum |y|$ over the serie's pairs over its number of scored
-    cutoffs, so a serie's rows average to its sEV, $\\sum EV / \\sum |y|$. Averaging
+    cutoffs, so a serie's rows average to its sEV, $\\sum EV / \\sum |y|$. The scale
+    uses $|y|$ from all of the serie's scored cutoffs, later ones included, so a single
+    row is not a standalone score. A serie whose $\\sum |y|$ is 0 is null. Averaging
     across series weights them equally, unlike the pooled sEV of [1]. A missing
     cutoff is skipped, comparing with the next one on the same dates, with a warning.
 
@@ -1459,7 +1461,6 @@ def excess_volatility(
         exprs.append(nw.when(valid).then(ev).alias(model))
         exprs.append(nw.when(valid).then(y.abs()).alias(f"_{model}_norm"))
         exprs.append(nw.when(valid).then(1).alias(f"_{model}_pairs"))
-    eps = np.finfo(np.float64).eps
     res = (
         pairs.select(cutoff_col, id_col, *exprs)
         .group_by(cutoff_col, id_col)
@@ -1471,7 +1472,8 @@ def excess_volatility(
         scored = nw.col(f"_{model}_pairs") > 0
         n_scored = scored.cast(nw.Int64).sum().over(id_col)
         scale = nw.col(f"_{model}_norm").sum().over(id_col) / n_scored
-        return nw.when(scored).then(nw.col(model) / (scale + eps)).alias(model)
+        # a serie with no |y| to scale by has no defined sEV
+        return nw.when(scored & (scale > 0)).then(nw.col(model) / scale).alias(model)
 
     res = res.select(cutoff_col, id_col, *[scaled(m) for m in models.keys()])
     return _with_all_cutoffs(res, cutoffs, id_col, cutoff_col)
@@ -1495,6 +1497,10 @@ def forecast_percentage_change(
     is penalized, even the ones that improve accuracy, so the two are best read
     together. A missing cutoff is skipped, comparing with the next one on the same
     dates, with a warning.
+
+    Each row is the mean over that cutoff's valid pairs, so averaging a serie's rows
+    matches the paper's per-serie sFPC only when every cutoff has the same number of
+    valid pairs, not when NaNs or missing cutoffs drop some.
 
     To evaluate a probabilistic forecast pass the median column, since the outer
     quantiles are expected to shift inward as the uncertainty shrinks.

@@ -809,6 +809,14 @@ def test_excess_volatility_hand_computed(engine, y, expected):
     assert revised(res, engine).item() == pytest.approx(expected / y)
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_excess_volatility_is_null_when_scale_is_zero(engine):
+    # all-zero y with a real revision has no scale to divide by
+    df = volatility_df(engine, [[10.0, 10.0], [20.0, 20.0]], h=2, y=0.0)
+    res = ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
+    assert volatility_to_pandas(res, engine)["model"].isna().all()
+
+
 def test_excess_volatility_is_never_negative():
     # the pinball loss is subadditive, so a revision never buys more than it costs
     rng = np.random.default_rng(0)
