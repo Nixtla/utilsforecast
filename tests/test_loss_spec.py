@@ -469,10 +469,8 @@ def test_interval_loss_requires_level():
     _decorate(f"{_ALL}, level", input_kind="interval")
 
 
-def test_quantile_loss_requires_q():
-    with pytest.raises(TypeError, match="f.*q"):
-        _decorate(_ALL, input_kind="quantile")
-    _decorate(f"{_ALL}, q", input_kind="quantile")
+def test_quantile_loss_does_not_require_q():
+    _decorate(_ALL, input_kind="quantile")
 
 
 def test_train_loss_requires_train_df_and_time_col():

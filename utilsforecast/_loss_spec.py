@@ -132,7 +132,8 @@ def loss(
             required.append("time_col")
         if needs_train:
             required.append("train_df")
-        required += {"interval": ["level"], "quantile": ["q"]}.get(input_kind, [])
+        if input_kind == "interval":
+            required.append("level")
         for name in required:
             if name not in sig.parameters:
                 raise TypeError(f"{define.__name__} must accept a `{name}` parameter")
