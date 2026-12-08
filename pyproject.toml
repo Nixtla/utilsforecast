@@ -83,6 +83,10 @@ ignore_errors = true
 [tool.ruff.lint]
 select = ["F", "ARG", "I"]
 
+[tool.ruff.lint.per-file-ignores]
+# losses keep the public signature; the engine reads the arguments, not the body
+"utilsforecast/losses.py" = ["ARG001", "ARG005"]
+
 [tool.ruff.format]
 quote-style = "double"
 

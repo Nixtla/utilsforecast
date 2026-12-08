@@ -298,7 +298,7 @@ def test_wape_equals_nd(engine):
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_smape_handles_zero_and_missing_forecasts(engine):
-    """SMAPE treats 0/0 as zero but excludes missing forecasts."""
+    """SMAPE skips 0/0 rows and missing forecasts."""
     data = {
         "unique_id": ["partial"] * 4 + ["zero"] * 2 + ["missing"] * 2,
         "y": [10.0, 20.0, 30.0, 40.0, 0.0, 10.0, 10.0, 20.0],
@@ -324,7 +324,7 @@ def test_smape_handles_zero_and_missing_forecasts(engine):
     expected_partial = np.mean([1 / 21, 2 / 38, 3 / 63])
 
     np.testing.assert_allclose(values["partial"], expected_partial)
-    np.testing.assert_allclose(values["zero"], 1 / 42)
+    np.testing.assert_allclose(values["zero"], 1 / 21)
     assert values["missing"] is None or np.isnan(values["missing"])
 
 
