@@ -11,7 +11,6 @@ import pytest
 import utilsforecast.losses as ufl
 from utilsforecast.data import generate_series
 
-
 warnings.filterwarnings("ignore", message="Unknown section References")
 
 
@@ -19,7 +18,7 @@ def pd_vs_pl(pd_df, pl_df, models):
     """Compare pandas and polars results for narwhals-based loss functions."""
     pd.testing.assert_frame_equal(
         pd_df[models].reset_index(drop=True),
-        pl_df[models].to_pandas().reset_index(drop=True)
+        pl_df[models].to_pandas().reset_index(drop=True),
     )
 
 
@@ -92,74 +91,74 @@ def manual_loop(df, models, loss_fn, seasonality=None, baseline=None):
     return pd.DataFrame(results)
 
 
-def mae_single(y_true, y_pred, **kwargs):
+def mae_single(y_true, y_pred, **_kwargs):
     return np.abs(y_true - y_pred).mean()
 
 
-def mse_single(y_true, y_pred, **kwargs):
+def mse_single(y_true, y_pred, **_kwargs):
     return np.square(y_true - y_pred).mean()
 
 
-def rmse_single(y_true, y_pred, **kwargs):
+def rmse_single(y_true, y_pred, **_kwargs):
     return np.sqrt(np.square(y_true - y_pred).mean())
 
 
-def bias_single(y_true, y_pred, **kwargs):
+def bias_single(y_true, y_pred, **_kwargs):
     return np.mean(y_pred - y_true)
 
 
-def cfe_single(y_true, y_pred, **kwargs):
+def cfe_single(y_true, y_pred, **_kwargs):
     return np.sum(y_pred - y_true)
 
 
-def pis_single(y_true, y_pred, **kwargs):
+def pis_single(y_true, y_pred, **_kwargs):
     return np.sum(np.abs(y_pred - y_true))
 
 
-def spis_single(y_true, y_pred, **kwargs):
+def spis_single(y_true, y_pred, **_kwargs):
     return np.sum(np.abs(y_pred - y_true)) / np.mean(y_true)
 
 
-def mape_single(y_true, y_pred, **kwargs):
+def mape_single(y_true, y_pred, **_kwargs):
     return np.mean(np.abs(y_true - y_pred) / y_true)
 
 
-def smape_single(y_true, y_pred, **kwargs):
+def smape_single(y_true, y_pred, **_kwargs):
     return np.mean(np.abs(y_true - y_pred) / (y_true + y_pred))
 
 
-def mase_single(y_true, y_pred, y_train, seasonality, **kwargs):
+def mase_single(y_true, y_pred, y_train, seasonality, **_kwargs):
     scale = np.abs(y_train[:-seasonality] - y_train[seasonality:]).mean()
     return np.abs(y_true - y_pred).mean() / scale
 
 
-def rmae_single(y_true, y_pred, baseline, **kwargs):
+def rmae_single(y_true, y_pred, baseline, **_kwargs):
     num = np.abs(y_true - y_pred).mean()
     den = np.abs(y_true - baseline).mean()
     return num / den
 
 
-def msse_single(y_true, y_pred, seasonality, y_train, **kwargs):
+def msse_single(y_true, y_pred, seasonality, y_train, **_kwargs):
     num = np.square(y_true - y_pred).mean()
     den = np.square(y_train[:-seasonality] - y_train[seasonality:]).mean()
     return num / den
 
 
-def rmsse_single(y_true, y_pred, seasonality, y_train, **kwargs):
+def rmsse_single(y_true, y_pred, seasonality, y_train, **_kwargs):
     num = np.square(y_true - y_pred).mean()
     den = np.square(y_train[:-seasonality] - y_train[seasonality:]).mean()
     return math.sqrt(num / den)
 
 
-def nd_single(y_true, y_pred, **kwargs):
+def nd_single(y_true, y_pred, **_kwargs):
     return np.abs(y_true - y_pred).sum() / np.abs(y_true).sum()
 
 
-def coverage_single(y_true, y_pred_lo, y_pred_hi, **kwargs):
+def coverage_single(y_true, y_pred_lo, y_pred_hi, **_kwargs):
     return np.mean((y_true >= y_pred_lo) & (y_true <= y_pred_hi))
 
 
-def winkler_score_single(y_true, y_pred_lo, y_pred_hi, level=80, **kwargs):
+def winkler_score_single(y_true, y_pred_lo, y_pred_hi, level=80, **_kwargs):
     alpha = (100 - level) / 100
     width = y_pred_hi - y_pred_lo
     penalty = np.where(
@@ -170,7 +169,7 @@ def winkler_score_single(y_true, y_pred_lo, y_pred_hi, level=80, **kwargs):
     return np.mean(width + penalty)
 
 
-def tweedie_deviance_single(y_true, y_pred, power, **kwargs):
+def tweedie_deviance_single(y_true, y_pred, power, **_kwargs):
     if power == 0:
         return np.mean((y_true - y_pred) ** 2)
     elif power == 1:
@@ -189,7 +188,7 @@ def tweedie_deviance_single(y_true, y_pred, power, **kwargs):
         )
 
 
-def linex_single(y_true, y_pred, a=1.0, **kwargs):
+def linex_single(y_true, y_pred, a=1.0, **_kwargs):
     error = y_true - y_pred
     return np.mean(np.exp(a * error) - a * error - 1)
 
@@ -255,7 +254,11 @@ def test_loss(engine, utils_fn, single_fn):
         kwargs["level"] = level
     if "a" in loss_params:
         # Get the default value or use 1.0
-        kwargs["a"] = loss_params["a"].default if loss_params["a"].default != inspect.Parameter.empty else 1.0
+        kwargs["a"] = (
+            loss_params["a"].default
+            if loss_params["a"].default != inspect.Parameter.empty
+            else 1.0
+        )
     actual = utils_fn(series, models, **kwargs)
 
     df = nw.from_native(series)
@@ -341,6 +344,7 @@ def test_linex_loss_numerical(engine):
         df = pd.DataFrame(data)
     else:
         import polars as pl
+
         df = pl.DataFrame(data)
 
     # Calculate expected value
@@ -375,18 +379,18 @@ def test_spis(engine):
         assert df_nw[col].null_count() == 0
 
 
-def quantile_loss_single(y_true, y_pred, q, **kwargs):
+def quantile_loss_single(y_true, y_pred, q, **_kwargs):
     delta_y = y_true - y_pred
     return np.maximum(q * delta_y, (q - 1) * delta_y).mean()
 
 
-def scaled_quantile_loss_single(y_true, y_pred, q, y_train, seasonality, **kwargs):
+def scaled_quantile_loss_single(y_true, y_pred, q, y_train, seasonality, **_kwargs):
     qloss = quantile_loss_single(y_true, y_pred, q)
     scale = mae_single(y_train[seasonality:], y_train[:-seasonality])
     return qloss / scale
 
 
-def calibration_single(y_true, y_pred, **kwargs):
+def calibration_single(y_true, y_pred, **_kwargs):
     return np.mean(y_true < y_pred)
 
 
@@ -522,7 +526,9 @@ class TestMultiQuantileLoss:
         df_nw = nw.from_native(series)
         df_test = df_nw.with_columns(nw.col("unique_id").cast(nw.String))
 
-        mql_df = ufl.mqloss(df_test.to_native(), multi_quantile_models, quantiles=quantiles)
+        mql_df = ufl.mqloss(
+            df_test.to_native(), multi_quantile_models, quantiles=quantiles
+        )
 
         # Check shape
         expected_shape = (df_nw["unique_id"].n_unique(), 1 + len(models))
@@ -878,9 +884,7 @@ def test_volatility_engines(engine):
 
         pl_df = pl.from_pandas(df)
         pd_vs_pl(pd_ev, ufl.excess_volatility(pl_df, models, quantiles), ["model0"])
-        pd_vs_pl(
-            pd_fpc, ufl.forecast_percentage_change(pl_df, ["model0"]), ["model0"]
-        )
+        pd_vs_pl(pd_fpc, ufl.forecast_percentage_change(pl_df, ["model0"]), ["model0"])
     assert pd_ev.shape[0] == pd_fpc.shape[0] == 9
     revised(pd_ev, "pandas", "model0")
     revised(pd_fpc, "pandas", "model0")
@@ -936,9 +940,10 @@ def test_excess_volatility_cutoffs_average_to_pooled(engine):
         0.5 * (pairs["y"] - pairs["q50"]).abs()
         - 0.5 * (pairs["y"] - pairs["q50_up"]).abs()
     )
-    pooled = ev.groupby(pairs["unique_id"]).sum() / pairs["y"].abs().groupby(
-        pairs["unique_id"]
-    ).sum()
+    pooled = (
+        ev.groupby(pairs["unique_id"]).sum()
+        / pairs["y"].abs().groupby(pairs["unique_id"]).sum()
+    )
     np.testing.assert_allclose(res.groupby("unique_id")["model"].mean(), pooled)
 
 
@@ -1044,7 +1049,9 @@ def test_volatility_month_end_cutoffs_do_not_warn(engine):
             pd.DataFrame(
                 {
                     "unique_id": "id0",
-                    "ds": pd.date_range(c + pd.offsets.MonthEnd(1), periods=3, freq="ME"),
+                    "ds": pd.date_range(
+                        c + pd.offsets.MonthEnd(1), periods=3, freq="ME"
+                    ),
                     "cutoff": c,
                     "y": 10.0,
                     "model": 10.0 + i,
