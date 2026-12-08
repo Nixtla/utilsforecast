@@ -1,3 +1,14 @@
+.PHONY: devenv init_codespace
+
+devenv:
+	uv sync --quiet --dev --all-packages --frozen
+	uv run pre-commit install
+
+init_codespace:
+	curl -fsSL https://claude.ai/install.sh | bash
+	git pull || true
+	uv sync --quiet --dev --all-packages --frozen
+
 load_docs_scripts:
 # 	load processing scripts
 	if [ ! -d "docs-scripts" ] ; then \
