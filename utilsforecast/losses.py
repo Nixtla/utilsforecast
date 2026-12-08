@@ -40,7 +40,6 @@ from narwhals.stable.v2.typing import IntoDataFrameT
 from ._loss_base import Loss, _get_group_cols
 from ._loss_spec import (
     _consecutive_forecast_pairs,
-    _warn_uneven_cutoffs,  # noqa: F401
     _with_all_cutoffs,
 )
 

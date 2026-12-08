@@ -399,3 +399,39 @@ def test_input_kind_validated():
 def test_skipna_must_be_bool(engine):
     with pytest.raises(TypeError, match="skipna"):
         _abs_error(_one_group(engine, [2.0]), ["m1"], skipna=None)
+
+
+def _lazy_cases():
+    for cutoff in [True, False]:
+        df, train = _engine("polars", *_scale_data(cutoff))
+        yield "abs_error", cutoff, _abs_error, (df, MODELS), {}
+        yield "ratio", cutoff, _ratio, (df, MODELS), {}
+        yield "mase", cutoff, _mase, (df, MODELS, 2, train), {}
+    yield "fpc", True, _fpc, (_cv_frame("polars"), MODELS), {"zero_division": 0.0}
+
+
+@pytest.mark.parametrize(
+    "fn, args, kwargs",
+    [pytest.param(*c[2:], id=f"{c[0]}-cutoff={c[1]}") for c in _lazy_cases()],
+)
+def test_lazy_matches_eager(fn, args, kwargs):
+    lazy_args = [a.lazy() if isinstance(a, pl.DataFrame) else a for a in args]
+    res = fn(*lazy_args, **kwargs)
+    assert isinstance(res, pl.LazyFrame)
+    pl.testing.assert_frame_equal(res.collect(), fn(*args, **kwargs))
+
+
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_lazy_unsorted_train_matches_sorted(cutoff):
+    df, train = _scale_data(cutoff)
+    shuffled = train.sample(frac=1.0, random_state=0)
+    df, train, shuffled = _engine("polars", df, train, shuffled)
+    res = _mase(df.lazy(), MODELS, 2, shuffled.lazy()).collect()
+    pl.testing.assert_frame_equal(res, _mase(df, MODELS, 2, train))
+
+
+def test_lazy_missing_train_series_raises():
+    df, train = _scale_data()
+    df, train = _engine("polars", df, train[train["unique_id"] != "b"])
+    with pytest.raises(ValueError, match="missing from the train_df"):
+        _mase(df.lazy(), MODELS, 2, train.lazy())

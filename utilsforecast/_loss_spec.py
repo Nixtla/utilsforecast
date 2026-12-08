@@ -8,7 +8,10 @@ Every `Spec` loss handles inputs and outputs the same way:
   components of a model aggregate over the same rows;
 * a group without valid rows, and any non-finite result (e.g. a zero
   division), gives null;
-* the output is sorted by `(cutoff, id)` with a fresh index.
+* the output is sorted by `(cutoff, id)` with a fresh index;
+* a lazy `df` gives a lazy output and `train_df` may be lazy too; only the ids
+  missing from `train_df` are collected, and revision losses skip the "no
+  consecutive cutoffs" error and the uneven-cutoff warning.
 """
 
 from __future__ import annotations
@@ -210,7 +213,8 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     outputs = _pred_cols(kind, a["models"], a)
     pred_cols = list(dict.fromkeys(c for cs in outputs.values() for c in cs))
     target = [target_col] if meta.uses_target else []
-    cleaned = _clean(nw.from_native(a["df"], eager_only=True), target + pred_cols)
+    cleaned = _clean(nw.from_native(a["df"]), target + pred_cols)
+    lazy = isinstance(cleaned, nw.LazyFrame)
 
     all_cutoffs = None
     if meta.revision:
@@ -222,11 +226,12 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
             target_col=target_col,
             cutoff_col=cutoff_col,
         )
-        cleaned = nw.from_native(pairs, eager_only=True)
+        cleaned = pairs
         pred_cols += [_update(c) for c in pred_cols]
 
     inputs = target + pred_cols
-    has_missing = any(cleaned[c].null_count() for c in inputs)
+    # a lazy frame can't be checked for nulls without running it
+    has_missing = lazy or any(cleaned[c].null_count() for c in inputs)
     group_cols = _group_cols(cleaned, id_col, cutoff_col)
     frame = cleaned.lazy()
     rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
@@ -298,21 +303,26 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     if all_cutoffs is not None:
         # the first cutoff of each serie has no revision: bring it back as null
         result = all_cutoffs.lazy().join(result, on=group_cols, how="left")
-    result = result.sort(*group_cols).collect()
-    return nw.maybe_reset_index(result).to_native()
+    result = result.sort(*group_cols)
+    if lazy:
+        return result.to_native()
+    return nw.maybe_reset_index(result.collect()).to_native()
 
 
-def _train_scale(
-    value: Callable[[nw.Expr, Mapping[str, Any], list], nw.Expr], ordered: bool
-):
+def _train_scale(value: Callable[[nw.Expr, Mapping[str, Any], list], nw.Expr]):
     """Scale: mean of `value(y, args, lag_over)` over each training window."""
 
     def scale(a, frame, group_cols):
         id_col, time_col, target_col = a["id_col"], a["time_col"], a["target_col"]
-        train = nw.from_native(a["train_df"], eager_only=True)
-        missing = set(frame[id_col].unique().to_list()) - set(
-            train[id_col].unique().to_list()
+        frame = frame.lazy()
+        train = nw.from_native(a["train_df"]).lazy()
+        missing_ids = (
+            frame.select(id_col)
+            .unique()
+            .join(train.select(id_col).unique(), on=id_col, how="anti")
+            .collect()
         )
+        missing = set(missing_ids[id_col].to_list())
         if missing:
             raise ValueError(
                 "The following series are missing from the train_df: "
@@ -322,8 +332,6 @@ def _train_scale(
         lag_over = group_cols if per_cutoff else [id_col]
         train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
         expr = value(nw.col(target_col), a, lag_over).cast(nw.Float64)
-        if ordered:
-            train = train.sort(*lag_over, time_col)
         train = train.with_columns(expr.alias(_SCALE)).select(
             *lag_over, time_col, _SCALE
         )
@@ -357,14 +365,15 @@ def _external_stacklevel() -> int:
 def seasonal_naive(row: RowFn):
     """Scale: mean of `row(y, seasonal naive)` over each training window."""
     return _train_scale(
-        lambda y, a, over: row(y, y.shift(a["seasonality"]).over(*over)),
-        ordered=True,
+        lambda y, a, over: row(
+            y, y.shift(a["seasonality"]).over(*over, order_by=a["time_col"])
+        )
     )
 
 
 def in_sample_mean():
     """Scale: mean of the target over each training window."""
-    return _train_scale(lambda y, a, over: y, ordered=False)  # noqa: ARG005
+    return _train_scale(lambda y, a, over: y)  # noqa: ARG005
 
 
 def _consecutive_forecast_pairs(
@@ -381,8 +390,12 @@ def _consecutive_forecast_pairs(
     and `m_update` (the forecast issued at the next cutoff of the same serie), joined on
     `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision. Dates
     covered by only one cutoff are dropped. Also returns every (id, cutoff) in `df`.
+
+    A lazy `df` gives lazy frames and skips the checks that need its data: the error
+    when no date has a revision and the warning about uneven cutoffs.
     """
     df = nw.from_native(df)
+    lazy = isinstance(df, nw.LazyFrame)
     if cutoff_col not in df.columns:
         raise ValueError(
             f"Forecast volatility compares forecasts across cutoffs, but `df` has no "
@@ -396,7 +409,8 @@ def _consecutive_forecast_pairs(
         )
     )
     df = df.join(cutoffs, on=[id_col, cutoff_col])
-    _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
+    if not lazy:
+        _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
     before = df.select(id_col, time_col, "_fcd", target_col, *models)
     update = df.select(
         id_col,
@@ -406,7 +420,7 @@ def _consecutive_forecast_pairs(
         *[nw.col(m).alias(f"{m}_update") for m in models],
     )
     pairs = before.join(update, on=[id_col, time_col, "_fcd"])
-    if pairs.shape[0] == 0:
+    if not lazy and pairs.shape[0] == 0:
         raise ValueError(
             "No target date is forecasted from two consecutive cutoffs, so forecast "
             "volatility is undefined. Run cross-validation with more than one window "
