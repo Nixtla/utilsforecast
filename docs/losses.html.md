@@ -494,3 +494,171 @@ does not buy back in accuracy.
       heading_level: 4
       show_root_heading: true
       show_source: true
+
+
+## 6. Writing a custom loss
+
+A loss is a function that returns a `Spec`, decorated with `@loss(...)`. The
+function body only says *what* to compute (per-row values, how to aggregate
+them, an optional scale); the engine does the grouping by `(cutoff, id)`. The
+body returns a `Spec`, but the decorated loss returns a DataFrame with one
+row per `(cutoff, id)` and one column per model, of the same type as `df`.
+
+The engine handles the following the same way on every backend:
+
+- **Missing values.** NaN counts as null. A row is used for a model only if
+  the target, the predictions and every component are present and finite, so
+  all components aggregate over the same rows. With `skipna=False` a group with
+  a missing value gives null; a group without valid rows gives null.
+- **Zero division.** `safe_div(num, den, zero_division)` gives null when
+  `den` is zero, or `zero_division` when you set it. Non-finite results give null.
+- **Lazy input.** Eager input returns an eager frame. A lazy frame (e.g. a
+  polars `LazyFrame`) returns a lazy frame and nothing is collected;
+  `train_df` can be lazy too. Revision losses (`revision=True`) skip, on lazy
+  input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
+  they would need to read the data.
+
+The parameter names are checked when the function is decorated. Every loss
+takes `df`, `models`, `id_col`, `target_col` and a keyword-only `skipna`
+(`cutoff_col` is optional); add `time_col` and `train_df` for
+`needs_train=True`, `time_col` for `revision=True`, `level` for
+`input_kind="interval"`, `q` for `"quantile"` and `quantiles` for `"quantiles"`.
+A function that returns a DataFrame instead of a `Spec` can be wrapped with
+`loss.from_function`. Plain functions without `@loss` still work in
+`evaluate`, with a `FutureWarning`.
+
+### Point loss
+
+```python
+import narwhals.stable.v2 as nw
+
+from utilsforecast.losses import Spec, loss, safe_div, seasonal_naive
+```
+
+```python
+@loss()
+def abs_error(
+    df,
+    models,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    *,
+    skipna=True,
+):
+    return Spec(rows=lambda y, pred: (y - pred).abs())
+```
+
+### Ratio of sums with `combine` and `safe_div`
+
+```python
+@loss()
+def wape2(
+    df,
+    models,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    return Spec(
+        rows={
+            "err": lambda y, pred: (y - pred).abs(),
+            "den": lambda y, pred: y.abs(),
+        },
+        agg="sum",
+        combine=lambda g: safe_div(g["err"], g["den"], zero_division),
+    )
+```
+
+### Scaled loss with `seasonal_naive`
+
+```python
+@loss(needs_train=True)
+def scaled_error(
+    df,
+    models,
+    seasonality,
+    train_df,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    time_col="ds",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    return Spec(
+        rows=lambda y, pred: (y - pred).abs(),
+        scale=seasonal_naive(lambda y, naive: (y - naive).abs()),
+        combine=lambda g: safe_div(g["value"], g.scale, zero_division),
+    )
+```
+
+### Wrapping a whole-frame metric with `loss.from_function`
+
+```python
+def max_abs_error(df, models, id_col, target_col):
+    df = nw.from_native(df)
+    errors = [(nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models]
+    return (
+        df.with_columns(errors)
+        .group_by(id_col)
+        .agg(nw.col(*models).max())
+        .to_native()
+    )
+
+max_error = loss.from_function(max_abs_error)
+```
+
+### Reference
+
+::: utilsforecast._loss_spec._Loss
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.losses.Spec
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.losses.safe_div
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.losses.seasonal_naive
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.losses.in_sample_mean
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.losses.loss_meta
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false

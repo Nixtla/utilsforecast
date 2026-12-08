@@ -99,7 +99,13 @@ class Spec:
 
 
 def safe_div(num: nw.Expr, den: nw.Expr, zero_division: Optional[float]) -> nw.Expr:
-    """`num / den`; a zero `den` gives null, or `zero_division` when set."""
+    """`num / den`; a zero `den` gives null, or `zero_division` when set.
+
+    Args:
+        num: numerator expression.
+        den: denominator expression.
+        zero_division: value to return where `den` is zero; `None` gives null.
+    """
     if zero_division is None:
         return num / nw.when(den != 0).then(den)
     return nw.when(den == 0).then(nw.lit(zero_division)).otherwise(num / den)
@@ -107,6 +113,15 @@ def safe_div(num: nw.Expr, den: nw.Expr, zero_division: Optional[float]) -> nw.E
 
 @dataclass(frozen=True)
 class LossMeta:
+    """What `@loss` records about a loss; read it with `loss_meta`.
+
+    Args:
+        input_kind: `"point"`, `"quantile"`, `"quantiles"` or `"interval"`.
+        needs_train: the loss reads `train_df`.
+        revision: the loss compares each forecast with its revision.
+        uses_target: `False` if the loss ignores the target.
+    """
+
     input_kind: str = "point"
     needs_train: bool = False
     revision: bool = False
@@ -539,7 +554,17 @@ def _external_stacklevel() -> int:
 
 
 def seasonal_naive(row: RowFn):
-    """Scale: mean of `row(y, seasonal naive)` over each training window."""
+    """Scale: mean of `row(y, seasonal naive)` over each training window.
+
+    Use as `Spec(scale=...)`; the loss needs `needs_train=True` and a
+    `seasonality` parameter. The naive forecast is the target `seasonality`
+    steps earlier in `train_df`; a zero scale gives null and a series missing
+    from `train_df` raises.
+
+    Args:
+        row: `(y, naive) -> expr` computed per training row, e.g.
+            `lambda y, naive: (y - naive).abs()`.
+    """
     return _train_scale(
         lambda y, a, over: row(
             y, y.shift(a["seasonality"]).over(*over, order_by=a["time_col"])
@@ -548,7 +573,11 @@ def seasonal_naive(row: RowFn):
 
 
 def in_sample_mean():
-    """Scale: mean of the target over each training window."""
+    """Scale: mean of the target over each training window.
+
+    Use as `Spec(scale=in_sample_mean())` in a loss with `needs_train=True`;
+    a zero scale gives null and a series missing from `train_df` raises.
+    """
     return _train_scale(lambda y, a, over: y)  # noqa: ARG005
 
 

@@ -695,3 +695,84 @@ def test_get_group_cols_lives_in_loss_spec():
     assert (
         utilsforecast.losses._get_group_cols is utilsforecast._loss_spec._get_group_cols
     )
+
+
+def test_docs_examples_run():
+    from utilsforecast.data import generate_series
+    from utilsforecast.losses import Spec, loss, safe_div, seasonal_naive
+
+    # --- docs/losses.html.md, "Writing a custom loss" (keep identical) ---
+    @loss()
+    def abs_error(
+        df,
+        models,
+        id_col="unique_id",
+        target_col="y",
+        cutoff_col="cutoff",
+        *,
+        skipna=True,
+    ):
+        return Spec(rows=lambda y, pred: (y - pred).abs())
+
+    @loss()
+    def wape2(
+        df,
+        models,
+        id_col="unique_id",
+        target_col="y",
+        cutoff_col="cutoff",
+        *,
+        skipna=True,
+        zero_division=None,
+    ):
+        return Spec(
+            rows={
+                "err": lambda y, pred: (y - pred).abs(),
+                "den": lambda y, pred: y.abs(),
+            },
+            agg="sum",
+            combine=lambda g: safe_div(g["err"], g["den"], zero_division),
+        )
+
+    @loss(needs_train=True)
+    def scaled_error(
+        df,
+        models,
+        seasonality,
+        train_df,
+        id_col="unique_id",
+        target_col="y",
+        cutoff_col="cutoff",
+        time_col="ds",
+        *,
+        skipna=True,
+        zero_division=None,
+    ):
+        return Spec(
+            rows=lambda y, pred: (y - pred).abs(),
+            scale=seasonal_naive(lambda y, naive: (y - naive).abs()),
+            combine=lambda g: safe_div(g["value"], g.scale, zero_division),
+        )
+
+    def max_abs_error(df, models, id_col, target_col):
+        df = nw.from_native(df)
+        errors = [(nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models]
+        return (
+            df.with_columns(errors)
+            .group_by(id_col)
+            .agg(nw.col(*models).max())
+            .to_native()
+        )
+
+    max_error = loss.from_function(max_abs_error)
+    # --- end of docs examples ---
+
+    df = generate_series(3, min_length=30, max_length=30, n_models=2)
+    models = ["model0", "model1"]
+    for res in (
+        abs_error(df, models),
+        wape2(df, models),
+        scaled_error(df, models, seasonality=7, train_df=df),
+        max_error(df, models),
+    ):
+        assert list(res.columns) == ["unique_id", "model0", "model1"]
