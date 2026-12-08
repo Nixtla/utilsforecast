@@ -520,9 +520,11 @@ The engine handles the following the same way on every backend:
 
 The parameter names are checked when the function is decorated. Every loss
 takes `df`, `models`, `id_col`, `target_col` and a keyword-only `skipna`
-(`cutoff_col` is optional); add `time_col` and `train_df` for
-`needs_train=True`, `time_col` for `revision=True`, `level` for
-`input_kind="interval"`, `q` for `"quantile"` and `quantiles` for `"quantiles"`.
+(`cutoff_col` is optional); `zero_division`, if present, must be keyword-only
+too. Add `time_col` and `train_df` for `needs_train=True`, `time_col` for
+`revision=True`, and `level` for `input_kind="interval"`. `q` and `quantiles`
+are not checked; if a quantiles loss has a `quantiles` parameter, its length
+is checked against the model columns.
 A function that returns a DataFrame instead of a `Spec` can be wrapped with
 `loss.from_function`. Plain functions without `@loss` still work in
 `evaluate`, with a `FutureWarning`.
@@ -615,13 +617,46 @@ max_error = loss.from_function(max_abs_error)
 
 ### Reference
 
-::: utilsforecast._loss_spec._Loss
-    handler: python
-    options:
-      docstring_style: google
-      heading_level: 4
-      show_root_heading: true
-      show_source: false
+#### loss
+
+```python
+@loss(*, input_kind="point", needs_train=False, revision=False, uses_target=True)
+```
+
+Turns a function returning a `Spec` into a loss with the same signature. The
+decorated loss returns a DataFrame of the same type as `df`, one row per
+`(cutoff, id)` and one column per model.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`input_kind` | `str` | What each model's predictions are: `"point"` (one column per model), `"quantile"` (`models` maps a name to one column), `"quantiles"` (`models` maps a name to a list of columns) or `"interval"` (`{model}-lo-{level}` / `{model}-hi-{level}` columns). | `"point"`
+`needs_train` | `bool` | The loss reads `train_df` (and `time_col`), e.g. for a `seasonal_naive` scale. | `False`
+`revision` | `bool` | Pair each forecast with its revision from the next cutoff. | `False`
+`uses_target` | `bool` | `False` keeps rows whose target is missing. | `True`
+
+#### loss.from_function
+
+```python
+loss.from_function(fn, *, input_kind="point", needs_train=False, name=None, pass_cols=())
+```
+
+Marks a whole-frame metric `fn(df, models, id_col, target_col, ...)` that
+already returns a DataFrame as a loss.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`fn` | `Callable` | The metric. It gets `train_df` when `needs_train`; any other keyword (e.g. from a `partial`) is forwarded to it. | *required*
+`input_kind` | `str` | As in `loss`. | `"point"`
+`needs_train` | `bool` | Pass `train_df` to `fn`. | `False`
+`name` | `str` | Name of the loss; required when `fn` has no `__name__`. | `None`
+`pass_cols` | `Sequence[str]` | The only way `fn` receives `cutoff_col` and `time_col`: list `"cutoff_col"` and/or `"time_col"`. | `()`
+
+The output is sorted by `(cutoff, id)`. Grouping and missing values stay
+the job of `fn`, so `skipna` and `zero_division` are rejected.
 
 ::: utilsforecast.losses.Spec
     handler: python
