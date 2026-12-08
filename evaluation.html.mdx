@@ -16,7 +16,7 @@ Evaluate forecast using different metrics.
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas, polars, dask or spark DataFrame</code> | Forecasts to evaluate. Must have `id_col`, `time_col`, `target_col` and models' predictions. | *required*
-`metrics` | <code>list of Loss or callable</code> | Losses to compute: `Loss` instances or `functools.partial`s of them, whose keywords are passed as the loss parameters (e.g. `partial(mase, seasonality=7)`). Plain functions with arguments `df`, `models`, `id_col`, `target_col` and optionally `train_df` are deprecated: wrap them with `Loss.from_function`. | *required*
+`metrics` | <code>list of callable</code> | Losses to compute: functions decorated with `@loss` or wrapped with `loss.from_function`, or `functools.partial`s of them, whose keywords are passed as the loss parameters (e.g. `partial(mase, seasonality=7)`). Plain functions with arguments `df`, `models`, `id_col`, `target_col` and optionally `train_df` are deprecated: decorate them with `@loss` or wrap them with `loss.from_function`. | *required*
 `models` | <code>list of str</code> | Names of the models to evaluate. If `None` will use every column in the dataframe after removing id, time and target. Defaults to None. | <code>None</code>
 `train_df` | <code>pandas, polars, dask or spark DataFrame</code> | Training set. Used to evaluate metrics such as `mase`. Defaults to None. | <code>None</code>
 `level` | <code>list of int</code> | Prediction interval levels. Used to compute losses that rely on quantiles. Defaults to None. | <code>None</code>
