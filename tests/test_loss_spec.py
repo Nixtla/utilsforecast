@@ -686,3 +686,12 @@ def test_typed_loss_return_hint_is_df_type():
 def test_loss_decorator_is_documented():
     assert loss.__name__ == "loss"
     assert "needs_train" in loss.__doc__
+
+
+def test_get_group_cols_lives_in_loss_spec():
+    import utilsforecast._loss_spec
+    import utilsforecast.losses
+
+    assert (
+        utilsforecast.losses._get_group_cols is utilsforecast._loss_spec._get_group_cols
+    )

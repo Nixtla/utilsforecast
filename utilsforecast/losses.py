@@ -1,7 +1,13 @@
 """Loss functions for model evaluation."""
 
 __all__ = [
-    "Loss",
+    "loss",
+    "Spec",
+    "LossMeta",
+    "loss_meta",
+    "safe_div",
+    "seasonal_naive",
+    "in_sample_mean",
     "mae",
     "mse",
     "rmse",
@@ -37,10 +43,17 @@ import narwhals.stable.v2 as nw
 import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
-from ._loss_base import Loss, _get_group_cols
 from ._loss_spec import (
+    LossMeta,
+    Spec,
     _consecutive_forecast_pairs,
+    _get_group_cols,
     _with_all_cutoffs,
+    in_sample_mean,
+    loss,
+    loss_meta,
+    safe_div,
+    seasonal_naive,
 )
 
 

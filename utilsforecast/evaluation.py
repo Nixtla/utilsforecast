@@ -16,9 +16,8 @@ import pandas as pd
 
 import utilsforecast.processing as ufp
 
-from ._loss_base import Loss
+from ._loss_spec import LossMeta, _get_group_cols, loss_meta
 from .compat import AnyDFType, DFType, DistributedDFType, pl, pl_DataFrame
-from .losses import _get_group_cols
 
 _WEIGHT_COL = "__utilsforecast_weight"
 
@@ -47,22 +46,27 @@ _SUPPLIED = {
 }
 
 
-def _as_loss(metric: Callable) -> Optional[Tuple[Loss, Dict[str, Any]]]:
-    """The `Loss` behind `metric` (unwrapping partials) and its bound params.
+def _as_loss(
+    metric: Callable,
+) -> Optional[Tuple[Callable, LossMeta, Dict[str, Any]]]:
+    """The loss behind `metric` (unwrapping partials), its meta and bound params.
 
-    The params are checked against the loss's `__call__` signature."""
+    The params are checked against the signature of the function that receives
+    them: the decorated function for `@loss`, the wrapped one for
+    `loss.from_function` (`inspect.signature` follows `__wrapped__`)."""
+    meta = loss_meta(metric)
+    if meta is None:
+        return None
     has_args = False
     params: Dict[str, Any] = {}
     while isinstance(metric, partial):
         has_args = has_args or bool(metric.args)
         params = {**metric.keywords, **params}
         metric = metric.func
-    if not isinstance(metric, Loss):
-        return None
-    name = metric.name
+    name = metric.__name__
     if has_args:
         raise TypeError(f"{name}: pass loss parameters as keywords to `partial`.")
-    sig = inspect.signature(metric.__call__).parameters
+    sig = inspect.signature(metric).parameters
     if not any(p.kind is p.VAR_KEYWORD for p in sig.values()):
         unknown = sorted(set(params) - set(sig))
         if unknown:
@@ -77,20 +81,19 @@ def _as_loss(metric: Callable) -> Optional[Tuple[Loss, Dict[str, Any]]]:
     ]
     if missing:
         raise TypeError(f"{name} is missing required arguments: {missing}")
-    return metric, params
+    return metric, meta, params
 
 
 def _metric_names(
-    loss: Loss,
+    name: str,
+    kind: str,
     params: Dict[str, Any],
     level: Optional[List[int]],
     models: List[str],
 ) -> List[Tuple[str, Dict[str, Any]]]:
-    """(metric name, call kwargs) for every output of `loss`, per `input_kind`."""
-    name = loss.name
+    """(metric name, call kwargs) for every output of a loss, per `input_kind`."""
     if "baseline" in params:
         name = f"{name}_{params['baseline']}"
-    kind = loss.input_kind
     if kind == "point":
         return [(name, {**params, "models": models})]
     if level is None:
@@ -330,8 +333,9 @@ def _evaluate_legacy(
         func = func.func
     if getattr(func, "__module__", None) != "utilsforecast.losses":
         warnings.warn(
-            "Passing plain functions as metrics is deprecated; wrap them with "
-            "Loss.from_function (plain functions will stop being accepted in 2.0).",
+            "Passing plain functions as metrics is deprecated; decorate them with "
+            "`@loss` or wrap them with `loss.from_function` (plain functions will "
+            "stop being accepted in 2.0).",
             FutureWarning,
             stacklevel=3,
         )
@@ -519,12 +523,13 @@ def evaluate(
     Args:
         df (pandas, polars, dask or spark DataFrame): Forecasts to evaluate.
             Must have `id_col`, `time_col`, `target_col` and models' predictions.
-        metrics (list of Loss or callable): Losses to compute: `Loss` instances
-            or `functools.partial`s of them, whose keywords are passed as the
-            loss parameters (e.g. `partial(mase, seasonality=7)`). Plain
-            functions with arguments `df`, `models`, `id_col`, `target_col` and
-            optionally `train_df` are deprecated: wrap them with
-            `Loss.from_function`.
+        metrics (list of callable): Losses to compute: functions decorated with
+            `@loss` or wrapped with `loss.from_function`, or `functools.partial`s
+            of them, whose keywords are passed as the loss parameters (e.g.
+            `partial(mase, seasonality=7)`). Plain functions with arguments
+            `df`, `models`, `id_col`, `target_col` and optionally `train_df` are
+            deprecated: decorate them with `@loss` or wrap them with
+            `loss.from_function`.
         models (list of str, optional): Names of the models to evaluate.
             If `None` will use every column in the dataframe after removing
             id, time and target. Defaults to None.
@@ -625,7 +630,7 @@ def evaluate(
             m
             for m, spec in zip(metrics, specs)
             if (
-                spec[0].input_kind != "point"
+                spec[1].input_kind != "point"
                 if spec is not None
                 else get_origin(inspect.signature(m).parameters["models"].annotation)
                 is dict
@@ -642,7 +647,7 @@ def evaluate(
             _function_name(m)
             for m, spec in zip(metrics, specs)
             if (
-                spec[0].needs_train
+                spec[1].needs_train
                 if spec is not None
                 else "train_df" in inspect.signature(m).parameters
             )
@@ -678,7 +683,11 @@ def evaluate(
                 )
             )
             continue
-        loss, params = spec
+        fn, meta, params = spec
+        # what the callable itself accepts: a `loss.from_function` wrapper takes
+        # every column argument, a `@loss` function only the ones it declares
+        accepted = inspect.signature(fn, follow_wrapped=False).parameters
+        takes_any = any(p.kind is p.VAR_KEYWORD for p in accepted.values())
         cols = dict(
             id_col=id_col,
             target_col=target_col,
@@ -686,8 +695,14 @@ def evaluate(
             time_col=time_col,
             train_df=train_df,
         )
-        for name, kwargs in _metric_names(loss, params, level, model_cols):
-            result = loss._call(df, **{**kwargs, **cols})
+        outputs = _metric_names(fn.__name__, meta.input_kind, params, level, model_cols)
+        for name, kwargs in outputs:
+            kwargs = {
+                k: v
+                for k, v in {**kwargs, **cols}.items()
+                if takes_any or k in accepted
+            }
+            result = fn(df=df, **kwargs)
             results_per_metric.append(ufp.assign_columns(result, "metric", name))
     if isinstance(df, pd.DataFrame):
         df = pd.concat(results_per_metric).reset_index(drop=True)

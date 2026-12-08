@@ -366,8 +366,8 @@ def _clean(frame, cols: list):
     return frame.with_columns(exprs) if exprs else frame
 
 
-def _group_cols(frame, id_col: str, cutoff_col: str) -> list:
-    return [cutoff_col, id_col] if cutoff_col in frame.columns else [id_col]
+def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
+    return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
 
 
 def _update(col: str) -> str:
@@ -404,7 +404,7 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     inputs = target + pred_cols
     # a lazy frame can't be checked for nulls without running it
     has_missing = lazy or any(cleaned[c].null_count() for c in inputs)
-    group_cols = _group_cols(cleaned, id_col, cutoff_col)
+    group_cols = _get_group_cols(cleaned, id_col, cutoff_col)
     frame = cleaned.lazy()
     rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
     y = nw.col(target_col)
