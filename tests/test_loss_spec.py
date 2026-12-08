@@ -1,0 +1,401 @@
+# ruff: noqa: ARG001, ARG005
+import pickle
+
+import narwhals.stable.v2 as nw
+import numpy as np
+import pandas as pd
+import polars as pl
+import polars.testing
+import pytest
+
+import utilsforecast.losses as ufl
+from utilsforecast._loss_spec import (
+    Spec,
+    loss,
+    safe_div,
+    seasonal_naive,
+)
+from utilsforecast.losses import _consecutive_forecast_pairs  # noqa: F401
+
+MODELS = ["m1", "m2"]
+
+
+@loss()
+def _abs_error(
+    df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
+):
+    return Spec(rows=lambda y, p: (y - p).abs())
+
+
+@loss()
+def _sum_abs_error(
+    df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
+):
+    return Spec(rows=lambda y, p: (y - p).abs(), agg="sum")
+
+
+@loss()
+def _sq_error(
+    df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
+):
+    return Spec(rows=lambda y, p: (y - p) ** 2)
+
+
+@loss()
+def _ratio(
+    df,
+    models,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    return Spec(
+        rows={"err": lambda y, p: (y - p).abs(), "scale": lambda y, p: y.abs()},
+        agg="sum",
+        combine=lambda g: safe_div(g["err"], g["scale"], zero_division),
+    )
+
+
+def _frame(engine, cutoff=True):
+    rng = np.random.default_rng(0)
+    rows = []
+    for c in [1, 2] if cutoff else [None]:
+        for uid in ["a", "b", "c"]:
+            for t in range(4):
+                rows.append({"unique_id": uid, "cutoff": c, "ds": t})
+    df = pd.DataFrame(rows)
+    if not cutoff:
+        df = df.drop(columns="cutoff")
+    df["y"] = rng.uniform(1, 10, len(df))
+    df["m1"] = df["y"] + rng.normal(0, 1, len(df))
+    df["m2"] = df["y"] * 1.1
+    return df if engine == "pandas" else _pl(df)
+
+
+def _pl(df):
+    # keep NaN as NaN: pl.from_pandas turns NaN into null by default
+    return pl.from_pandas(df, nan_to_null=False)
+
+
+def _to_pd(df):
+    return df if isinstance(df, pd.DataFrame) else df.to_pandas()
+
+
+def _one_group(engine, m1, y=None):
+    df = pd.DataFrame(
+        {"unique_id": ["a"] * len(m1), "y": y or [1.0] * len(m1), "m1": m1}
+    )
+    return df if engine == "pandas" else _pl(df)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_engine_matches_mae_on_complete_data(engine, cutoff):
+    df = _frame(engine, cutoff)
+    res = _abs_error(df, MODELS)
+    exp = ufl.mae(df, MODELS)
+    if engine == "pandas":
+        pd.testing.assert_frame_equal(res, exp.reset_index(drop=True))
+    else:
+        pl.testing.assert_frame_equal(res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_engine_sorts_and_resets_index(engine):
+    df = _to_pd(_frame(engine)).sample(frac=1.0, random_state=1)
+    if engine == "polars":
+        df = _pl(df)
+    res = _to_pd(_abs_error(df, MODELS))
+    keys = res[["cutoff", "unique_id"]]
+    pd.testing.assert_frame_equal(
+        keys, keys.sort_values(["cutoff", "unique_id"]).reset_index(drop=True)
+    )
+    if engine == "pandas":
+        assert isinstance(res.index, pd.RangeIndex)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_engine_casts_integers(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a"],
+            "y": np.array([0], dtype="uint8"),
+            "m1": np.array([255], dtype="uint8"),
+        }
+    )
+    f32 = pd.DataFrame(
+        {"unique_id": ["a"], "y": np.float32([0.0]), "m1": np.float32([2.0])}
+    )
+    if engine == "polars":
+        df, f32 = _pl(df), _pl(f32)
+    assert _to_pd(_sq_error(df, ["m1"]))["m1"].iloc[0] == 65025.0
+    res = _sq_error(f32, ["m1"])
+    assert str(res["m1"].dtype).lower() == "float32"
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_skipna_true_skips_missing(engine):
+    df = _one_group(engine, [2.0, 3.0, np.nan, 5.0])
+    res = _to_pd(_abs_error(df, ["m1"]))
+    assert res["m1"].iloc[0] == pytest.approx((1 + 2 + 4) / 3)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_skipna_false_propagates(engine):
+    df = _one_group(engine, [2.0, 3.0, np.nan, 5.0])
+    res = _to_pd(_abs_error(df, ["m1"], skipna=False))
+    assert pd.isna(res["m1"].iloc[0])
+
+
+def test_skipna_pandas_equals_polars():
+    for skipna in [True, False]:
+        res = [
+            _to_pd(
+                _abs_error(
+                    _one_group(e, [2.0, 3.0, np.nan, 5.0]), ["m1"], skipna=skipna
+                )
+            )
+            for e in ["pandas", "polars"]
+        ]
+        pd.testing.assert_frame_equal(*res)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("fn", [_abs_error, _sum_abs_error])
+def test_all_missing_group_is_null(engine, fn):
+    df = _one_group(engine, [np.nan, np.nan])
+    res = _to_pd(fn(df, ["m1"]))
+    assert pd.isna(res["m1"].iloc[0])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_safe_div_zero_division(engine):
+    df = _one_group(engine, [1.0, 2.0], y=[0.0, 0.0])
+    assert pd.isna(_to_pd(_ratio(df, ["m1"]))["m1"].iloc[0])
+    assert _to_pd(_ratio(df, ["m1"], zero_division=0.0))["m1"].iloc[0] == 0.0
+
+
+def test_zero_division_rejected_on_non_ratio_loss():
+    df = _one_group("pandas", [1.0])
+    with pytest.raises(TypeError):
+        _abs_error(df, ["m1"], zero_division=0.0)
+    with pytest.raises(TypeError):
+        _abs_error(df, ["m1"], zero_division=None)
+
+
+def test_name_and_pickle():
+    assert _abs_error.__name__ == "_abs_error"
+    assert pickle.loads(pickle.dumps(_abs_error)) is _abs_error
+
+
+def test_polars_frame_holds_nan():
+    df = _one_group("polars", [2.0, np.nan])
+    assert df["m1"].is_nan().sum() == 1 and df["m1"].null_count() == 0
+
+
+@pytest.mark.parametrize("skipna", [True, False])
+def test_polars_null_and_nan_agree(skipna):
+    nan = _one_group("polars", [2.0, 3.0, np.nan, 5.0])
+    null = pl.from_pandas(nan.to_pandas())  # NaN -> null
+    assert null["m1"].null_count() == 1
+    res = [_abs_error(d, ["m1"], skipna=skipna) for d in (nan, null)]
+    pl.testing.assert_frame_equal(*res)
+
+
+def test_polars_nan_component_is_missing():
+    # 0 * inf = NaN inside _rows, not in the inputs
+    df = _pl(
+        pd.DataFrame({"unique_id": ["a", "a"], "y": [np.inf, 1.0], "m1": [0.0, 2.0]})
+    )
+
+    @loss()
+    def _prod(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+        return Spec(rows=lambda y, p: y * p)
+
+    assert _prod(df, ["m1"])["m1"][0] == 2.0
+    assert _prod(df, ["m1"], skipna=False)["m1"][0] is None
+
+
+@loss(needs_train=True)
+def _mase(
+    df,
+    models,
+    seasonality,
+    train_df,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    time_col="ds",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    return Spec(
+        rows=lambda y, p: (y - p).abs(),
+        scale=seasonal_naive(lambda y, naive: (y - naive).abs()),
+        combine=lambda g: safe_div(g["value"], g.scale, zero_division),
+    )
+
+
+def _scale_data(cutoff=True):
+    """Pandas forecast frame (cutoffs 5 and 7) and sorted train frame (ds 0..9)."""
+    df = _to_pd(_frame("pandas", cutoff))
+    if cutoff:
+        df["cutoff"] = df["cutoff"].map({1: 5, 2: 7})
+    rng = np.random.default_rng(1)
+    train = pd.DataFrame(
+        [{"unique_id": u, "ds": t} for u in ["a", "b", "c"] for t in range(10)]
+    )
+    train["y"] = rng.uniform(1, 10, len(train))
+    return df, train
+
+
+def _engine(engine, *dfs):
+    return [d if engine == "pandas" else _pl(d) for d in dfs]
+
+
+def _assert_eq(engine, res, exp):
+    if engine == "pandas":
+        pd.testing.assert_frame_equal(res, exp.reset_index(drop=True))
+    else:
+        pl.testing.assert_frame_equal(res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_seasonal_naive_matches_mase(engine, cutoff):
+    df, train = _engine(engine, *_scale_data(cutoff))
+    res = _mase(df, MODELS, 2, train)
+    exp = ufl.mase(df, MODELS, seasonality=2, train_df=train)
+    _assert_eq(engine, res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_seasonal_naive_sorts_train_by_time(engine, cutoff):
+    df, train = _scale_data(cutoff)
+    shuffled = train.sample(frac=1.0, random_state=0)
+    df, train, shuffled = _engine(engine, df, train, shuffled)
+    _assert_eq(engine, _mase(df, MODELS, 2, shuffled), _mase(df, MODELS, 2, train))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_seasonal_naive_train_with_cutoff_column(engine):
+    df, train = _scale_data()
+    windows = pd.concat(
+        [train[train["ds"] <= c].assign(cutoff=c) for c in [5, 7]], ignore_index=True
+    )
+    df, train, windows = _engine(engine, df, train, windows)
+    _assert_eq(engine, _mase(df, MODELS, 2, windows), _mase(df, MODELS, 2, train))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_missing_train_series_raises(engine):
+    df, train = _scale_data()
+    df, train = _engine(engine, df, train[train["unique_id"] != "b"])
+    with pytest.raises(ValueError, match="missing from the train_df: {'b'}"):
+        _mase(df, MODELS, 2, train)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_zero_scale_is_null(engine):
+    df, train = _scale_data(cutoff=False)
+    train["y"] = 3.0
+    df, train = _engine(engine, df, train)
+    res = _to_pd(_mase(df, MODELS, 2, train))
+    assert res[MODELS].isna().all().all()
+    res = _to_pd(_mase(df, MODELS, 2, train, zero_division=0.0))
+    assert (res[MODELS] == 0.0).all().all()
+
+
+@loss(revision=True, uses_target=False)
+def _fpc(
+    df,
+    models,
+    id_col="unique_id",
+    time_col="ds",
+    target_col="y",
+    cutoff_col="cutoff",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    def row(y, p):
+        before, update = p
+        den = update.abs() + before.abs()
+        return safe_div(200 * (update - before).abs(), den, zero_division)
+
+    return Spec(rows=row)
+
+
+def _cv_frame(engine, drop_cutoff=None):
+    """Overlapping windows: cutoffs 0..3, horizon 3, one 0/0 pair and one NaN."""
+    rng = np.random.default_rng(2)
+    rows = [
+        {"unique_id": u, "cutoff": c, "ds": c + h}
+        for u in ["a", "b", "c"]
+        for c in range(4)
+        for h in range(1, 4)
+        if not (u == "b" and c == drop_cutoff)
+    ]
+    df = pd.DataFrame(rows)
+    df["y"] = rng.uniform(1, 10, len(df))
+    df["m1"] = df["y"] + rng.normal(0, 1, len(df))
+    df["m2"] = df["y"] * rng.uniform(0.8, 1.2, len(df))
+    zero = (df["unique_id"] == "a") & (df["ds"] == 3) & df["cutoff"].isin([1, 2])
+    df.loc[zero, "m2"] = 0.0
+    df.loc[(df["unique_id"] == "c") & (df["ds"] == 4), "m1"] = np.nan
+    return df if engine == "pandas" else _pl(df)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_matches_forecast_percentage_change(engine):
+    df = _cv_frame(engine)
+    res = _fpc(df, MODELS, zero_division=0.0)
+    _assert_eq(engine, res, ufl.forecast_percentage_change(df, MODELS))
+    first = _to_pd(res).query("cutoff == 0")
+    assert first[MODELS].isna().all().all()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_keeps_uneven_cutoff_warning(engine):
+    df = _cv_frame(engine, drop_cutoff=2)
+    with pytest.warns(UserWarning, match="not evenly spaced"):
+        res = _fpc(df, MODELS, zero_division=0.0)
+    with pytest.warns(UserWarning, match="not evenly spaced"):
+        exp = ufl.forecast_percentage_change(df, MODELS)
+    _assert_eq(engine, res, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_requires_cutoff(engine):
+    df = _frame(engine, cutoff=False)
+    with pytest.raises(ValueError, match="Forecast volatility compares forecasts"):
+        _fpc(df, MODELS)
+
+
+def scored(df, models, id_col, target_col):
+    """A whole-frame metric written the old way: returns rows in reverse order."""
+    df = nw.from_native(df, eager_only=True)
+    keys = [c for c in ["cutoff", id_col] if c in df.columns]
+    res = (
+        df.with_columns((nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models)
+        .group_by(keys)
+        .agg(nw.col(*models).mean())
+        .sort(keys, descending=True)
+    )
+    return res.to_native()
+
+
+def test_input_kind_validated():
+    with pytest.raises(ValueError, match="input_kind"):
+        loss(input_kind="bogus")
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_skipna_must_be_bool(engine):
+    with pytest.raises(TypeError, match="skipna"):
+        _abs_error(_one_group(engine, [2.0]), ["m1"], skipna=None)

@@ -1,0 +1,465 @@
+"""Declarative losses: a loss returns a `Spec` and the engine does the rest.
+
+Every `Spec` loss handles inputs and outputs the same way:
+
+* integer inputs are cast to float and NaN is treated as null, on any backend;
+* a row counts for a model only if the target, every prediction column it
+  reads and every component it produces are present and finite, so all
+  components of a model aggregate over the same rows;
+* a group without valid rows, and any non-finite result (e.g. a zero
+  division), gives null;
+* the output is sorted by `(cutoff, id)` with a fresh index.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import os
+import reprlib
+import sys
+import warnings
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Mapping, Optional, Union
+
+import narwhals.stable.v2 as nw
+from narwhals.stable.v2.typing import IntoDataFrameT
+
+RowFn = Callable[[nw.Expr, Any], nw.Expr]
+
+_INPUT_KINDS = ("point", "quantile", "quantiles", "interval")
+
+
+@dataclass(frozen=True)
+class Spec:
+    """What a loss computes.
+
+    Args:
+        rows: `(y, pred) -> expr` per row, or a dict of named components.
+            `pred` is a column (point, quantile), a `(lo, hi)` pair (interval)
+            or a list of columns (quantiles); for revision losses it is a
+            `(before, update)` pair of those.
+        agg: `"mean"` or `"sum"`, applied to every component per group.
+        combine: `g -> expr` over the aggregated components: `g["name"]`,
+            `g.scale` and, for sums, `g.n` (valid rows in the group).
+            Defaults to the single component.
+        scale: per-group denominator, e.g. `seasonal_naive(...)`.
+        mask: `"row"` drops a row from every component when any input or
+            component of it is missing; `"component"` drops it only from the
+            components that are missing (a missing target still drops it
+            everywhere), e.g. one component per quantile.
+    """
+
+    rows: Union[RowFn, Dict[str, RowFn]]
+    agg: str = "mean"
+    combine: Optional[Callable[[_Groups], nw.Expr]] = None
+    scale: Optional[Callable[..., nw.DataFrame]] = None
+    mask: str = "row"
+
+
+def safe_div(num: nw.Expr, den: nw.Expr, zero_division: Optional[float]) -> nw.Expr:
+    """`num / den`; a zero `den` gives null, or `zero_division` when set."""
+    if zero_division is None:
+        return num / nw.when(den != 0).then(den)
+    return nw.when(den == 0).then(nw.lit(zero_division)).otherwise(num / den)
+
+
+@dataclass(frozen=True)
+class LossMeta:
+    input_kind: str = "point"
+    needs_train: bool = False
+    revision: bool = False
+    uses_target: bool = True
+
+
+def loss(
+    *,
+    input_kind: str = "point",
+    needs_train: bool = False,
+    revision: bool = False,
+    uses_target: bool = True,
+):
+    """Turn a function returning a `Spec` into a loss with the same signature.
+
+    `revision` pairs each forecast with its revision from the next cutoff;
+    `uses_target=False` keeps rows whose target is missing.
+    """
+    if input_kind not in _INPUT_KINDS:
+        raise ValueError(
+            f"input_kind must be one of {_INPUT_KINDS}, got {input_kind!r}"
+        )
+    meta = LossMeta(input_kind, needs_train, revision, uses_target)
+
+    def deco(define):
+        sig = inspect.signature(define)
+        for toggle in ("skipna", "zero_division"):
+            param = sig.parameters.get(toggle)
+            if param is not None and param.kind is not param.KEYWORD_ONLY:
+                raise TypeError(f"{define.__name__}: `{toggle}` must be keyword-only")
+        if "skipna" not in sig.parameters:
+            raise TypeError(f"{define.__name__} must accept a keyword-only `skipna`")
+
+        @functools.wraps(define)
+        def run(*args, **kwargs):
+            bound = sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            return _run(define(**bound.arguments), meta, bound.arguments)
+
+        run._loss_meta = meta
+        return run
+
+    return deco
+
+
+class _Groups:
+    def __init__(self, i: int):
+        self._i = i
+
+    def __getitem__(self, component: str) -> nw.Expr:
+        return nw.col(_comp(self._i, component))
+
+    @property
+    def scale(self) -> nw.Expr:
+        return nw.col(_SCALE)
+
+    @property
+    def n(self) -> nw.Expr:
+        return nw.col(_count(self._i))
+
+
+_SCALE = "__ufl_scale"
+
+
+def _comp(i: int, component: str) -> str:
+    return f"__ufl_{i}_{component}"
+
+
+def _count(i: int) -> str:
+    return f"__ufl_{i}__n"
+
+
+def _ok(i: int) -> str:
+    return f"__ufl_{i}__ok"
+
+
+def _complete(i: int) -> str:
+    return f"__ufl_{i}__complete"
+
+
+_N_ROWS = "__ufl_rows"
+
+
+def _pred_cols(kind: str, models: Any, a: Mapping[str, Any]) -> Dict[str, list]:
+    if kind == "point":
+        return {m: [m] for m in models}
+    if kind == "quantile":
+        return {k: [v] for k, v in models.items()}
+    if kind == "quantiles":
+        cols = {k: list(v) for k, v in models.items()}
+        if "quantiles" in a:
+            n = len(a["quantiles"])
+            for model, pred_cols in cols.items():
+                if len(pred_cols) != n:
+                    raise ValueError(
+                        f"Got {n} quantiles, but model {model!r} has "
+                        f"{len(pred_cols)} columns: {pred_cols}."
+                    )
+        return cols
+    lv = a["level"]
+    return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
+
+
+def _pred(kind: str, cols: list) -> Any:
+    exprs = [nw.col(c) for c in cols]
+    if kind == "quantiles":
+        return exprs
+    if kind == "interval":
+        return tuple(exprs)
+    return exprs[0]
+
+
+def _clean(frame, cols: list):
+    """Cast non-float inputs to float; on polars, also turn NaN into null."""
+    schema = frame.collect_schema()
+    is_pandas = frame.implementation.is_pandas_like()
+    exprs = []
+    for c in cols:
+        if not schema[c].is_float():
+            exprs.append(nw.col(c).cast(nw.Float64))
+        elif not is_pandas:  # pandas already treats NaN as missing
+            exprs.append(nw.col(c).fill_nan(None))
+    return frame.with_columns(exprs) if exprs else frame
+
+
+def _group_cols(frame, id_col: str, cutoff_col: str) -> list:
+    return [cutoff_col, id_col] if cutoff_col in frame.columns else [id_col]
+
+
+def _update(col: str) -> str:
+    return f"{col}_update"
+
+
+def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
+    kind = meta.input_kind
+    skipna = a["skipna"]
+    if not isinstance(skipna, bool):
+        raise TypeError(f"skipna must be a bool, got {skipna!r}")
+    by_component = spec.mask == "component"
+    id_col, target_col = a["id_col"], a["target_col"]
+    cutoff_col = a.get("cutoff_col", "cutoff")
+    outputs = _pred_cols(kind, a["models"], a)
+    pred_cols = list(dict.fromkeys(c for cs in outputs.values() for c in cs))
+    target = [target_col] if meta.uses_target else []
+    cleaned = _clean(nw.from_native(a["df"], eager_only=True), target + pred_cols)
+
+    all_cutoffs = None
+    if meta.revision:
+        pairs, all_cutoffs = _consecutive_forecast_pairs(
+            cleaned.to_native(),
+            pred_cols,
+            id_col=id_col,
+            time_col=a["time_col"],
+            target_col=target_col,
+            cutoff_col=cutoff_col,
+        )
+        cleaned = nw.from_native(pairs, eager_only=True)
+        pred_cols += [_update(c) for c in pred_cols]
+
+    inputs = target + pred_cols
+    has_missing = any(cleaned[c].null_count() for c in inputs)
+    group_cols = _group_cols(cleaned, id_col, cutoff_col)
+    frame = cleaned.lazy()
+    rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
+    y = nw.col(target_col)
+
+    raw = []
+    for i, cols in enumerate(outputs.values()):
+        pred = _pred(kind, cols)
+        if meta.revision:
+            pred = (pred, _pred(kind, [_update(c) for c in cols]))
+            cols = [*cols, *(_update(c) for c in cols)]
+        raw += [f(y, pred).alias(_comp(i, c)) for c, f in rows.items()]
+        if has_missing:
+            checked = target if by_component else [*target, *cols]
+            inputs_ok = nw.all_horizontal(
+                *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
+            )
+            raw.append(inputs_ok.alias(_ok(i)))
+    frame = frame.select(*group_cols, *raw)
+    schema = frame.collect_schema()
+
+    # a mean of no rows is already null, a sum is 0: sums need the count
+    need_counts = spec.agg == "sum" or not skipna
+    masked, all_comps, counts = [], [], []
+    if not skipna:
+        counts.append(nw.len().alias(_N_ROWS))
+    for i in range(len(outputs)):
+        comps = [_comp(i, c) for c in rows]
+        vals = [
+            nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
+            for c in comps
+        ]
+        oks = [v.is_finite() for v in vals]
+        if has_missing:
+            oks = [ok & nw.col(_ok(i)) for ok in oks]
+        oks = [ok.fill_null(False) for ok in oks]
+        if not by_component:
+            oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
+        masked += [nw.when(ok).then(v).alias(c) for c, v, ok in zip(comps, vals, oks)]
+        all_comps += comps
+        if by_component and need_counts:
+            any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
+            all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
+            masked.append(any_ok.cast(nw.Int64).alias(_count(i)))
+            masked.append(all_ok.cast(nw.Int64).alias(_complete(i)))
+            counts.append(nw.col(_count(i)).sum())
+            counts.append(nw.col(_complete(i)).sum())
+        elif need_counts:
+            counts.append(nw.col(comps[0]).count().alias(_count(i)))
+
+    aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
+    g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
+    if spec.scale is not None:
+        scale = spec.scale(a, cleaned, group_cols).lazy()
+        g = g.join(scale, on=group_cols, how="left")
+
+    combine = spec.combine or (lambda g_: g_["value"])
+    out = []
+    for i, name in enumerate(outputs):
+        value = combine(_Groups(i))
+        valid = value.is_finite()
+        if need_counts:
+            valid = valid & (nw.col(_count(i)) > 0)
+        if not skipna:
+            complete = _complete(i) if by_component else _count(i)
+            valid = valid & (nw.col(complete) == nw.col(_N_ROWS))
+        out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
+    result = g.select(*group_cols, *out)
+    if all_cutoffs is not None:
+        # the first cutoff of each serie has no revision: bring it back as null
+        result = all_cutoffs.lazy().join(result, on=group_cols, how="left")
+    result = result.sort(*group_cols).collect()
+    return nw.maybe_reset_index(result).to_native()
+
+
+def _train_scale(
+    value: Callable[[nw.Expr, Mapping[str, Any], list], nw.Expr], ordered: bool
+):
+    """Scale: mean of `value(y, args, lag_over)` over each training window."""
+
+    def scale(a, frame, group_cols):
+        id_col, time_col, target_col = a["id_col"], a["time_col"], a["target_col"]
+        train = nw.from_native(a["train_df"], eager_only=True)
+        missing = set(frame[id_col].unique().to_list()) - set(
+            train[id_col].unique().to_list()
+        )
+        if missing:
+            raise ValueError(
+                "The following series are missing from the train_df: "
+                f"{reprlib.repr(missing)}"
+            )
+        per_cutoff = len(group_cols) == 2 and group_cols[0] in train.columns
+        lag_over = group_cols if per_cutoff else [id_col]
+        train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
+        expr = value(nw.col(target_col), a, lag_over).cast(nw.Float64)
+        if ordered:
+            train = train.sort(*lag_over, time_col)
+        train = train.with_columns(expr.alias(_SCALE)).select(
+            *lag_over, time_col, _SCALE
+        )
+        if len(group_cols) == 2 and not per_cutoff:
+            # every window starts at the series start, so the lag over the whole
+            # series equals the lag inside each window
+            cutoff_col = group_cols[0]
+            cutoffs = frame.select(*group_cols).unique()
+            train = train.join(cutoffs, on=id_col).filter(
+                nw.col(time_col) <= nw.col(cutoff_col)
+            )
+        finite = nw.col(_SCALE).is_finite().fill_null(False)
+        return train.group_by(*group_cols).agg(
+            nw.when(finite).then(nw.col(_SCALE)).mean().alias(_SCALE)
+        )
+
+    return scale
+
+
+def _external_stacklevel() -> int:
+    """`stacklevel` that points a warning at the first frame outside this package."""
+    package = os.path.dirname(__file__) + os.sep
+    frame = sys._getframe(1)  # the function calling `warnings.warn`
+    level = 1
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
+        frame = frame.f_back
+        level += 1
+    return level
+
+
+def seasonal_naive(row: RowFn):
+    """Scale: mean of `row(y, seasonal naive)` over each training window."""
+    return _train_scale(
+        lambda y, a, over: row(y, y.shift(a["seasonality"]).over(*over)),
+        ordered=True,
+    )
+
+
+def in_sample_mean():
+    """Scale: mean of the target over each training window."""
+    return _train_scale(lambda y, a, over: y, ordered=False)  # noqa: ARG005
+
+
+def _consecutive_forecast_pairs(
+    df: IntoDataFrameT,
+    models: List[str],
+    id_col: str,
+    time_col: str,
+    target_col: str,
+    cutoff_col: str,
+) -> tuple[nw.DataFrame, nw.DataFrame]:
+    """Pair each forecast with its revision from the next cutoff, for the same date.
+
+    For every model column `m`, the pairs hold `m` (the forecast issued at one cutoff)
+    and `m_update` (the forecast issued at the next cutoff of the same serie), joined on
+    `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision. Dates
+    covered by only one cutoff are dropped. Also returns every (id, cutoff) in `df`.
+    """
+    df = nw.from_native(df)
+    if cutoff_col not in df.columns:
+        raise ValueError(
+            f"Forecast volatility compares forecasts across cutoffs, but `df` has no "
+            f"'{cutoff_col}' column. Pass cross-validation output."
+        )
+    cutoffs = (
+        df.select(id_col, cutoff_col)
+        .unique()
+        .with_columns(
+            _fcd=nw.col(cutoff_col).rank(method="dense").over(id_col).cast(nw.Int64)
+        )
+    )
+    df = df.join(cutoffs, on=[id_col, cutoff_col])
+    _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
+    before = df.select(id_col, time_col, "_fcd", target_col, *models)
+    update = df.select(
+        id_col,
+        time_col,
+        cutoff_col,
+        (nw.col("_fcd") - 1).alias("_fcd"),
+        *[nw.col(m).alias(f"{m}_update") for m in models],
+    )
+    pairs = before.join(update, on=[id_col, time_col, "_fcd"])
+    if pairs.shape[0] == 0:
+        raise ValueError(
+            "No target date is forecasted from two consecutive cutoffs, so forecast "
+            "volatility is undefined. Run cross-validation with more than one window "
+            "and a `step_size` smaller than the horizon."
+        )
+    return pairs, cutoffs.select(cutoff_col, id_col)
+
+
+def _warn_uneven_cutoffs(
+    df: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, time_col: str, cutoff_col: str
+) -> None:
+    """Warn about series with a revision spanning more steps than the usual one in `df`.
+
+    A step is the number of forecast periods between consecutive cutoffs of a serie.
+    The usual step is the most common one (the smallest on ties), so a window that
+    lost a row is not mistaken for the spacing. A single gap in a run where every
+    serie shares it cannot be detected.
+    """
+    following = cutoffs.select(
+        id_col,
+        (nw.col("_fcd") - 1).alias("_fcd"),
+        nw.col(cutoff_col).alias("_next_cutoff"),
+    )
+    steps = (
+        cutoffs.join(following, on=[id_col, "_fcd"])
+        .join(df.select(id_col, time_col, cutoff_col), on=[id_col, cutoff_col])
+        .filter(nw.col(time_col) <= nw.col("_next_cutoff"))
+        .group_by(id_col, "_fcd")
+        .agg(nw.col(time_col).count().alias("_step"))
+    )
+    if steps.shape[0] == 0:
+        return
+    usual = (
+        steps["_step"].value_counts().sort("count", "_step", descending=[True, False])
+    )["_step"][0]
+    gaps = steps.filter(nw.col("_step") > usual).select(id_col).unique().sort(id_col)
+    if gaps.shape[0] > 0:
+        uneven = gaps[id_col].to_list()
+        warnings.warn(
+            f"Cutoffs are not evenly spaced for {len(uneven)} series (e.g. "
+            f"{uneven[:3]}), so some revisions span more than one step. Each forecast "
+            "is compared with the next available cutoff on the dates both forecast.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _with_all_cutoffs(
+    res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
+) -> IntoDataFrameT:
+    """Give every (id, cutoff) a row, leaving the first cutoff of each serie empty."""
+    return (
+        cutoffs.join(res, on=[cutoff_col, id_col], how="left")
+        .sort(cutoff_col, id_col)
+        .to_native()
+    )

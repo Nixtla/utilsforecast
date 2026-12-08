@@ -31,7 +31,6 @@ __all__ = [
     "forecast_percentage_change",
 ]
 
-import warnings
 from typing import Callable, Dict, List, Union
 
 import narwhals.stable.v2 as nw
@@ -39,6 +38,11 @@ import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
 from ._loss_base import Loss, _get_group_cols
+from ._loss_spec import (
+    _consecutive_forecast_pairs,
+    _warn_uneven_cutoffs,  # noqa: F401
+    _with_all_cutoffs,
+)
 
 
 def _base_docstring(*args, **kwargs) -> Callable:
@@ -1277,104 +1281,6 @@ def linex(
         id_col=id_col,
         gen_expr=gen_expr,
         cutoff_col=cutoff_col,
-    )
-
-
-def _consecutive_forecast_pairs(
-    df: IntoDataFrameT,
-    models: List[str],
-    id_col: str,
-    time_col: str,
-    target_col: str,
-    cutoff_col: str,
-) -> tuple[nw.DataFrame, nw.DataFrame]:
-    """Pair each forecast with its revision from the next cutoff, for the same date.
-
-    For every model column `m`, the pairs hold `m` (the forecast issued at one cutoff)
-    and `m_update` (the forecast issued at the next cutoff of the same serie), joined on
-    `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision. Dates
-    covered by only one cutoff are dropped. Also returns every (id, cutoff) in `df`.
-    """
-    df = nw.from_native(df)
-    if cutoff_col not in df.columns:
-        raise ValueError(
-            f"Forecast volatility compares forecasts across cutoffs, but `df` has no "
-            f"'{cutoff_col}' column. Pass cross-validation output."
-        )
-    cutoffs = (
-        df.select(id_col, cutoff_col)
-        .unique()
-        .with_columns(
-            _fcd=nw.col(cutoff_col).rank(method="dense").over(id_col).cast(nw.Int64)
-        )
-    )
-    df = df.join(cutoffs, on=[id_col, cutoff_col])
-    _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
-    before = df.select(id_col, time_col, "_fcd", target_col, *models)
-    update = df.select(
-        id_col,
-        time_col,
-        cutoff_col,
-        (nw.col("_fcd") - 1).alias("_fcd"),
-        *[nw.col(m).alias(f"{m}_update") for m in models],
-    )
-    pairs = before.join(update, on=[id_col, time_col, "_fcd"])
-    if pairs.shape[0] == 0:
-        raise ValueError(
-            "No target date is forecasted from two consecutive cutoffs, so forecast "
-            "volatility is undefined. Run cross-validation with more than one window "
-            "and a `step_size` smaller than the horizon."
-        )
-    return pairs, cutoffs.select(cutoff_col, id_col)
-
-
-def _warn_uneven_cutoffs(
-    df: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, time_col: str, cutoff_col: str
-) -> None:
-    """Warn about series with a revision spanning more steps than the usual one in `df`.
-
-    A step is the number of forecast periods between consecutive cutoffs of a serie.
-    The usual step is the most common one (the smallest on ties), so a window that
-    lost a row is not mistaken for the spacing. A single gap in a run where every
-    serie shares it cannot be detected.
-    """
-    following = cutoffs.select(
-        id_col,
-        (nw.col("_fcd") - 1).alias("_fcd"),
-        nw.col(cutoff_col).alias("_next_cutoff"),
-    )
-    steps = (
-        cutoffs.join(following, on=[id_col, "_fcd"])
-        .join(df.select(id_col, time_col, cutoff_col), on=[id_col, cutoff_col])
-        .filter(nw.col(time_col) <= nw.col("_next_cutoff"))
-        .group_by(id_col, "_fcd")
-        .agg(nw.col(time_col).count().alias("_step"))
-    )
-    if steps.shape[0] == 0:
-        return
-    usual = (
-        steps["_step"].value_counts().sort("count", "_step", descending=[True, False])
-    )["_step"][0]
-    gaps = steps.filter(nw.col("_step") > usual).select(id_col).unique().sort(id_col)
-    if gaps.shape[0] > 0:
-        uneven = gaps[id_col].to_list()
-        warnings.warn(
-            f"Cutoffs are not evenly spaced for {len(uneven)} series (e.g. "
-            f"{uneven[:3]}), so some revisions span more than one step. Each forecast "
-            "is compared with the next available cutoff on the dates both forecast.",
-            UserWarning,
-            stacklevel=4,
-        )
-
-
-def _with_all_cutoffs(
-    res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
-) -> IntoDataFrameT:
-    """Give every (id, cutoff) a row, leaving the first cutoff of each serie empty."""
-    return (
-        cutoffs.join(res, on=[cutoff_col, id_col], how="left")
-        .sort(cutoff_col, id_col)
-        .to_native()
     )
 
 
