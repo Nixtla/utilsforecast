@@ -376,10 +376,18 @@ def test_revision_keeps_uneven_cutoff_warning(engine):
     _assert_eq(engine, res, exp)
 
 
+@pytest.mark.parametrize("fn", [_fpc, ufl.forecast_percentage_change])
+def test_uneven_cutoff_warning_points_at_caller(fn):
+    df = _cv_frame("polars", drop_cutoff=2)
+    with pytest.warns(UserWarning, match="not evenly spaced") as record:
+        fn(df, MODELS)
+    assert record[0].filename == __file__
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_revision_requires_cutoff(engine):
     df = _frame(engine, cutoff=False)
-    with pytest.raises(ValueError, match="Forecast volatility compares forecasts"):
+    with pytest.raises(ValueError, match="Revision losses compare forecasts"):
         _fpc(df, MODELS)
 
 

@@ -512,9 +512,10 @@ The engine handles the following the same way on every backend:
   a missing value gives null; a group without valid rows gives null.
 - **Zero division.** `safe_div(num, den, zero_division)` gives null when
   `den` is zero, or `zero_division` when you set it. Non-finite results give null.
-- **Lazy input.** Eager input returns an eager frame. A lazy frame (e.g. a
-  polars `LazyFrame`) returns a lazy frame and nothing is collected;
-  `train_df` can be lazy too. Revision losses (`revision=True`) skip, on lazy
+- **Lazy input.** Eager input returns an eager frame. A polars
+  `LazyFrame` returns a lazy frame and nothing is collected; `train_df` can be
+  lazy too, and `df` and `train_df` should come from the same backend. Other
+  lazy backends (e.g. dask) are not supported. Revision losses (`revision=True`) skip, on lazy
   input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
   they would need to read the data.
 
@@ -691,6 +692,13 @@ the job of `fn`, so `skipna` and `zero_division` are rejected.
       show_source: false
 
 ::: utilsforecast.losses.loss_meta
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+
+::: utilsforecast.losses.LossMeta
     handler: python
     options:
       docstring_style: google

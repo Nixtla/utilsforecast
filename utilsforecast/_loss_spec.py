@@ -9,9 +9,10 @@ Every `Spec` loss handles inputs and outputs the same way:
 * a group without valid rows, and any non-finite result (e.g. a zero
   division), gives null;
 * the output is sorted by `(cutoff, id)` with a fresh index;
-* a lazy `df` gives a lazy output and `train_df` may be lazy too; only the ids
-  missing from `train_df` are collected, and revision losses skip the "no
-  consecutive cutoffs" error and the uneven-cutoff warning.
+* a polars `LazyFrame` `df` gives a lazy output and `train_df` may be lazy too
+  (use the same backend for both); only the ids missing from `train_df` are
+  collected, and revision losses skip the "no consecutive cutoffs" error and
+  the uneven-cutoff warning. Other lazy backends (e.g. dask) are not supported.
 """
 
 from __future__ import annotations
@@ -57,7 +58,8 @@ class Spec:
         agg: `"mean"` or `"sum"`, applied to every component per group.
         combine: `g -> expr` over the aggregated components: `g["name"]`,
             `g.scale` and, for sums, `g.n` (valid rows in the group).
-            Defaults to the single component.
+            Defaults to the single component (a single callable `rows` has
+            one component named `"value"`).
         scale: per-group denominator, e.g. `seasonal_naive(...)`.
         mask: `"row"` drops a row from every component when any input or
             component of it is missing; `"component"` drops it only from the
@@ -625,7 +627,7 @@ def _consecutive_forecast_pairs(
     lazy = isinstance(frame, nw.LazyFrame)
     if cutoff_col not in frame.columns:
         raise ValueError(
-            f"Forecast volatility compares forecasts across cutoffs, but `df` has no "
+            f"Revision losses compare forecasts across cutoffs, but `df` has no "
             f"'{cutoff_col}' column. Pass cross-validation output."
         )
     cutoffs = (
@@ -691,7 +693,7 @@ def _warn_uneven_cutoffs(
             f"{uneven[:3]}), so some revisions span more than one step. Each forecast "
             "is compared with the next available cutoff on the dates both forecast.",
             UserWarning,
-            stacklevel=4,
+            stacklevel=_external_stacklevel(),
         )
 
 
