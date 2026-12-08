@@ -464,6 +464,122 @@ def test_pipeline_no_horizon(setup_series, setup_features, engine):
     assert future.shape == (0, 0)
 
 
+@pytest.fixture
+def exog_series():
+    return pd.DataFrame(
+        {
+            "unique_id": ["a"] * 4 + ["b"] * 4,
+            "ds": list(pd.date_range("2020-01-01", periods=4)) * 2,
+            "price": [11, 12, 13, 14, 21, 22, 23, 24],
+        }
+    )
+
+
+@pytest.fixture(params=["pandas", "polars"])
+def exog_backend(request):
+    if request.param == "polars":
+        return pl.from_pandas, "1d", pl.testing.assert_frame_equal
+    return pd.DataFrame, "D", pd.testing.assert_frame_equal
+
+
+@pytest.mark.parametrize("position", ["first", "second", "middle"])
+def test_pipeline_future_exog(exog_series, exog_backend, position):
+    make_frame, freq, assert_equal = exog_backend
+    df = make_frame(exog_series.sample(frac=1, random_state=5).reset_index(drop=True))
+    shift = partial(future_exog_to_historic, features=["price"])
+    transforms = [shift, trend] if position == "first" else [trend, shift]
+    if position == "middle":
+        transforms.append(partial(fourier, season_length=7, k=1))
+    transformed, future = pipeline(df, transforms, freq=freq, h=2)
+
+    assert len(set(transformed.columns)) == len(transformed.columns)
+    assert len(set(future.columns)) == len(future.columns)
+    for transform in transforms:
+        expected, expected_future = transform(df, freq=freq, h=2)
+        cols = expected_future.columns
+        assert_equal(transformed[list(cols)], expected[list(cols)])
+        assert_equal(future[list(cols)], expected_future)
+
+
+@pytest.mark.parametrize("shift_last", [False, True])
+@pytest.mark.parametrize("h", [0, 2])
+def test_pipeline_overlapping_feature(exog_series, exog_backend, shift_last, h):
+    make_frame, freq, assert_equal = exog_backend
+    df = make_frame(exog_series.rename(columns={"price": "trend"}))
+    shift = partial(future_exog_to_historic, features=["trend"])
+    transforms = [trend, shift] if shift_last else [shift, trend]
+    transformed, future = pipeline(df, transforms, freq=freq, h=h)
+    expected_transform = shift if shift_last and h else trend
+    expected, expected_future = expected_transform(df, freq=freq, h=h)
+    assert_equal(transformed, expected)
+    assert_equal(future, expected_future)
+
+
+def test_pipeline_future_exog_no_horizon(exog_series, exog_backend):
+    make_frame, freq, assert_equal = exog_backend
+    df = make_frame(exog_series)
+    shift = partial(future_exog_to_historic, features=["price"])
+    unchanged, empty = shift(df, freq=freq, h=0)
+    assert_equal(unchanged, df)
+    assert empty.shape == (0, 0)
+
+    transformed, future = pipeline(df, [trend, shift], freq=freq, h=0)
+    expected, _ = trend(df, freq=freq, h=0)
+    assert_equal(transformed, expected)
+    assert future.shape == (0, 0)
+
+
+def test_future_exog_preserves_index_with_null_times():
+    df = pd.DataFrame(
+        {
+            "unique_id": ["b", "a", "b", "a"],
+            "ds": pd.array([1, 1, pd.NA, 2], dtype="Int64"),
+            "price": pd.array([10, 5, 44, 3], dtype="Int64"),
+        },
+        index=pd.Index([7, 4, 7, pd.NA], dtype="Int64", name="row"),
+    )
+    shifted, future = future_exog_to_historic(df, freq=1, features=["price"], h=1)
+    expected = df.assign(price=pd.array([pd.NA, pd.NA, 44, 5], dtype="Int64"))
+    pd.testing.assert_frame_equal(shifted, expected)
+    assert future["price"].tolist() == [3, 10]
+
+
+@pytest.mark.parametrize("index_case", ["shuffled", "sliced", "duplicate"])
+@pytest.mark.parametrize("shift_first", [False, True])
+def test_pipeline_future_exog_preserves_index(exog_series, index_case, shift_first):
+    df = exog_series.assign(promo=exog_series["price"] / 2)
+    if index_case == "shuffled":
+        df = df.sample(frac=1, random_state=5)
+    elif index_case == "sliced":
+        df = df.iloc[2:]
+    else:
+        df = pd.concat([df.iloc[:4], df.iloc[4:].reset_index(drop=True)])
+    df.index = df.index.rename("row")
+
+    exog_cols = ["price", "promo"]
+    keys = ["unique_id", "ds"]
+    shift = partial(future_exog_to_historic, features=exog_cols)
+    shifted, _ = shift(df, freq="D", h=1)
+    ordered = df.reset_index(drop=True).sort_values(keys)
+    expected_exog = ordered.groupby("unique_id")[exog_cols].shift().sort_index()
+    expected = df.copy()
+    expected[exog_cols] = expected_exog.to_numpy()
+    pd.testing.assert_frame_equal(shifted, expected)
+
+    transforms = [
+        trend,
+        partial(fourier, season_length=7, k=1),
+        partial(time_features, features=["day"]),
+    ]
+    for transform in transforms:
+        feature_frame, feature_future = transform(df, freq="D", h=1)
+        for col in feature_future.columns.drop(keys):
+            expected[col] = feature_frame[col]
+    transforms.insert(0 if shift_first else 1, shift)
+    transformed, _ = pipeline(df, transforms, freq="D", h=1)
+    pd.testing.assert_frame_equal(transformed, expected)
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_fourier_drops_redundant_sine(engine):
     df = pd.DataFrame(
