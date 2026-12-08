@@ -23,11 +23,23 @@ import reprlib
 import sys
 import warnings
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    ParamSpec,
+    Sequence,
+    Union,
+    overload,
+)
 
 import narwhals.stable.v2 as nw
 from narwhals.stable.v2.typing import IntoDataFrameT
 
+P = ParamSpec("P")
 RowFn = Callable[[nw.Expr, Any], nw.Expr]
 
 _INPUT_KINDS = ("point", "quantile", "quantiles", "interval")
@@ -100,61 +112,163 @@ class LossMeta:
     revision: bool = False
     uses_target: bool = True
 
+    def __post_init__(self):
+        if self.input_kind not in _INPUT_KINDS:
+            raise ValueError(
+                f"input_kind must be one of {_INPUT_KINDS}, got {self.input_kind!r}"
+            )
 
-def loss(
-    *,
-    input_kind: str = "point",
-    needs_train: bool = False,
-    revision: bool = False,
-    uses_target: bool = True,
-):
-    """Turn a function returning a `Spec` into a loss with the same signature.
 
-    `revision` pairs each forecast with its revision from the next cutoff;
-    `uses_target=False` keeps rows whose target is missing.
-    """
-    if input_kind not in _INPUT_KINDS:
-        raise ValueError(
-            f"input_kind must be one of {_INPUT_KINDS}, got {input_kind!r}"
-        )
-    meta = LossMeta(input_kind, needs_train, revision, uses_target)
+def loss_meta(fn: Callable) -> Optional[LossMeta]:
+    """The `LossMeta` of a loss (unwrapping partials), or None for a plain function."""
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    return getattr(fn, "_loss_meta", None)
 
-    def deco(define):
-        sig = inspect.signature(define)
+
+class _Loss:
+    """`@loss(...)` decorates a `Spec` loss; `loss.from_function` wraps any other."""
+
+    def __call__(
+        self,
+        *,
+        input_kind: str = "point",
+        needs_train: bool = False,
+        revision: bool = False,
+        uses_target: bool = True,
+    ) -> Callable[[Callable[P, Spec]], Callable[P, Any]]:
+        """Turn a function returning a `Spec` into a loss with the same signature.
+
+        `revision` pairs each forecast with its revision from the next cutoff;
+        `uses_target=False` keeps rows whose target is missing.
+        """
+        meta = LossMeta(input_kind, needs_train, revision, uses_target)
+
+        def deco(define: Callable[P, Spec]) -> Callable[P, Any]:
+            name = getattr(define, "__name__", repr(define))
+            sig = inspect.signature(define)
+            body: Callable[..., Spec] = define  # called with bound arguments
+            for toggle in ("skipna", "zero_division"):
+                param = sig.parameters.get(toggle)
+                if param is not None and param.kind is not param.KEYWORD_ONLY:
+                    raise TypeError(f"{name}: `{toggle}` must be keyword-only")
+            if "skipna" not in sig.parameters:
+                raise TypeError(f"{name} must accept a keyword-only `skipna`")
+            required = ["df", "models", "id_col", "target_col"]
+            if needs_train or revision:
+                required.append("time_col")
+            if needs_train:
+                required.append("train_df")
+            if input_kind == "interval":
+                required.append("level")
+            for param_name in required:
+                if param_name not in sig.parameters:
+                    raise TypeError(f"{name} must accept a `{param_name}` parameter")
+
+            @functools.wraps(define)
+            def run(*args: P.args, **kwargs: P.kwargs) -> Any:
+                bound = sig.bind(*args, **kwargs)
+                bound.apply_defaults()
+                spec = body(**bound.arguments)
+                if not isinstance(spec, Spec):
+                    raise TypeError(
+                        f"{name} must return a Spec, got "
+                        f"{type(spec).__name__}; to use a function that returns a "
+                        "DataFrame, wrap it with `loss.from_function`"
+                    )
+                return _run(spec, meta, bound.arguments)
+
+            df_type = sig.parameters["df"].annotation
+            if df_type is inspect.Parameter.empty:
+                df_type = IntoDataFrameT
+            setattr(run, "__signature__", sig.replace(return_annotation=df_type))
+            setattr(run, "_loss_meta", meta)
+            return run
+
+        return deco
+
+    @staticmethod
+    def from_function(
+        fn: Callable,
+        *,
+        input_kind: str = "point",
+        needs_train: bool = False,
+        name: Optional[str] = None,
+        pass_cols: Sequence[str] = (),
+    ) -> Callable:
+        """Mark a whole-frame metric `fn(df, models, id_col, target_col, ...)` as a loss.
+
+        `fn` gets `train_df` when `needs_train`, and `cutoff_col` / `time_col` when
+        listed in `pass_cols`; any other keyword (e.g. from a `partial`) is
+        forwarded to it. Its output is sorted by `(cutoff, id)`; grouping and
+        missing values stay its own job, so `skipna` / `zero_division` are rejected.
+        """
+        if isinstance(fn, functools.partial):
+            inner = _Loss.from_function(
+                fn.func,
+                input_kind=input_kind,
+                needs_train=needs_train,
+                name=name,
+                pass_cols=pass_cols,
+            )
+            return functools.partial(inner, *fn.args, **fn.keywords)
+        unknown = set(pass_cols) - {"cutoff_col", "time_col"}
+        if unknown:
+            raise ValueError(
+                f"pass_cols accepts 'cutoff_col' and 'time_col', got {sorted(unknown)}"
+            )
+        meta = LossMeta(input_kind, needs_train)
+        name = name or getattr(fn, "__name__", None)
+        if name is None:
+            raise ValueError(f"Cannot infer a name for {fn!r}: pass `name=`.")
+        return _FunctionLoss(fn, meta, name, tuple(pass_cols))
+
+
+class _FunctionLoss:
+    """What `loss.from_function` returns: a class, not a closure, so it pickles."""
+
+    def __init__(
+        self, fn: Callable, meta: LossMeta, name: str, pass_cols: tuple[str, ...]
+    ):
+        functools.update_wrapper(self, fn)
+        self.__name__ = name
+        self._fn = fn
+        self._loss_meta = meta
+        self._pass_cols = pass_cols
+
+    def __call__(
+        self,
+        df: Any,
+        models: Any,
+        id_col: str = "unique_id",
+        target_col: str = "y",
+        cutoff_col: str = "cutoff",
+        time_col: str = "ds",
+        train_df: Any = None,
+        **params: Any,
+    ) -> Any:
         for toggle in ("skipna", "zero_division"):
-            param = sig.parameters.get(toggle)
-            if param is not None and param.kind is not param.KEYWORD_ONLY:
-                raise TypeError(f"{define.__name__}: `{toggle}` must be keyword-only")
-        if "skipna" not in sig.parameters:
-            raise TypeError(f"{define.__name__} must accept a keyword-only `skipna`")
-        required = ["df", "models", "id_col", "target_col"]
-        if needs_train or revision:
-            required.append("time_col")
-        if needs_train:
-            required.append("train_df")
-        if input_kind == "interval":
-            required.append("level")
-        for name in required:
-            if name not in sig.parameters:
-                raise TypeError(f"{define.__name__} must accept a `{name}` parameter")
-
-        @functools.wraps(define)
-        def run(*args, **kwargs):
-            bound = sig.bind(*args, **kwargs)
-            bound.apply_defaults()
-            spec = define(**bound.arguments)
-            if not isinstance(spec, Spec):
+            if toggle in params:
                 raise TypeError(
-                    f"{define.__name__} must return a Spec, got "
-                    f"{type(spec).__name__}; to use a function that returns a "
-                    "DataFrame, wrap it with `loss.from_function`"
+                    f"{self.__name__} does not accept `{toggle}`: a function "
+                    "wrapped with `loss.from_function` handles missing values itself"
                 )
-            return _run(spec, meta, bound.arguments)
+        kwargs = {**params, "df": df, "models": models}
+        kwargs.update(id_col=id_col, target_col=target_col)
+        cols = {"cutoff_col": cutoff_col, "time_col": time_col}
+        kwargs.update({c: cols[c] for c in self._pass_cols})
+        if self._loss_meta.needs_train:
+            kwargs["train_df"] = train_df
+        result = nw.from_native(self._fn(**kwargs))
+        keys = [c for c in (cutoff_col, id_col) if c in result.columns]
+        if keys:
+            result = result.sort(*keys)
+        if isinstance(result, nw.DataFrame):
+            result = nw.maybe_reset_index(result)
+        return result.to_native()
 
-        run._loss_meta = meta
-        return run
 
-    return deco
+loss = _Loss()
 
 
 class _Groups:
@@ -262,7 +376,7 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     all_cutoffs = None
     if meta.revision:
         pairs, all_cutoffs = _consecutive_forecast_pairs(
-            cleaned.to_native(),
+            cleaned,
             pred_cols,
             id_col=id_col,
             time_col=a["time_col"],
@@ -298,7 +412,8 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
 
     # a mean of no rows is already null, a sum is 0: sums need the count
     need_counts = spec.agg == "sum" or not skipna
-    masked, all_comps, counts = [], [], []
+    masked: list[nw.Expr] = []
+    all_comps, counts = [], []
     if not skipna:
         counts.append(nw.len().alias(_N_ROWS))
     for i in range(len(outputs)):
@@ -331,7 +446,10 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
         scale = spec.scale(a, cleaned, group_cols).lazy()
         g = g.join(scale, on=group_cols, how="left")
 
-    combine = spec.combine or (lambda g_: g_["value"])
+    combine = spec.combine
+    if combine is None:
+        (only,) = rows  # `Spec` requires a `combine` for several components
+        combine = lambda g_: g_[only]  # noqa: E731
     out = []
     for i, name in enumerate(outputs):
         value = combine(_Groups(i))
@@ -419,14 +537,36 @@ def in_sample_mean():
     return _train_scale(lambda y, a, over: y)  # noqa: ARG005
 
 
+@overload
 def _consecutive_forecast_pairs(
-    df: IntoDataFrameT,
+    df: nw.LazyFrame[Any],
     models: List[str],
     id_col: str,
     time_col: str,
     target_col: str,
     cutoff_col: str,
-) -> tuple[nw.DataFrame, nw.DataFrame]:
+) -> tuple[nw.LazyFrame[Any], nw.LazyFrame[Any]]: ...
+
+
+@overload
+def _consecutive_forecast_pairs(
+    df: Any,
+    models: List[str],
+    id_col: str,
+    time_col: str,
+    target_col: str,
+    cutoff_col: str,
+) -> tuple[nw.DataFrame[Any], nw.DataFrame[Any]]: ...
+
+
+def _consecutive_forecast_pairs(
+    df: Any,
+    models: List[str],
+    id_col: str,
+    time_col: str,
+    target_col: str,
+    cutoff_col: str,
+) -> tuple[Any, Any]:
     """Pair each forecast with its revision from the next cutoff, for the same date.
 
     For every model column `m`, the pairs hold `m` (the forecast issued at one cutoff)
@@ -437,25 +577,25 @@ def _consecutive_forecast_pairs(
     A lazy `df` gives lazy frames and skips the checks that need its data: the error
     when no date has a revision and the warning about uneven cutoffs.
     """
-    df = nw.from_native(df)
-    lazy = isinstance(df, nw.LazyFrame)
-    if cutoff_col not in df.columns:
+    frame = nw.from_native(df)
+    lazy = isinstance(frame, nw.LazyFrame)
+    if cutoff_col not in frame.columns:
         raise ValueError(
             f"Forecast volatility compares forecasts across cutoffs, but `df` has no "
             f"'{cutoff_col}' column. Pass cross-validation output."
         )
     cutoffs = (
-        df.select(id_col, cutoff_col)
+        frame.select(id_col, cutoff_col)
         .unique()
         .with_columns(
             _fcd=nw.col(cutoff_col).rank(method="dense").over(id_col).cast(nw.Int64)
         )
     )
-    df = df.join(cutoffs, on=[id_col, cutoff_col])
+    frame = frame.join(cutoffs, on=[id_col, cutoff_col])
     if not lazy:
-        _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
-    before = df.select(id_col, time_col, "_fcd", target_col, *models)
-    update = df.select(
+        _warn_uneven_cutoffs(frame, cutoffs, id_col, time_col, cutoff_col)
+    before = frame.select(id_col, time_col, "_fcd", target_col, *models)
+    update = frame.select(
         id_col,
         time_col,
         cutoff_col,
@@ -513,7 +653,7 @@ def _warn_uneven_cutoffs(
 
 def _with_all_cutoffs(
     res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
-) -> IntoDataFrameT:
+) -> Any:
     """Give every (id, cutoff) a row, leaving the first cutoff of each serie empty."""
     return (
         cutoffs.join(res, on=[cutoff_col, id_col], how="left")
