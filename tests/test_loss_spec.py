@@ -435,3 +435,102 @@ def test_lazy_missing_train_series_raises():
     df, train = _engine("polars", df, train[train["unique_id"] != "b"])
     with pytest.raises(ValueError, match="missing from the train_df"):
         _mase(df.lazy(), MODELS, 2, train.lazy())
+
+
+_BASE = ("df", "models", "id_col", "target_col")
+
+
+def test_loss_requires_df_param():
+    with pytest.raises(TypeError, match="f.*df"):
+
+        @loss()
+        def f(data, models, id_col="unique_id", target_col="y", *, skipna=True):
+            return Spec(rows=lambda y, p: y - p)
+
+
+def _decorate(params, **kwargs):
+    src = f"@loss(**kw)\ndef f({params}, *, skipna=True):\n    return Spec(rows=lambda y, p: y)"
+    exec(src, {"loss": loss, "Spec": Spec, "kw": kwargs})
+
+
+_ALL = ", ".join(_BASE)
+
+
+@pytest.mark.parametrize("missing", ["models", "id_col", "target_col"])
+def test_loss_requires_models_id_target(missing):
+    params = ", ".join(p for p in _BASE if p != missing)
+    with pytest.raises(TypeError, match=f"f.*{missing}"):
+        _decorate(params)
+
+
+def test_interval_loss_requires_level():
+    with pytest.raises(TypeError, match="f.*level"):
+        _decorate(_ALL, input_kind="interval")
+    _decorate(f"{_ALL}, level", input_kind="interval")
+
+
+def test_quantile_loss_requires_q():
+    with pytest.raises(TypeError, match="f.*q"):
+        _decorate(_ALL, input_kind="quantile")
+    _decorate(f"{_ALL}, q", input_kind="quantile")
+
+
+def test_train_loss_requires_train_df_and_time_col():
+    with pytest.raises(TypeError, match="f.*train_df"):
+        _decorate(f"{_ALL}, time_col", needs_train=True)
+    with pytest.raises(TypeError, match="f.*time_col"):
+        _decorate(f"{_ALL}, train_df", needs_train=True)
+    _decorate(f"{_ALL}, train_df, time_col", needs_train=True)
+
+
+def test_revision_loss_requires_time_col():
+    with pytest.raises(TypeError, match="f.*time_col"):
+        _decorate(_ALL, revision=True)
+    _decorate(f"{_ALL}, time_col", revision=True)
+
+
+def test_quantiles_loss_quantiles_param_is_optional():
+    _decorate(_ALL, input_kind="quantiles")
+
+
+def test_spec_agg_validated():
+    with pytest.raises(ValueError, match="agg"):
+        Spec(rows=lambda y, p: y - p, agg="median")
+
+
+def test_spec_mask_validated():
+    with pytest.raises(ValueError, match="mask"):
+        Spec(rows=lambda y, p: y - p, mask="components")
+
+
+@pytest.mark.parametrize("rows, exc", [(1, TypeError), ({}, ValueError)])
+def test_spec_rows_validated(rows, exc):
+    with pytest.raises(exc, match="rows"):
+        Spec(rows=rows)
+
+
+def test_spec_rows_components_must_be_callable():
+    with pytest.raises(TypeError, match="rows"):
+        Spec(rows={"a": 1}, combine=lambda g: g["a"])
+
+
+@pytest.mark.parametrize("field", ["combine", "scale"])
+def test_spec_combine_scale_must_be_callable(field):
+    with pytest.raises(TypeError, match=field):
+        Spec(rows=lambda y, p: y - p, **{field: 1})
+
+
+def test_spec_multi_component_needs_combine():
+    f = lambda y, p: y - p  # noqa: E731
+    with pytest.raises(ValueError, match="combine"):
+        Spec(rows={"a": f, "b": f})
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_loss_must_return_spec(engine):
+    @loss()
+    def g(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+        return df
+
+    with pytest.raises(TypeError, match=r"(?s)g.*Spec.*from_function"):
+        g(_one_group(engine, [2.0]), ["m1"])

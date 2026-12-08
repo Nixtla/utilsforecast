@@ -59,6 +59,32 @@ class Spec:
     scale: Optional[Callable[..., nw.DataFrame]] = None
     mask: str = "row"
 
+    def __post_init__(self):
+        if self.agg not in ("mean", "sum"):
+            raise ValueError(f"Spec agg must be 'mean' or 'sum', got {self.agg!r}")
+        if self.mask not in ("row", "component"):
+            raise ValueError(
+                f"Spec mask must be 'row' or 'component', got {self.mask!r}"
+            )
+        if isinstance(self.rows, dict):
+            if not self.rows:
+                raise ValueError("Spec rows must not be an empty dict")
+            if not all(callable(f) for f in self.rows.values()):
+                raise TypeError("Spec rows must map component names to callables")
+            if len(self.rows) > 1 and self.combine is None:
+                raise ValueError(
+                    f"Spec with components {list(self.rows)} needs a `combine` "
+                    "to turn them into one value"
+                )
+        elif not callable(self.rows):
+            raise TypeError(
+                f"Spec rows must be a callable or a dict of callables, got {self.rows!r}"
+            )
+        for field in ("combine", "scale"):
+            value = getattr(self, field)
+            if value is not None and not callable(value):
+                raise TypeError(f"Spec {field} must be callable or None, got {value!r}")
+
 
 def safe_div(num: nw.Expr, den: nw.Expr, zero_division: Optional[float]) -> nw.Expr:
     """`num / den`; a zero `den` gives null, or `zero_division` when set."""
@@ -101,12 +127,28 @@ def loss(
                 raise TypeError(f"{define.__name__}: `{toggle}` must be keyword-only")
         if "skipna" not in sig.parameters:
             raise TypeError(f"{define.__name__} must accept a keyword-only `skipna`")
+        required = ["df", "models", "id_col", "target_col"]
+        if needs_train or revision:
+            required.append("time_col")
+        if needs_train:
+            required.append("train_df")
+        required += {"interval": ["level"], "quantile": ["q"]}.get(input_kind, [])
+        for name in required:
+            if name not in sig.parameters:
+                raise TypeError(f"{define.__name__} must accept a `{name}` parameter")
 
         @functools.wraps(define)
         def run(*args, **kwargs):
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
-            return _run(define(**bound.arguments), meta, bound.arguments)
+            spec = define(**bound.arguments)
+            if not isinstance(spec, Spec):
+                raise TypeError(
+                    f"{define.__name__} must return a Spec, got "
+                    f"{type(spec).__name__}; to use a function that returns a "
+                    "DataFrame, wrap it with `loss.from_function`"
+                )
+            return _run(spec, meta, bound.arguments)
 
         run._loss_meta = meta
         return run
