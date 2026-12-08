@@ -1,6 +1,7 @@
 # ruff: noqa: ARG001, ARG005
 import inspect
 import pickle
+import typing
 import warnings
 from functools import partial
 
@@ -662,3 +663,26 @@ def test_signature_and_doc_preserved():
     assert sig.return_annotation not in (Spec, "Spec", inspect.Signature.empty)
     assert _documented.__doc__ == "Mean absolute error, for the test."
     assert inspect.signature(_abs_error).parameters["skipna"].default is True
+    assert _abs_error.__annotations__["return"] is not Spec
+    assert _documented.__annotations__ is not _documented.__wrapped__.__annotations__
+
+
+def test_typed_loss_return_hint_is_df_type():
+    @loss()
+    def _typed(
+        df: pd.DataFrame,
+        models: list,
+        id_col: str = "unique_id",
+        target_col: str = "y",
+        *,
+        skipna: bool = True,
+    ) -> Spec:
+        return Spec(rows=lambda y, p: (y - p).abs())
+
+    assert typing.get_type_hints(_typed)["return"] is pd.DataFrame
+    assert typing.get_type_hints(_typed.__wrapped__)["return"] is Spec
+
+
+def test_loss_decorator_is_documented():
+    assert loss.__name__ == "loss"
+    assert "needs_train" in loss.__doc__

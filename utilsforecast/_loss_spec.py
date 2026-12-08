@@ -127,7 +127,25 @@ def loss_meta(fn: Callable) -> Optional[LossMeta]:
 
 
 class _Loss:
-    """`@loss(...)` decorates a `Spec` loss; `loss.from_function` wraps any other."""
+    """Turn a function returning a `Spec` into a loss with the same signature.
+
+    Use as `@loss(...)` on `define(df, models, id_col, target_col, ..., *, skipna)`,
+    which must return a `Spec`; the decorated loss returns a DataFrame of the same
+    type as `df`, one row per `(cutoff, id)` and one column per model. To mark a
+    function that already returns that DataFrame, use `loss.from_function`.
+
+    Args:
+        input_kind: what each model's predictions are: `"point"` (one column per
+            model), `"quantile"` (`models` maps a name to one column),
+            `"quantiles"` (`models` maps a name to a list of columns) or
+            `"interval"` (`{model}-lo-{level}` / `{model}-hi-{level}` columns).
+        needs_train: the loss reads `train_df` (and `time_col`), e.g. for a
+            `seasonal_naive` scale.
+        revision: pair each forecast with its revision from the next cutoff.
+        uses_target: `False` keeps rows whose target is missing.
+    """
+
+    __name__ = "loss"
 
     def __call__(
         self,
@@ -137,11 +155,6 @@ class _Loss:
         revision: bool = False,
         uses_target: bool = True,
     ) -> Callable[[Callable[P, Spec]], Callable[P, Any]]:
-        """Turn a function returning a `Spec` into a loss with the same signature.
-
-        `revision` pairs each forecast with its revision from the next cutoff;
-        `uses_target=False` keeps rows whose target is missing.
-        """
         meta = LossMeta(input_kind, needs_train, revision, uses_target)
 
         def deco(define: Callable[P, Spec]) -> Callable[P, Any]:
@@ -182,6 +195,8 @@ class _Loss:
             if df_type is inspect.Parameter.empty:
                 df_type = IntoDataFrameT
             setattr(run, "__signature__", sig.replace(return_annotation=df_type))
+            # a new dict: `functools.wraps` shares `define`'s annotations
+            run.__annotations__ = {**define.__annotations__, "return": df_type}
             setattr(run, "_loss_meta", meta)
             return run
 
