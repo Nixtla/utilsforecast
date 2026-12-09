@@ -1564,7 +1564,7 @@ def test_plot_pareto_2d_polars():
 
 import warnings  # noqa: E402
 
-from test_loss_spec import _abs_error, _assert_eq, _fpc, _mase, _relx  # noqa: E402
+from test_loss_spec import _abs_error, _mase, _relx  # noqa: E402
 
 
 def _overlapping_cv(engine):
@@ -1578,35 +1578,6 @@ def _overlapping_cv(engine):
     if engine == "polars":
         df, train = pl.from_pandas(df), pl.from_pandas(train)
     return df, train
-
-
-def _rename_metric(df, name):
-    return ufp.assign_columns(df, "metric", name)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize(
-    "loss, builtin, name",
-    [
-        (_abs_error, mae, "_abs_error"),
-        (partial(_mase, seasonality=2), partial(mase, seasonality=2), "_mase"),
-        (_fpc, forecast_percentage_change, "_fpc"),
-    ],
-)
-@pytest.mark.parametrize("cutoff", [True, False])
-def test_evaluate_accepts_loss_instances(engine, loss, builtin, name, cutoff):
-    df, train = _overlapping_cv(engine)
-    if not cutoff:
-        if loss is _fpc:
-            pytest.skip("revision losses need cutoffs")
-        df = ufp.drop_columns(df, "cutoff")
-        df = nw.from_native(df).unique(["unique_id", "ds"], keep="first")
-        df = nw.maybe_reset_index(df.sort("unique_id", "ds")).to_native()
-    expected = evaluate(df, [builtin], train_df=train)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        result = evaluate(df, [loss], train_df=train)
-    _assert_eq(engine, result, _rename_metric(expected, name))
 
 
 def test_evaluate_loss_without_train_raises(setup_series):

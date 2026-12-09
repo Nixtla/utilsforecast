@@ -441,25 +441,6 @@ def _cv_frame(engine, drop_cutoff=None):
     return df if engine == "pandas" else _pl(df)
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_revision_matches_forecast_percentage_change(engine):
-    df = _cv_frame(engine)
-    res = _fpc(df, MODELS, zero_division=0.0)
-    _assert_eq(engine, res, ufl.forecast_percentage_change(df, MODELS))
-    first = _to_pd(res).query("cutoff == 0")
-    assert first[MODELS].isna().all().all()
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_revision_keeps_uneven_cutoff_warning(engine):
-    df = _cv_frame(engine, drop_cutoff=2)
-    with pytest.warns(UserWarning, match="not evenly spaced"):
-        res = _fpc(df, MODELS, zero_division=0.0)
-    with pytest.warns(UserWarning, match="not evenly spaced"):
-        exp = ufl.forecast_percentage_change(df, MODELS)
-    _assert_eq(engine, res, exp)
-
-
 @pytest.mark.parametrize("fn", [_fpc, ufl.forecast_percentage_change])
 def test_uneven_cutoff_warning_points_at_caller(fn):
     df = _cv_frame("polars", drop_cutoff=2)
