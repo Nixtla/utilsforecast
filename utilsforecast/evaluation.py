@@ -7,7 +7,7 @@ import inspect
 import re
 import reprlib
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_origin
 
 import narwhals.stable.v2 as nw
 import numpy as np
@@ -33,10 +33,10 @@ def _function_name(f: Callable):
 
 def _infer_meta(sig: Any) -> LossMeta:
     """Read the `LossMeta` of a plain function from its signature."""
-    if "q" in sig or sig["models"].annotation is Dict[str, str]:
-        kind = "quantile"
-    elif "quantiles" in sig:
+    if "quantiles" in sig:
         kind = "quantiles"
+    elif "q" in sig or get_origin(sig["models"].annotation) is dict:
+        kind = "quantile"
     elif "level" in sig:
         kind = "interval"
     else:

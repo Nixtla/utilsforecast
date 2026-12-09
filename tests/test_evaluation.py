@@ -1,6 +1,8 @@
+import inspect
 import sys
 from functools import partial
 from itertools import product
+from typing import Dict, List
 
 import dask
 import dask.dataframe as dd
@@ -1629,6 +1631,24 @@ def test_plain_partial_keywords_reach_var_kwargs(setup_series):
 
     evaluate(setup_series, [f])
     evaluate(setup_series, [partial(f, foo=2)])
+
+
+@pytest.mark.parametrize("ann", [dict[str, str], Dict[str, str]])
+def test_plain_dict_models_requires_level(setup_series, ann):
+    def f(df, models, id_col, target_col):  # noqa: ARG001
+        return df
+
+    f.__annotations__["models"] = ann
+    with pytest.raises(ValueError, match="require setting `level`"):
+        evaluate(setup_series, [f])
+
+
+def test_plain_dict_of_lists_with_quantiles_is_quantiles():
+    from utilsforecast.evaluation import _infer_meta  # noqa: PLC0415
+
+    def f(df, models: Dict[str, List[str]], quantiles, id_col, target_col): ...
+
+    assert _infer_meta(inspect.signature(f).parameters).input_kind == "quantiles"
 
 
 def test_loss_baseline_default_in_name(setup_series):

@@ -6,7 +6,6 @@ import functools
 import inspect
 import operator
 import os
-import reprlib
 import sys
 import warnings
 from dataclasses import dataclass
@@ -202,7 +201,7 @@ class _Loss:
             def run(*args: P.args, **kwargs: P.kwargs) -> Any:
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
-                spec = body(**bound.arguments)
+                spec = body(*bound.args, **bound.kwargs)
                 if not isinstance(spec, Spec):
                     raise TypeError(
                         f"{name} must return a Spec, got {type(spec).__name__}"
@@ -453,18 +452,6 @@ def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
                 "seasonal_naive and in_sample_mean need a loss declared with "
                 "needs_train=True"
             )
-        missing_ids = (
-            frame.select(id_col)
-            .unique()
-            .join(train.select(id_col).unique(), on=id_col, how="anti")
-            .collect()
-        )
-        missing = set(missing_ids[id_col].to_list())
-        if missing:
-            raise ValueError(
-                "The following series are missing from the train_df: "
-                f"{reprlib.repr(missing)}"
-            )
         per_cutoff = len(group_cols) == 2 and group_cols[0] in train.columns
         lag_over = group_cols if per_cutoff else [id_col]
         train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
@@ -493,7 +480,7 @@ def seasonal_naive(row: RowFn, seasonality: int):
 
     Use as `Spec(scale=...)` in a loss with `needs_train=True`. The naive
     forecast is the target `seasonality` steps earlier in `train_df`; a zero
-    scale gives null and a series missing from `train_df` raises.
+    scale or a series missing from `train_df` gives null.
 
     Args:
         row: `(y, naive) -> expr` computed per training row, e.g.
@@ -518,7 +505,7 @@ def in_sample_mean():
     """Scale: mean of the target over each training window.
 
     Use as `Spec(scale=in_sample_mean())` in a loss with `needs_train=True`;
-    a zero scale gives null and a series missing from `train_df` raises.
+    a zero scale or a series missing from `train_df` gives null.
     """
     return _train_scale(lambda y, ctx, over: y)  # noqa: ARG005
 

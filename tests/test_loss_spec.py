@@ -281,11 +281,12 @@ def test_train_scale_with_cutoff_column(engine, scale):
         pd.testing.assert_frame_equal(res[keys + MODELS], exp_mean, check_dtype=False)
 
 
-def test_missing_train_series_raises():
+def test_missing_train_series_is_null():
     df, train = _scale_data()
     train = train[train["unique_id"] != "b"]
-    with pytest.raises(ValueError, match="missing from the train_df: {'b'}"):
-        _mase(df, MODELS, 2, train)
+    res = _mase(df, MODELS, 2, train)
+    assert res.loc[res["unique_id"] == "b", MODELS].isna().all().all()
+    assert res.loc[res["unique_id"] != "b", MODELS].notna().all().all()
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -574,6 +575,18 @@ def test_loss_must_return_spec():
 
     with pytest.raises(TypeError, match=r"(?s)g.*Spec"):
         g(_one_group("pandas", [2.0]), ["m1"])
+
+
+def test_body_receives_var_args_unnested():
+    seen = {}
+
+    @loss.point()
+    def g(df, models, /, id_col="unique_id", target_col="y", *rest, skipna=True, **kw):
+        seen.update(rest=rest, kw=kw)
+        return Spec(rows=lambda y, p: (y - p).abs())
+
+    g(_frame("pandas"), MODELS, "unique_id", "y", 5, extra=1)
+    assert seen == {"rest": (5,), "kw": {"extra": 1}}
 
 
 def test_spec_single_component_dict_needs_no_combine():
