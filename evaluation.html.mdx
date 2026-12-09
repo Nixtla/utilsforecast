@@ -6,7 +6,7 @@ description: Model performance evaluation
 ### `evaluate`
 
 ```python
-evaluate(df, metrics, models=None, train_df=None, level=None, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', agg_fn=None, weights=None)
+evaluate(df, metrics, models=None, train_df=None, level=None, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', agg_fn=None, weights=None, *, skipna=True)
 ```
 
 Evaluate forecast using different metrics.
@@ -26,10 +26,11 @@ Name | Type | Description | Default
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 `agg_fn` | <code>[str](#str)</code> | Statistic to compute on the scores by id to reduce them to a single number. Defaults to None. | <code>None</code>
 `weights` | <code>str, pandas or polars DataFrame</code> | Weights to use when `agg_fn='weighted_mean'`. If 'auto', weights are computed as the sum of the target in the forecast/evaluation window, not from `train_df`. If a dataframe, it must contain `id_col` and `weight`; if `cutoff_col` is present in `df`, it can also contain `cutoff_col` for cutoff-level weights. If `df` has `cutoff_col` but the weights dataframe does not, the same per-series weight is used for every cutoff. | <code>None</code>
+`skipna` | <code>[bool](#bool)</code> | Skip missing scores when aggregating with `agg_fn`; if False, a group with any missing score is missing. Losses handle their own missing values (see their `skipna`). Defaults to True. | <code>True</code>
 
 **Returns:**
 
 Type | Description
 ---- | -----------
-<code>[AnyDFType](#utilsforecast.compat.AnyDFType)</code> | pandas, polars, dask or spark DataFrame: Metrics with one row per (id, cutoff, metric) combination and one column per model. If `agg_fn` is not `None`, there is one row per metric and cutoff (if present).
+<code>[AnyDFType](#utilsforecast.compat.AnyDFType)</code> | pandas, polars, dask or spark DataFrame: Metrics with one row per (id, cutoff, metric) combination and one column per model. If `agg_fn` is not `None`, there is one row per metric and cutoff (if present). Columns are `[id_col?, cutoff_col?, metric, *models]`, rows sorted by those keys.
 

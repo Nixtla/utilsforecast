@@ -30,7 +30,7 @@ metrics.
 #### `mae`
 
 ```python
-mae(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+mae(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Mean Absolute Error (MAE)
@@ -53,7 +53,7 @@ over the length of the series.
 #### `mse`
 
 ```python
-mse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+mse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Mean Squared Error (MSE)
@@ -75,7 +75,7 @@ over the length of the series.
 #### `rmse`
 
 ```python
-rmse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+rmse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Root Mean Squared Error (RMSE)
@@ -99,7 +99,7 @@ RMSE has a direct connection to the L2 norm.
 #### `bias`
 
 ```python
-bias(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+bias(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Forecast estimator bias.
@@ -116,7 +116,7 @@ Defined as prediction - actual
 #### `cfe`
 
 ```python
-cfe(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+cfe(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Cumulative Forecast Error (CFE)
@@ -133,7 +133,7 @@ Total signed forecast error per series. Positive values mean under forecast; neg
 #### `pis`
 
 ```python
-pis(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+pis(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Compute the raw Absolute Periods In Stock (PIS) for one or multiple models.
@@ -153,7 +153,7 @@ where must be $a\neq0$.
 #### `linex`
 
 ```python
-linex(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', a=1.0)
+linex(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', a=1.0, *, skipna=True)
 ```
 
 Linex Loss (Linear Exponential)
@@ -185,7 +185,7 @@ Name | Type | Description | Default
 #### `mape`
 
 ```python
-mape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+mape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Mean Absolute Percentage Error (MAPE)
@@ -207,7 +207,7 @@ assigns to the corresponding error.
 #### `smape`
 
 ```python
-smape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+smape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Symmetric Mean Absolute Percentage Error (SMAPE)
@@ -237,7 +237,7 @@ may be undetermined when the target is zero.
 #### `mase`
 
 ```python
-mase(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
+mase(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
 ```
 
 Mean Absolute Scaled Error (MASE)
@@ -265,7 +265,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -286,7 +286,7 @@ Type | Description
 #### `rmae`
 
 ```python
-rmae(df, models, baseline, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+rmae(df, models, baseline, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Relative Mean Absolute Error (RMAE)
@@ -310,7 +310,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 
 ### Normalized Deviation
@@ -322,7 +322,7 @@ Type | Description
 #### `nd`
 
 ```python
-nd(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+nd(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Normalized Deviation (ND)
@@ -347,7 +347,7 @@ name for convenience.
 #### `wape`
 
 ```python
-wape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+wape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Weighted Absolute Percentage Error (WAPE)
@@ -361,8 +361,7 @@ points.
 
 WAPE is mathematically identical to the Normalized Deviation (`nd`); it is
 also known as wMAPE or the MAD/Mean ratio. It is exposed under the WAPE
-name -- the most common name for this metric in business forecasting -- and
-delegates to `nd`.
+name, the most common name for this metric in business forecasting.
 
 
 ### Mean Squared Scaled Error
@@ -375,7 +374,7 @@ delegates to `nd`.
 ### `msse`
 
 ```python
-msse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
+msse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
 ```
 
 Mean Squared Scaled Error (MSSE)
@@ -401,7 +400,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -422,7 +421,7 @@ Type | Description
 ### `rmsse`
 
 ```python
-rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
+rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
 ```
 
 Root Mean Squared Scaled Error (RMSSE)
@@ -438,17 +437,17 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
 `models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
-`seasonality` | <code>int</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
+`seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
-`id_col` | <code>str</code> | Column that identifies each serie. Defaults to 'unique_id'. | *required*
-`target_col` | <code>str</code> | Column that contains the target. Defaults to 'y'. | *required*
-`cutoff_col` | <code>str</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
 **Returns:**
 
 Type | Description
 ---- | -----------
- | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -469,7 +468,7 @@ where $\bar{y}=\frac{1}{H}\sum^{t+H}_{\tau=t+1} y_{\tau}$.
 #### `spis`
 
 ```python
-spis(df, models, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
+spis(df, models, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
 ```
 
 Compute the scaled Absolute Periods In Stock (sAPIS) for one or multiple models.
@@ -492,7 +491,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 
 ## 4. Probabilistic Errors
@@ -512,7 +511,7 @@ Type | Description
 #### `quantile_loss`
 
 ```python
-quantile_loss(df, models, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+quantile_loss(df, models, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Quantile Loss (QL)
@@ -537,7 +536,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 
 ### Scaled Quantile Loss
@@ -552,7 +551,7 @@ Type | Description
 #### `scaled_quantile_loss`
 
 ```python
-scaled_quantile_loss(df, models, seasonality, train_df, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
+scaled_quantile_loss(df, models, seasonality, train_df, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
 ```
 
 Scaled Quantile Loss (SQL)
@@ -582,7 +581,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -604,7 +603,7 @@ Type | Description
 #### `mqloss`
 
 ```python
-mqloss(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+mqloss(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Multi-Quantile loss (MQL)
@@ -635,7 +634,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -656,7 +655,7 @@ Type | Description
 #### `scaled_mqloss`
 
 ```python
-scaled_mqloss(df, models, quantiles, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
+scaled_mqloss(df, models, quantiles, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
 ```
 
 Scaled Multi-Quantile loss (SMQL)
@@ -691,7 +690,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -706,7 +705,7 @@ Type | Description
 #### `coverage`
 
 ```python
-coverage(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+coverage(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Coverage of y with y_hat_lo and y_hat_hi.
@@ -726,7 +725,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -758,7 +757,7 @@ where $[\ell_{\alpha,\tau}, u_{\alpha,\tau}]$ is the $100(1-\alpha)\%$ predictio
 #### `winkler_score`
 
 ```python
-winkler_score(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+winkler_score(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Winkler Score
@@ -791,7 +790,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -807,7 +806,7 @@ Type | Description
 #### `calibration`
 
 ```python
-calibration(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+calibration(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Fraction of y that is lower than the model's predictions.
@@ -826,7 +825,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -849,7 +848,7 @@ and $y_{i,\tau}$ are its realizations.
 #### `scaled_crps`
 
 ```python
-scaled_crps(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+scaled_crps(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Scaled Continues Ranked Probability Score
@@ -874,7 +873,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -926,7 +925,7 @@ y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
 #### `tweedie_deviance`
 
 ```python
-tweedie_deviance(df, models, power=1.5, id_col='unique_id', target_col='y', cutoff_col='cutoff')
+tweedie_deviance(df, models, power=1.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Compute the Tweedie deviance loss for one or multiple models, grouped by an identifier.
@@ -955,7 +954,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: DataFrame with one row per id and one column per model, containing the mean Tweedie deviance.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: DataFrame with one row per id and one column per model, containing the mean Tweedie deviance.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -982,7 +981,7 @@ next cutoff, over the $N$ pairs of a series.
 #### `forecast_percentage_change`
 
 ```python
-forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff')
+forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
 Symmetric Forecast Percentage Change (sFPC)
@@ -1018,7 +1017,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -1041,7 +1040,7 @@ does not buy back in accuracy.
 #### `excess_volatility`
 
 ```python
-excess_volatility(df, models, quantiles, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff')
+excess_volatility(df, models, quantiles, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
 Scaled Excess Volatility (sEV)
@@ -1081,7 +1080,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
