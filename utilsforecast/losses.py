@@ -37,7 +37,7 @@ __all__ = [
     "forecast_percentage_change",
 ]
 
-from typing import Callable, Dict, List, Union
+from typing import Any, Callable, Dict, List, Union
 
 import narwhals.stable.v2 as nw
 import numpy as np
@@ -48,7 +48,6 @@ from ._loss_spec import (
     Spec,
     _consecutive_forecast_pairs,
     _get_group_cols,
-    _with_all_cutoffs,
     in_sample_mean,
     loss,
     loss_meta,
@@ -1304,6 +1303,17 @@ def _valid(expr: nw.Expr) -> nw.Expr:
 def _pinball_expr(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
     error = target - pred
     return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
+
+
+def _with_all_cutoffs(
+    res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
+) -> Any:
+    """Give every (id, cutoff) a row, leaving the first cutoff of each serie empty."""
+    return (
+        cutoffs.join(res, on=[cutoff_col, id_col], how="left")
+        .sort(cutoff_col, id_col)
+        .to_native()
+    )
 
 
 def excess_volatility(

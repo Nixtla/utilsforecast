@@ -21,7 +21,6 @@ from utilsforecast._loss_spec import (
     safe_div,
     seasonal_naive,
 )
-from utilsforecast.losses import _consecutive_forecast_pairs  # noqa: F401
 
 MODELS = ["m1", "m2"]
 

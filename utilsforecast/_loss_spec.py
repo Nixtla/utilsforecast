@@ -34,7 +34,6 @@ from typing import (
     ParamSpec,
     Sequence,
     Union,
-    overload,
 )
 
 import narwhals.stable.v2 as nw
@@ -574,28 +573,6 @@ def in_sample_mean():
     return _train_scale(lambda y, a, over: y)  # noqa: ARG005
 
 
-@overload
-def _consecutive_forecast_pairs(
-    df: nw.LazyFrame[Any],
-    models: List[str],
-    id_col: str,
-    time_col: str,
-    target_col: str,
-    cutoff_col: str,
-) -> tuple[nw.LazyFrame[Any], nw.LazyFrame[Any]]: ...
-
-
-@overload
-def _consecutive_forecast_pairs(
-    df: Any,
-    models: List[str],
-    id_col: str,
-    time_col: str,
-    target_col: str,
-    cutoff_col: str,
-) -> tuple[nw.DataFrame[Any], nw.DataFrame[Any]]: ...
-
-
 def _consecutive_forecast_pairs(
     df: Any,
     models: List[str],
@@ -686,14 +663,3 @@ def _warn_uneven_cutoffs(
             UserWarning,
             stacklevel=_external_stacklevel(),
         )
-
-
-def _with_all_cutoffs(
-    res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
-) -> Any:
-    """Give every (id, cutoff) a row, leaving the first cutoff of each serie empty."""
-    return (
-        cutoffs.join(res, on=[cutoff_col, id_col], how="left")
-        .sort(cutoff_col, id_col)
-        .to_native()
-    )
