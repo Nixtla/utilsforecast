@@ -1670,3 +1670,10 @@ def test_evaluate_checks_loss_params(metric, match):
     df, train = _overlapping_cv("pandas")
     with pytest.raises(TypeError, match=match):
         evaluate(df, [metric], train_df=train)
+
+
+def test_evaluate_metric_names(setup_series):
+    res = evaluate(setup_series, [coverage], level=[80, 95])
+    assert set(res["metric"]) == {"coverage_level80", "coverage_level95"}
+    res = evaluate(setup_series, [partial(rmae, baseline="model1")])
+    assert set(res["metric"]) == {"rmae_model1"}
