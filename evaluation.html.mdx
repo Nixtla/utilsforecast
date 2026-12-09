@@ -6,7 +6,7 @@ description: Model performance evaluation
 ### `evaluate`
 
 ```python
-evaluate(df, metrics, models=None, train_df=None, level=None, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', agg_fn=None, weights=None, *, agg_by=None)
+evaluate(df, metrics, models=None, train_df=None, level=None, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', agg_fn=None, weights=None)
 ```
 
 Evaluate forecast using different metrics.
@@ -16,7 +16,7 @@ Evaluate forecast using different metrics.
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas, polars, dask or spark DataFrame</code> | Forecasts to evaluate. Must have `id_col`, `time_col`, `target_col` and models' predictions. | *required*
-`metrics` | <code>list of callable</code> | Losses to compute: functions decorated with `@loss` or wrapped with `loss.from_function`, or `functools.partial`s of them, whose keywords are passed as the loss parameters (e.g. `partial(mase, seasonality=7)`). Plain functions with arguments `df`, `models`, `id_col`, `target_col` and optionally `train_df` are deprecated: decorate them with `@loss` or wrap them with `loss.from_function`. | *required*
+`metrics` | <code>list of callable</code> | Losses to compute: functions decorated with `@loss`, plain functions with arguments `df`, `models`, `id_col`, `target_col` and optionally `train_df`, or `functools.partial`s of them, whose keywords are passed as the loss parameters (e.g. `partial(mase, seasonality=7)`). | *required*
 `models` | <code>list of str</code> | Names of the models to evaluate. If `None` will use every column in the dataframe after removing id, time and target. Defaults to None. | <code>None</code>
 `train_df` | <code>pandas, polars, dask or spark DataFrame</code> | Training set. Used to evaluate metrics such as `mase`. Defaults to None. | <code>None</code>
 `level` | <code>list of int</code> | Prediction interval levels. Used to compute losses that rely on quantiles. Defaults to None. | <code>None</code>
@@ -26,11 +26,10 @@ Name | Type | Description | Default
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 `agg_fn` | <code>[str](#str)</code> | Statistic to compute on the scores by id to reduce them to a single number. Defaults to None. | <code>None</code>
 `weights` | <code>str, pandas or polars DataFrame</code> | Weights to use when `agg_fn='weighted_mean'`. If 'auto', weights are computed as the sum of the target in the forecast/evaluation window, not from `train_df`. If a dataframe, it must contain `id_col` and `weight`; if `cutoff_col` is present in `df`, it can also contain `cutoff_col` for cutoff-level weights. If `df` has `cutoff_col` but the weights dataframe does not, the same per-series weight is used for every cutoff. | <code>None</code>
-`agg_by` | <code>list of str</code> | Keys kept when aggregating with `agg_fn`, any subset of `[id_col, cutoff_col]`. `[]` gives one row per metric, `[id_col]` one row per series and metric across cutoffs. The aggregation is one step over the per-(id, cutoff) scores, so with uneven cutoffs series are weighted by their number of cutoffs. With `agg_fn='weighted_mean'`, `agg_by=[id_col]` and per-series weights, the weights are constant within each group and the result equals a plain mean, but a series whose weight is 0 raises the "sum of weights ... must be different from zero" error. If `None`, keeps `cutoff_col` when present. Defaults to None. | <code>None</code>
 
 **Returns:**
 
 Type | Description
 ---- | -----------
-<code>[AnyDFType](#utilsforecast.compat.AnyDFType)</code> | pandas, polars, dask or spark DataFrame: Metrics with one row per (id, cutoff, metric) combination and one column per model. If `agg_fn` is not `None`, there is one row per metric and each key in `agg_by` (by default per metric and cutoff, if present).
+<code>[AnyDFType](#utilsforecast.compat.AnyDFType)</code> | pandas, polars, dask or spark DataFrame: Metrics with one row per (id, cutoff, metric) combination and one column per model. If `agg_fn` is not `None`, there is one row per metric and cutoff (if present).
 
