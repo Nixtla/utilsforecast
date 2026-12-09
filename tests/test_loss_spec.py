@@ -289,13 +289,20 @@ def test_seasonal_naive_sorts_train_by_time(engine, cutoff):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_seasonal_naive_train_with_cutoff_column(engine):
+@pytest.mark.parametrize("scale", ["seasonal_naive", "in_sample_mean"])
+def test_train_scale_with_cutoff_column(engine, scale):
     df, train = _scale_data()
     windows = pd.concat(
         [train[train["ds"] <= c].assign(cutoff=c) for c in [5, 7]], ignore_index=True
     )
+    exp_mean = _mae_over_mean_expected(df, train, ["cutoff", "unique_id"])
     df, train, windows = _engine(engine, df, train, windows)
-    _assert_eq(engine, _mase(df, MODELS, 2, windows), _mase(df, MODELS, 2, train))
+    if scale == "seasonal_naive":
+        _assert_eq(engine, _mase(df, MODELS, 2, windows), _mase(df, MODELS, 2, train))
+    else:
+        res = _to_pd(_mae_over_mean(df, MODELS, windows))
+        keys = ["cutoff", "unique_id"]
+        pd.testing.assert_frame_equal(res[keys + MODELS], exp_mean, check_dtype=False)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -340,11 +347,11 @@ def _mae_over_mean_expected(df, train, keys):
     out = []
     for key, g in df.groupby(keys, sort=True):
         key = key if isinstance(key, tuple) else (key,)
-        uid, cutoff = key[-1], key[0] if len(key) == 2 else None
+        row = dict(zip(keys, key))
+        uid, cutoff = row["unique_id"], row.get("cutoff")
         tr = train[train["unique_id"] == uid]
         if cutoff is not None:
             tr = tr[tr["ds"] <= cutoff]
-        row = dict(zip(keys, key))
         for m in MODELS:
             row[m] = (g["y"] - g[m]).abs().mean() / tr["y"].mean()
         out.append(row)
@@ -363,8 +370,9 @@ def test_in_sample_mean_scale(engine, cutoff):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_in_sample_mean_zero_is_null(engine):
-    df, train = _scale_data(cutoff=False)
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_in_sample_mean_zero_is_null(engine, cutoff):
+    df, train = _scale_data(cutoff)
     train["y"] = 0.0
     df, train = _engine(engine, df, train)
     res = _to_pd(_mae_over_mean(df, MODELS, train))

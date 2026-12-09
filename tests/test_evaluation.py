@@ -12,7 +12,6 @@ import polars as pl
 import polars.testing
 import pytest
 from dask.distributed import Client
-from fugue_dask import DaskExecutionEngine
 from packaging.version import Version
 from pyspark.sql import SparkSession
 
@@ -99,7 +98,6 @@ def generate_cv_series(
             cv_df contains predictions with cutoff information.
             train_df contains training data for each cutoff (for per-fold scale computation).
     """
-    import utilsforecast.processing as ufp
     from utilsforecast.data import generate_series
     from utilsforecast.processing import backtest_splits
 
@@ -713,8 +711,7 @@ def test_distributed_evaluate(setup_series):
     spark.sparkContext.setLogLevel("FATAL")
 
     # Use processes=False to avoid deadlocks in CI
-    client = Client(processes=False)
-    DaskExecutionEngine(client)
+    Client(processes=False)
 
     dask.config.set({"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"})
     dask_df = dd.from_pandas(setup_series, npartitions=2)
@@ -1310,10 +1307,8 @@ def test_cutoff_aggregation_equivalence(engine):
         ("rmsse", partial(rmsse, seasonality=7)),
         ("spis", spis),
         # Other non equivalent metrics
-        (
-            "nd",
-            nd,
-        ),  # nd uses ratio-of-sums: sum(|errors|) / sum(|y|), not mean aggregation
+        # nd uses ratio-of-sums: sum(|errors|) / sum(|y|), not mean aggregation
+        ("nd", nd),
     ]
 
     for metric_name, metric_fn in non_equivalent_metrics:
