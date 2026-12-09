@@ -30,7 +30,7 @@ metrics.
 #### `mae`
 
 ```python
-mae(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+mae(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Mean Absolute Error (MAE)
@@ -53,7 +53,7 @@ over the length of the series.
 #### `mse`
 
 ```python
-mse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+mse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Mean Squared Error (MSE)
@@ -75,7 +75,7 @@ over the length of the series.
 #### `rmse`
 
 ```python
-rmse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+rmse(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Root Mean Squared Error (RMSE)
@@ -99,7 +99,7 @@ RMSE has a direct connection to the L2 norm.
 #### `bias`
 
 ```python
-bias(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+bias(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Forecast estimator bias.
@@ -116,7 +116,7 @@ Defined as prediction - actual
 #### `cfe`
 
 ```python
-cfe(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+cfe(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Cumulative Forecast Error (CFE)
@@ -133,7 +133,7 @@ Total signed forecast error per series. Positive values mean under forecast; neg
 #### `pis`
 
 ```python
-pis(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+pis(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Compute the raw Absolute Periods In Stock (PIS) for one or multiple models.
@@ -153,7 +153,7 @@ where must be $a\neq0$.
 #### `linex`
 
 ```python
-linex(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', a=1.0, *, skipna=True)
+linex(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', a=1.0)
 ```
 
 Linex Loss (Linear Exponential)
@@ -185,7 +185,7 @@ Name | Type | Description | Default
 #### `mape`
 
 ```python
-mape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+mape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Mean Absolute Percentage Error (MAPE)
@@ -207,7 +207,7 @@ assigns to the corresponding error.
 #### `smape`
 
 ```python
-smape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
+smape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Symmetric Mean Absolute Percentage Error (SMAPE)
@@ -237,7 +237,7 @@ may be undetermined when the target is zero.
 #### `mase`
 
 ```python
-mase(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
+mase(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
 ```
 
 Mean Absolute Scaled Error (MASE)
@@ -256,7 +256,7 @@ Name | Type | Description | Default
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
 `models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. | *required*
+`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
@@ -286,7 +286,7 @@ Type | Description
 #### `rmae`
 
 ```python
-rmae(df, models, baseline, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+rmae(df, models, baseline, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Relative Mean Absolute Error (RMAE)
@@ -322,7 +322,7 @@ Type | Description
 #### `nd`
 
 ```python
-nd(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+nd(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Normalized Deviation (ND)
@@ -347,7 +347,7 @@ name for convenience.
 #### `wape`
 
 ```python
-wape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+wape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Weighted Absolute Percentage Error (WAPE)
@@ -361,7 +361,8 @@ points.
 
 WAPE is mathematically identical to the Normalized Deviation (`nd`); it is
 also known as wMAPE or the MAD/Mean ratio. It is exposed under the WAPE
-name, the most common name for this metric in business forecasting.
+name -- the most common name for this metric in business forecasting -- and
+delegates to `nd`.
 
 
 ### Mean Squared Scaled Error
@@ -374,7 +375,7 @@ name, the most common name for this metric in business forecasting.
 ### `msse`
 
 ```python
-msse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
+msse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
 ```
 
 Mean Squared Scaled Error (MSSE)
@@ -391,7 +392,7 @@ Name | Type | Description | Default
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
 `models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. | *required*
+`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
@@ -421,14 +422,14 @@ Type | Description
 ### `rmsse`
 
 ```python
-rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
+rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
 ```
 
 Root Mean Squared Scaled Error (RMSSE)
 
-RMSSE measures the relative prediction
-accuracy of a forecasting method by comparinng the root mean squared errors
-of the prediction and the observed value against the root mean
+MSSE measures the relative prediction
+accuracy of a forecasting method by comparinng the mean squared errors
+of the prediction and the observed value against the mean
 squared errors of the seasonal naive model.
 
 **Parameters:**
@@ -437,17 +438,17 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
 `models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
-`seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
-`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
-`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+`seasonality` | <code>int</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
+`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
+`id_col` | <code>str</code> | Column that identifies each serie. Defaults to 'unique_id'. | *required*
+`target_col` | <code>str</code> | Column that contains the target. Defaults to 'y'. | *required*
+`cutoff_col` | <code>str</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | *required*
 
 **Returns:**
 
 Type | Description
 ---- | -----------
-<code>[IntoDataFrameT](#narwhals.stable.v2.typing.IntoDataFrameT)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+ | pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -468,7 +469,7 @@ where $\bar{y}=\frac{1}{H}\sum^{t+H}_{\tau=t+1} y_{\tau}$.
 #### `spis`
 
 ```python
-spis(df, models, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
+spis(df, models, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
 ```
 
 Compute the scaled Absolute Periods In Stock (sAPIS) for one or multiple models.
@@ -511,7 +512,7 @@ Type | Description
 #### `quantile_loss`
 
 ```python
-quantile_loss(df, models, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+quantile_loss(df, models, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Quantile Loss (QL)
@@ -551,7 +552,7 @@ Type | Description
 #### `scaled_quantile_loss`
 
 ```python
-scaled_quantile_loss(df, models, seasonality, train_df, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
+scaled_quantile_loss(df, models, seasonality, train_df, q=0.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
 ```
 
 Scaled Quantile Loss (SQL)
@@ -571,7 +572,7 @@ Name | Type | Description | Default
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
 `models` | <code>dict from str to str</code> | Mapping from model name to the model predictions for the specified quantile. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. | *required*
+`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
 `q` | <code>[float](#float)</code> | Quantile for the predictions' comparison. Defaults to 0.5. | <code>0.5</code>
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
@@ -603,7 +604,7 @@ Type | Description
 #### `mqloss`
 
 ```python
-mqloss(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+mqloss(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Multi-Quantile loss (MQL)
@@ -655,7 +656,7 @@ Type | Description
 #### `scaled_mqloss`
 
 ```python
-scaled_mqloss(df, models, quantiles, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
+scaled_mqloss(df, models, quantiles, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds')
 ```
 
 Scaled Multi-Quantile loss (SMQL)
@@ -681,7 +682,7 @@ Name | Type | Description | Default
 `models` | <code>dict from str to list of str</code> | Mapping from model name to the model predictions for each quantile. | *required*
 `quantiles` | <code>numpy array</code> | Quantiles to compare against. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. | *required*
+`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
@@ -705,7 +706,7 @@ Type | Description
 #### `coverage`
 
 ```python
-coverage(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+coverage(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Coverage of y with y_hat_lo and y_hat_hi.
@@ -757,7 +758,7 @@ where $[\ell_{\alpha,\tau}, u_{\alpha,\tau}]$ is the $100(1-\alpha)\%$ predictio
 #### `winkler_score`
 
 ```python
-winkler_score(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+winkler_score(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Winkler Score
@@ -806,7 +807,7 @@ Type | Description
 #### `calibration`
 
 ```python
-calibration(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+calibration(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Fraction of y that is lower than the model's predictions.
@@ -848,7 +849,7 @@ and $y_{i,\tau}$ are its realizations.
 #### `scaled_crps`
 
 ```python
-scaled_crps(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+scaled_crps(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Scaled Continues Ranked Probability Score
@@ -925,7 +926,7 @@ y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
 #### `tweedie_deviance`
 
 ```python
-tweedie_deviance(df, models, power=1.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+tweedie_deviance(df, models, power=1.5, id_col='unique_id', target_col='y', cutoff_col='cutoff')
 ```
 
 Compute the Tweedie deviance loss for one or multiple models, grouped by an identifier.
@@ -981,7 +982,7 @@ next cutoff, over the $N$ pairs of a series.
 #### `forecast_percentage_change`
 
 ```python
-forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
+forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff')
 ```
 
 Symmetric Forecast Percentage Change (sFPC)
@@ -1040,7 +1041,7 @@ does not buy back in accuracy.
 #### `excess_volatility`
 
 ```python
-excess_volatility(df, models, quantiles, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+excess_volatility(df, models, quantiles, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff')
 ```
 
 Scaled Excess Volatility (sEV)
@@ -1088,4 +1089,373 @@ Type | Description
 [1] https://openreview.net/forum?id=dXdycy7WCX
 
 </details>
+
+
+
+## 6. Writing a custom loss
+
+A loss is a function that returns a `Spec`, decorated with `@loss(...)`. The
+function body only says *what* to compute (per-row values, how to aggregate
+them, an optional scale); the engine does the grouping by `(cutoff, id)`. The
+body returns a `Spec`, but the decorated loss returns a DataFrame with one
+row per `(cutoff, id)` and one column per model, of the same type as `df`.
+
+The engine handles the following the same way on every backend:
+
+- **Missing values.** NaN counts as null. A row is used for a model only if
+  the target, the predictions and every component are present and finite, so
+  all components aggregate over the same rows. With `skipna=False` a group with
+  a missing value gives null; a group without valid rows gives null.
+- **Zero division.** `safe_div(num, den, zero_division)` gives null when
+  `den` is zero, or `zero_division` when you set it. Non-finite results give null.
+- **Lazy input.** Eager input returns an eager frame. A polars
+  `LazyFrame` returns a lazy frame and nothing is collected; `train_df` can be
+  lazy too, and `df` and `train_df` should come from the same backend. Other
+  lazy backends (e.g. dask) are not supported. Revision losses (`revision=True`) skip, on lazy
+  input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
+  they would need to read the data.
+
+The parameter names are checked when the function is decorated. Every loss
+takes `df`, `models`, `id_col`, `target_col` and a keyword-only `skipna`
+(`cutoff_col` is optional); `zero_division`, if present, must be keyword-only
+too. Add `time_col` and `train_df` for `needs_train=True`, `time_col` for
+`revision=True`, and `level` for `input_kind="interval"`. `q` and `quantiles`
+are not checked; if a quantiles loss has a `quantiles` parameter, its length
+is checked against the model columns.
+A function that returns a DataFrame instead of a `Spec` can be wrapped with
+`loss.from_function`. Plain functions without `@loss` still work in
+`evaluate`, with a `FutureWarning`.
+
+### Point loss
+
+```python
+import narwhals.stable.v2 as nw
+
+from utilsforecast.losses import Spec, loss, safe_div, seasonal_naive
+```
+
+```python
+@loss()
+def abs_error(
+    df,
+    models,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    *,
+    skipna=True,
+):
+    return Spec(rows=lambda y, pred: (y - pred).abs())
+```
+
+### Ratio of sums with `combine` and `safe_div`
+
+```python
+@loss()
+def wape2(
+    df,
+    models,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    return Spec(
+        rows={
+            "err": lambda y, pred: (y - pred).abs(),
+            "den": lambda y, pred: y.abs(),
+        },
+        agg="sum",
+        combine=lambda g: safe_div(g["err"], g["den"], zero_division),
+    )
+```
+
+### Scaled loss with `seasonal_naive`
+
+```python
+@loss(needs_train=True)
+def scaled_error(
+    df,
+    models,
+    seasonality,
+    train_df,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    time_col="ds",
+    *,
+    skipna=True,
+    zero_division=None,
+):
+    return Spec(
+        rows=lambda y, pred: (y - pred).abs(),
+        scale=seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality),
+        combine=lambda g: safe_div(g["value"], g.scale, zero_division),
+    )
+```
+
+### Wrapping a whole-frame metric with `loss.from_function`
+
+```python
+def max_abs_error(df, models, id_col, target_col):
+    df = nw.from_native(df)
+    errors = [(nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models]
+    return (
+        df.with_columns(errors)
+        .group_by(id_col)
+        .agg(nw.col(*models).max())
+        .to_native()
+    )
+
+max_error = loss.from_function(max_abs_error)
+```
+
+### Reference
+
+#### loss
+
+```python
+@loss(*, input_kind="point", needs_train=False, revision=False, uses_target=True)
+```
+
+Turns a function returning a `Spec` into a loss with the same signature. The
+decorated loss returns a DataFrame of the same type as `df`, one row per
+`(cutoff, id)` and one column per model.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`input_kind` | `str` | What each model's predictions are: `"point"` (one column per model), `"quantile"` (`models` maps a name to one column), `"quantiles"` (`models` maps a name to a list of columns) or `"interval"` (`{model}-lo-{level}` / `{model}-hi-{level}` columns). | `"point"`
+`needs_train` | `bool` | The loss reads `train_df` (and `time_col`), e.g. for a `seasonal_naive` scale. | `False`
+`revision` | `bool` | Pair each forecast with its revision from the next cutoff. | `False`
+`uses_target` | `bool` | `False` keeps rows whose target is missing. | `True`
+
+#### loss.from_function
+
+```python
+loss.from_function(fn, *, input_kind="point", needs_train=False, name=None, pass_cols=())
+```
+
+Marks a whole-frame metric `fn(df, models, id_col, target_col, ...)` that
+already returns a DataFrame as a loss.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`fn` | `Callable` | The metric. It gets `train_df` when `needs_train`; any other keyword (e.g. from a `partial`) is forwarded to it. | *required*
+`input_kind` | `str` | As in `loss`. | `"point"`
+`needs_train` | `bool` | Pass `train_df` to `fn`. | `False`
+`name` | `str` | Name of the loss; required when `fn` has no `__name__`. | `None`
+`pass_cols` | `Sequence[str]` | The only way `fn` receives `cutoff_col` and `time_col`: list `"cutoff_col"` and/or `"time_col"`. | `()`
+
+The output is sorted by `(cutoff, id)`. Grouping and missing values stay
+the job of `fn`, so `skipna` and `zero_division` are rejected.
+
+#### `Spec`
+
+```python
+Spec(rows, agg='mean', combine=None, scale=None, mask='row')
+```
+
+What a loss computes.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`rows` | <code>[Union](#typing.Union)[[RowFn](#utilsforecast._loss_spec.RowFn), [Dict](#typing.Dict)[[str](#str), [RowFn](#utilsforecast._loss_spec.RowFn)]]</code> | `(y, pred) -> expr` per row, or a dict of named components. `pred` is a column (point, quantile), a `(lo, hi)` pair (interval) or a list of columns (quantiles); for revision losses it is a `(before, update)` pair of those. | *required*
+`agg` | <code>[str](#str)</code> | `"mean"` or `"sum"`, applied to every component per group. | <code>'mean'</code>
+`combine` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[[[_Groups](#utilsforecast._loss_spec._Groups)], [Expr](#narwhals.stable.v2.Expr)]]</code> | `g -> expr` over the aggregated components: `g["name"]`, `g.scale` and, for sums, `g.n` (valid rows in the group). Defaults to the single component (a single callable `rows` has one component named `"value"`). | <code>None</code>
+`scale` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[['ScaleContext'], [Any](#typing.Any)]]</code> | per-group denominator, e.g. `seasonal_naive(...)`: a `ScaleContext -> frame` returning one row per group with the group columns and a `"scale"` column, on the same backend as `df`. | <code>None</code>
+`mask` | <code>[str](#str)</code> | `"row"` drops a row from every component when any input or component of it is missing; `"component"` drops it only from the components that are missing (a missing target still drops it everywhere), e.g. one component per quantile. | <code>'row'</code>
+
+##### `Spec.agg`
+
+```python
+agg: str = 'mean'
+```
+
+##### `Spec.combine`
+
+```python
+combine: Optional[Callable[[_Groups], nw.Expr]] = None
+```
+
+##### `Spec.mask`
+
+```python
+mask: str = 'row'
+```
+
+##### `Spec.rows`
+
+```python
+rows: Union[RowFn, Dict[str, RowFn]]
+```
+
+##### `Spec.scale`
+
+```python
+scale: Optional[Callable[['ScaleContext'], Any]] = None
+```
+
+
+#### `safe_div`
+
+```python
+safe_div(num, den, zero_division)
+```
+
+`num / den`; a zero `den` gives null, or `zero_division` when set.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`num` | <code>[Expr](#narwhals.stable.v2.Expr)</code> | numerator expression. | *required*
+`den` | <code>[Expr](#narwhals.stable.v2.Expr)</code> | denominator expression. | *required*
+`zero_division` | <code>[Optional](#typing.Optional)[[float](#float)]</code> | value to return where `den` is zero; `None` gives null. | *required*
+
+
+#### `ScaleContext`
+
+```python
+ScaleContext(df, train_df, id_col, time_col, target_col, group_cols)
+```
+
+What a `Spec` scale receives.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>[Any](#typing.Any)</code> | the forecast frame (narwhals `LazyFrame`, inputs cast to float). | *required*
+`train_df` | <code>[Any](#typing.Any)</code> | `train_df` as a narwhals `LazyFrame`, or `None` if the loss takes no `train_df`. | *required*
+`id_col` | <code>[str](#str)</code> | column identifying each serie. | *required*
+`time_col` | <code>[Optional](#typing.Optional)[[str](#str)]</code> | column with the timestamps, or `None` if the loss takes none. | *required*
+`target_col` | <code>[str](#str)</code> | column with the target. | *required*
+`group_cols` | <code>[List](#typing.List)[[str](#str)]</code> | the columns the result is grouped by: `[cutoff_col, id_col]` when `df` has a cutoff column, else `[id_col]`. | *required*
+
+##### `ScaleContext.df`
+
+```python
+df: Any
+```
+
+##### `ScaleContext.group_cols`
+
+```python
+group_cols: List[str]
+```
+
+##### `ScaleContext.id_col`
+
+```python
+id_col: str
+```
+
+##### `ScaleContext.target_col`
+
+```python
+target_col: str
+```
+
+##### `ScaleContext.time_col`
+
+```python
+time_col: Optional[str]
+```
+
+##### `ScaleContext.train_df`
+
+```python
+train_df: Any
+```
+
+
+#### `seasonal_naive`
+
+```python
+seasonal_naive(row, seasonality)
+```
+
+Scale: mean of `row(y, seasonal naive)` over each training window.
+
+Use as `Spec(scale=...)` in a loss with `needs_train=True`. The naive
+forecast is the target `seasonality` steps earlier in `train_df`; a zero
+scale gives null and a series missing from `train_df` raises.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`row` | <code>[RowFn](#utilsforecast._loss_spec.RowFn)</code> | `(y, naive) -> expr` computed per training row, e.g. `lambda y, naive: (y - naive).abs()`. | *required*
+`seasonality` | <code>[int](#int)</code> | lag of the naive forecast, e.g. the loss's own `seasonality` argument. | *required*
+
+
+#### `in_sample_mean`
+
+```python
+in_sample_mean()
+```
+
+Scale: mean of the target over each training window.
+
+Use as `Spec(scale=in_sample_mean())` in a loss with `needs_train=True`;
+a zero scale gives null and a series missing from `train_df` raises.
+
+
+#### `loss_meta`
+
+```python
+loss_meta(fn)
+```
+
+The `LossMeta` of a loss (unwrapping partials), or None for a plain function.
+
+
+#### `LossMeta`
+
+```python
+LossMeta(input_kind='point', needs_train=False, revision=False, uses_target=True)
+```
+
+What `@loss` records about a loss; read it with `loss_meta`.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`input_kind` | <code>[str](#str)</code> | `"point"`, `"quantile"`, `"quantiles"` or `"interval"`. | <code>'point'</code>
+`needs_train` | <code>[bool](#bool)</code> | the loss reads `train_df`. | <code>False</code>
+`revision` | <code>[bool](#bool)</code> | the loss compares each forecast with its revision. | <code>False</code>
+`uses_target` | <code>[bool](#bool)</code> | `False` if the loss ignores the target. | <code>True</code>
+
+##### `LossMeta.input_kind`
+
+```python
+input_kind: str = 'point'
+```
+
+##### `LossMeta.needs_train`
+
+```python
+needs_train: bool = False
+```
+
+##### `LossMeta.revision`
+
+```python
+revision: bool = False
+```
+
+##### `LossMeta.uses_target`
+
+```python
+uses_target: bool = True
+```
 
