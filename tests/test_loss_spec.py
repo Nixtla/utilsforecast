@@ -27,28 +27,28 @@ from utilsforecast._loss_spec import (
 MODELS = ["m1", "m2"]
 
 
-@loss()
+@loss.point()
 def _abs_error(
     df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
 ):
     return Spec(rows=lambda y, p: (y - p).abs())
 
 
-@loss()
+@loss.point()
 def _sum_abs_error(
     df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
 ):
     return Spec(rows=lambda y, p: (y - p).abs(), agg="sum")
 
 
-@loss()
+@loss.point()
 def _sq_error(
     df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
 ):
     return Spec(rows=lambda y, p: (y - p) ** 2)
 
 
-@loss()
+@loss.point()
 def _ratio(
     df,
     models,
@@ -218,7 +218,7 @@ def test_polars_nan_component_is_missing():
         pd.DataFrame({"unique_id": ["a", "a"], "y": [np.inf, 1.0], "m1": [0.0, 2.0]})
     )
 
-    @loss()
+    @loss.point()
     def _prod(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         return Spec(rows=lambda y, p: y * p)
 
@@ -226,7 +226,7 @@ def test_polars_nan_component_is_missing():
     assert _prod(df, ["m1"], skipna=False)["m1"][0] is None
 
 
-@loss(needs_train=True)
+@loss.point(needs_train=True)
 def _mase(
     df,
     models,
@@ -325,7 +325,7 @@ def test_zero_scale_is_null(engine):
     assert (res[MODELS] == 0.0).all().all()
 
 
-@loss(needs_train=True)
+@loss.point(needs_train=True)
 def _mae_over_mean(
     df,
     models,
@@ -381,7 +381,7 @@ def _train_mean(ctx: ScaleContext):
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_custom_scale_uses_public_context(engine):
-    @loss(needs_train=True)
+    @loss.point(needs_train=True)
     def mae_over_train_mean(
         df,
         models,
@@ -407,7 +407,7 @@ def test_custom_scale_uses_public_context(engine):
 
 
 def test_custom_scale_without_scale_column_raises():
-    @loss()
+    @loss.point()
     def bad(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         return Spec(
             rows=lambda y, p: (y - p).abs(),
@@ -437,7 +437,7 @@ def test_in_sample_mean_zero_is_null(engine, cutoff):
     assert res[MODELS].isna().all().all()
 
 
-@loss(revision=True, uses_target=False)
+@loss.volatility(uses_target=False)
 def _fpc(
     df,
     models,
@@ -577,7 +577,7 @@ _BASE = ("df", "models", "id_col", "target_col")
 def test_loss_requires_df_param():
     with pytest.raises(TypeError, match="f.*df"):
 
-        @loss()
+        @loss.point()
         def f(data, models, id_col="unique_id", target_col="y", *, skipna=True):
             return Spec(rows=lambda y, p: y - p)
 
@@ -667,7 +667,7 @@ def test_spec_rejects_reserved_component_names(name):
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_loss_must_return_spec(engine):
-    @loss()
+    @loss.point()
     def g(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         return df
 
@@ -679,7 +679,7 @@ def test_spec_single_component_dict_needs_no_combine():
     spec = Spec(rows={"a": lambda y, p: (y - p).abs()})
     assert spec.combine is None
 
-    @loss()
+    @loss.point()
     def _one(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         return spec
 
@@ -788,7 +788,7 @@ def test_loss_meta_unwraps_partial():
 
 
 def test_signature_and_doc_preserved():
-    @loss()
+    @loss.point()
     def _documented(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         """Mean absolute error, for the test."""
         return Spec(rows=lambda y, p: (y - p).abs())
@@ -803,7 +803,7 @@ def test_signature_and_doc_preserved():
 
 
 def test_typed_loss_return_hint_is_df_type():
-    @loss()
+    @loss.point()
     def _typed(
         df: pd.DataFrame,
         models: list,
@@ -837,7 +837,7 @@ def test_docs_examples_run():
     from utilsforecast.losses import Spec, loss, safe_div, seasonal_naive
 
     # --- docs/losses.html.md, "Writing a custom loss" (keep identical) ---
-    @loss()
+    @loss.point()
     def abs_error(
         df,
         models,
@@ -849,7 +849,7 @@ def test_docs_examples_run():
     ):
         return Spec(rows=lambda y, pred: (y - pred).abs())
 
-    @loss()
+    @loss.point()
     def wape2(
         df,
         models,
@@ -869,7 +869,7 @@ def test_docs_examples_run():
             combine=lambda g: safe_div(g["err"], g["den"], zero_division),
         )
 
-    @loss(needs_train=True)
+    @loss.point(needs_train=True)
     def scaled_error(
         df,
         models,
@@ -911,3 +911,34 @@ def test_docs_examples_run():
         max_error(df, models),
     ):
         assert list(res.columns) == ["unique_id", "model0", "model1"]
+
+
+@pytest.mark.parametrize(
+    "kind, meta",
+    [
+        ("point", LossMeta("point")),
+        ("quantile", LossMeta("quantile")),
+        ("quantiles", LossMeta("quantiles")),
+        ("interval", LossMeta("interval")),
+        ("volatility", LossMeta("point", revision=True)),
+    ],
+)
+def test_named_kinds_set_meta(kind, meta):
+    def f(df, models, id_col, target_col, time_col, level, *, skipna=True):
+        return Spec(rows=lambda y, p: y)
+
+    assert loss_meta(getattr(loss, kind)()(f)) == meta
+
+
+def test_train_scale_without_needs_train_raises():
+    @loss.point()
+    def bad(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+        return Spec(
+            rows=lambda y, p: (y - p).abs(),
+            scale=in_sample_mean(),
+            combine=lambda g: g["value"] / g.scale,
+        )
+
+    df, _ = _scale_data(cutoff=False)
+    with pytest.raises(TypeError, match="needs_train=True"):
+        bad(df, MODELS)

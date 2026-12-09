@@ -498,7 +498,8 @@ does not buy back in accuracy.
 
 ## 6. Writing a custom loss
 
-A loss is a function that returns a `Spec`, decorated with `@loss(...)`. The
+A loss is a function that returns a `Spec`, decorated with its kind: `@loss.point`,
+`@loss.quantile`, `@loss.quantiles`, `@loss.interval` or `@loss.volatility`. The
 function body only says *what* to compute (per-row values, how to aggregate
 them, an optional scale); the engine does the grouping by `(cutoff, id)`. The
 body returns a `Spec`, but the decorated loss returns a DataFrame with one
@@ -515,7 +516,7 @@ The engine handles the following the same way on every backend:
 - **Lazy input.** Eager input returns an eager frame. A polars
   `LazyFrame` returns a lazy frame and nothing is collected; `train_df` can be
   lazy too, and `df` and `train_df` should come from the same backend. Other
-  lazy backends (e.g. dask) are not supported. Revision losses (`revision=True`) skip, on lazy
+  lazy backends (e.g. dask) are not supported. Volatility losses (`@loss.volatility`) skip, on lazy
   input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
   they would need to read the data.
 
@@ -523,7 +524,7 @@ The parameter names are checked when the function is decorated. Every loss
 takes `df`, `models`, `id_col`, `target_col` and a keyword-only `skipna`
 (`cutoff_col` is optional); `zero_division`, if present, must be keyword-only
 too. Add `time_col` and `train_df` for `needs_train=True`, `time_col` for
-`revision=True`, and `level` for `input_kind="interval"`. `q` and `quantiles`
+`@loss.volatility`, and `level` for `@loss.interval`. `q` and `quantiles`
 are not checked; if a quantiles loss has a `quantiles` parameter, its length
 is checked against the model columns.
 A function that returns a DataFrame instead of a `Spec` can be wrapped with
@@ -539,7 +540,7 @@ from utilsforecast.losses import Spec, loss, safe_div, seasonal_naive
 ```
 
 ```python
-@loss()
+@loss.point()
 def abs_error(
     df,
     models,
@@ -555,7 +556,7 @@ def abs_error(
 ### Ratio of sums with `combine` and `safe_div`
 
 ```python
-@loss()
+@loss.point()
 def wape2(
     df,
     models,
@@ -579,7 +580,7 @@ def wape2(
 ### Scaled loss with `seasonal_naive`
 
 ```python
-@loss(needs_train=True)
+@loss.point(needs_train=True)
 def scaled_error(
     df,
     models,
@@ -636,6 +637,16 @@ Name | Type | Description | Default
 `needs_train` | `bool` | The loss reads `train_df` (and `time_col`), e.g. for a `seasonal_naive` scale. | `False`
 `revision` | `bool` | Pair each forecast with its revision from the next cutoff. | `False`
 `uses_target` | `bool` | `False` keeps rows whose target is missing. | `True`
+
+#### loss.point, loss.quantile, loss.quantiles, loss.interval, loss.volatility
+
+```python
+@loss.point(*, needs_train=False, uses_target=True)
+```
+
+`@loss(...)` with the input kind fixed. `loss.volatility` is a point loss
+with `revision=True`: `pred` is the `(before, update)` pair of a forecast and
+its revision from the next cutoff.
 
 #### loss.from_function
 

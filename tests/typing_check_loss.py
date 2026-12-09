@@ -6,7 +6,7 @@ import pandas as pd
 from utilsforecast._loss_spec import Spec, loss
 
 
-@loss()
+@loss.point()
 def abs_error(
     df: pd.DataFrame,
     models: list[str],

@@ -176,7 +176,9 @@ def loss_meta(fn: Callable) -> Optional[LossMeta]:
 class _Loss:
     """Turn a function returning a `Spec` into a loss with the same signature.
 
-    Use as `@loss(...)` on `define(df, models, id_col, target_col, ..., *, skipna)`,
+    Use as `@loss.point(...)`, `@loss.quantile(...)`, `@loss.quantiles(...)` or
+    `@loss.interval(...)` or `@loss.volatility(...)` (or `@loss(input_kind=...)`) on
+    `define(df, models, id_col, target_col, ..., *, skipna)`,
     which must return a `Spec`; the decorated loss returns a DataFrame of the same
     type as `df`, one row per `(cutoff, id)` and one column per model. To mark a
     function that already returns that DataFrame, use `loss.from_function`.
@@ -248,6 +250,20 @@ class _Loss:
             return run
 
         return deco
+
+    # Layer 1, by name: what each model's predictions are. Every kind takes
+    # `needs_train` and `uses_target`; the `Spec` the body returns is layer 2.
+    point = functools.partialmethod(__call__, input_kind="point")
+    """`@loss.point(...)`: one prediction column per model."""
+    quantile = functools.partialmethod(__call__, input_kind="quantile")
+    """`@loss.quantile(...)`: `models` maps a name to one quantile column."""
+    quantiles = functools.partialmethod(__call__, input_kind="quantiles")
+    """`@loss.quantiles(...)`: `models` maps a name to a list of quantile columns."""
+    interval = functools.partialmethod(__call__, input_kind="interval")
+    """`@loss.interval(...)`: `{model}-lo-{level}` / `{model}-hi-{level}` columns."""
+    volatility = functools.partialmethod(__call__, input_kind="point", revision=True)
+    """`@loss.volatility(...)`: point forecasts paired with their revision from
+    the next cutoff; `pred` is `(before, update)`. Needs `time_col`."""
 
     @staticmethod
     def from_function(
@@ -551,6 +567,11 @@ def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
     def scale(ctx: ScaleContext):
         id_col, time_col, target_col = ctx.id_col, ctx.time_col, ctx.target_col
         group_cols, frame, train = ctx.group_cols, ctx.df, ctx.train_df
+        if train is None or time_col is None:
+            raise TypeError(
+                "seasonal_naive and in_sample_mean need a loss declared with "
+                "needs_train=True"
+            )
         missing_ids = (
             frame.select(id_col)
             .unique()
