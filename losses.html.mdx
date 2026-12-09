@@ -1270,7 +1270,7 @@ Name | Type | Description | Default
 `rows` | <code>[Union](#typing.Union)[[RowFn](#utilsforecast._loss_spec.RowFn), [Dict](#typing.Dict)[[str](#str), [RowFn](#utilsforecast._loss_spec.RowFn)]]</code> | `(y, pred) -> expr` per row, or a dict of named components. `pred` is a column (point, quantile), a `(lo, hi)` pair (interval) or a list of columns (quantiles); for revision losses it is a `(before, update)` pair of those. | *required*
 `agg` | <code>[str](#str)</code> | `"mean"` or `"sum"`, applied to every component per group. | <code>'mean'</code>
 `combine` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[[[_Groups](#utilsforecast._loss_spec._Groups)], [Expr](#narwhals.stable.v2.Expr)]]</code> | `g -> expr` over the aggregated components: `g["name"]`, `g.scale` and, for sums, `g.n` (valid rows in the group). Defaults to the single component (a single callable `rows` has one component named `"value"`). | <code>None</code>
-`scale` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[..., [DataFrame](#narwhals.stable.v2.DataFrame)]]</code> | per-group denominator, e.g. `seasonal_naive(...)`. | <code>None</code>
+`scale` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[['_Call'], [Any](#typing.Any)]]</code> | per-group denominator, e.g. `seasonal_naive(...)`. | <code>None</code>
 `mask` | <code>[str](#str)</code> | `"row"` drops a row from every component when any input or component of it is missing; `"component"` drops it only from the components that are missing (a missing target still drops it everywhere), e.g. one component per quantile. | <code>'row'</code>
 
 ##### `Spec.agg`
@@ -1300,7 +1300,7 @@ rows: Union[RowFn, Dict[str, RowFn]]
 ##### `Spec.scale`
 
 ```python
-scale: Optional[Callable[..., nw.DataFrame]] = None
+scale: Optional[Callable[['_Call'], Any]] = None
 ```
 
 
