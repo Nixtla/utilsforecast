@@ -1564,7 +1564,7 @@ def test_plot_pareto_2d_polars():
 
 import warnings  # noqa: E402
 
-from test_loss_spec import _abs_error, _assert_eq, _fpc, _mase  # noqa: E402
+from test_loss_spec import _abs_error, _assert_eq, _fpc, _mase, _relx  # noqa: E402
 
 
 def _overlapping_cv(engine):
@@ -1604,7 +1604,7 @@ def test_evaluate_accepts_loss_instances(engine, loss, builtin, name, cutoff):
         df = nw.maybe_reset_index(df.sort("unique_id", "ds")).to_native()
     expected = evaluate(df, [builtin], train_df=train)
     with warnings.catch_warnings():
-        warnings.simplefilter("error", FutureWarning)
+        warnings.simplefilter("error")
         result = evaluate(df, [loss], train_df=train)
     _assert_eq(engine, result, _rename_metric(expected, name))
 
@@ -1651,6 +1651,18 @@ def test_plain_partial_keywords_reach_var_kwargs(setup_series):
 
     evaluate(setup_series, [partial(kw_metric, scale=2)])
     assert seen == {"scale": 2}
+
+    def f(df, models, **kw):
+        assert kw["id_col"] == "unique_id" and kw["target_col"] == "y"
+        return mae(df, models, kw["id_col"], kw["target_col"])
+
+    evaluate(setup_series, [f])
+    evaluate(setup_series, [partial(f, foo=2)])
+
+
+def test_loss_baseline_default_in_name(setup_series):
+    res = evaluate(setup_series, [_relx])
+    assert set(res["metric"]) == {"_relx_m1"}
 
 
 def test_plain_required_baseline_raises(setup_series):

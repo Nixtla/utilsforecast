@@ -60,8 +60,8 @@ def _as_loss(metric: Callable) -> Tuple[Callable, LossMeta, Dict[str, Any], str]
     sig = inspect.signature(metric).parameters
     if meta is None:
         meta = _infer_meta(sig)
-        if "baseline" in sig and sig["baseline"].default is not inspect.Parameter.empty:
-            params.setdefault("baseline", sig["baseline"].default)
+    if "baseline" in sig and sig["baseline"].default is not inspect.Parameter.empty:
+        params.setdefault("baseline", sig["baseline"].default)
     if "baseline" in params:
         name = f"{name}_{params['baseline']}"
     return metric, meta, params, name
@@ -550,7 +550,7 @@ def evaluate(
             kwargs = {
                 k: v
                 for k, v in {**kwargs, **cols}.items()
-                if k in accepted or k in params
+                if k in accepted or k in params or k in ("id_col", "target_col")
             }
             result = fn(df=df, **kwargs)
             results_per_metric.append(ufp.assign_columns(result, "metric", out_name))

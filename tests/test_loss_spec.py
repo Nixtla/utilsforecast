@@ -35,6 +35,20 @@ def _abs_error(
 
 
 @loss.point()
+def _relx(
+    df,
+    models,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    baseline="m1",
+    *,
+    skipna=True,
+):
+    return Spec(rows=lambda y, p: (y - p).abs())
+
+
+@loss.point()
 def _sum_abs_error(
     df, models, id_col="unique_id", target_col="y", cutoff_col="cutoff", *, skipna=True
 ):

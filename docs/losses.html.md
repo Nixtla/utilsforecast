@@ -511,10 +511,14 @@ The engine handles the following the same way on every backend:
   the target, the predictions and every component are present and finite, so
   all components aggregate over the same rows. With `skipna=False` a group with
   a missing value gives null; a group without valid rows gives null.
+- **Integer inputs** are cast to float.
+- **Output order.** Rows are sorted by `(cutoff, id)` with a fresh index.
 - **Zero division.** `safe_div(num, den, zero_division)` gives null when
   `den` is zero, or `zero_division` when you set it. Non-finite results give null.
 - **Lazy input.** Eager input returns an eager frame. A polars
-  `LazyFrame` returns a lazy frame and nothing is collected; `train_df` can be
+  `LazyFrame` returns a lazy frame; the only collect is one read of the ids when a
+  `seasonal_naive` / `in_sample_mean` scale checks for series missing from
+  `train_df`. `train_df` can be
   lazy too, and `df` and `train_df` should come from the same backend. Other
   lazy backends (e.g. dask) are not supported. Volatility losses (`@loss.volatility`) skip, on lazy
   input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
