@@ -350,6 +350,19 @@ def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
     return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
 
 
+def _clean(frame, cols: list):
+    """Cast non-float inputs to float; on polars, also turn NaN into null."""
+    schema = frame.collect_schema()
+    is_pandas = frame.implementation.is_pandas_like()
+    exprs = []
+    for c in cols:
+        if not schema[c].is_float():
+            exprs.append(nw.col(c).cast(nw.Float64))
+        elif not is_pandas:  # pandas already treats NaN as missing
+            exprs.append(nw.col(c).fill_nan(None))
+    return frame.with_columns(exprs) if exprs else frame
+
+
 class _Call:
     """One call of a declared loss: its arguments and the frame prepared from them."""
 
@@ -364,7 +377,7 @@ class _Call:
         self.outputs = self._pred_cols()
         pred_cols = list(dict.fromkeys(c for cs in self.outputs.values() for c in cs))
         self.target = [self.target_col] if meta.uses_target else []
-        frame = self._clean(nw.from_native(args["df"]), self.target + pred_cols)
+        frame = _clean(nw.from_native(args["df"]), self.target + pred_cols)
         self.lazy = isinstance(frame, nw.LazyFrame)
 
         self.all_cutoffs = None
@@ -377,26 +390,14 @@ class _Call:
                 target_col=self.target_col,
                 cutoff_col=self.cutoff_col,
             )
+            # the matching `pred` pairs are built in `LossMeta._pred`
             pred_cols += [f"{c}_update" for c in pred_cols]
-        self.frame, self.pred_cols = frame, pred_cols
+        self.frame = frame
 
         inputs = self.target + pred_cols
         # a lazy frame can't be checked for nulls without running it
         self.has_missing = self.lazy or any(frame[c].null_count() for c in inputs)
         self.group_cols = _get_group_cols(frame, self.id_col, self.cutoff_col)
-
-    @staticmethod
-    def _clean(frame, cols: list):
-        """Cast non-float inputs to float; on polars, also turn NaN into null."""
-        schema = frame.collect_schema()
-        is_pandas = frame.implementation.is_pandas_like()
-        exprs = []
-        for c in cols:
-            if not schema[c].is_float():
-                exprs.append(nw.col(c).cast(nw.Float64))
-            elif not is_pandas:  # pandas already treats NaN as missing
-                exprs.append(nw.col(c).fill_nan(None))
-        return frame.with_columns(exprs) if exprs else frame
 
     def _pred_cols(self) -> Dict[str, list]:
         """Prediction columns each output reads (validates quantile counts)."""
@@ -525,9 +526,7 @@ def _train_scale(value: Callable[[nw.Expr, _Call, list], nw.Expr]):
             )
         per_cutoff = len(group_cols) == 2 and group_cols[0] in train.columns
         lag_over = group_cols if per_cutoff else [id_col]
-        train = _Call._clean(
-            train.select(*lag_over, time_col, target_col), [target_col]
-        )
+        train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
         expr = value(nw.col(target_col), call, lag_over).cast(nw.Float64)
         train = train.with_columns(expr.alias(_SCALE)).select(
             *lag_over, time_col, _SCALE
@@ -546,17 +545,6 @@ def _train_scale(value: Callable[[nw.Expr, _Call, list], nw.Expr]):
         )
 
     return scale
-
-
-def _external_stacklevel() -> int:
-    """`stacklevel` that points a warning at the first frame outside this package."""
-    package = os.path.dirname(__file__) + os.sep
-    frame = sys._getframe(1)  # the function calling `warnings.warn`
-    level = 1
-    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
-        frame = frame.f_back
-        level += 1
-    return level
 
 
 def seasonal_naive(row: RowFn):
@@ -677,3 +665,14 @@ def _warn_uneven_cutoffs(
             UserWarning,
             stacklevel=_external_stacklevel(),
         )
+
+
+def _external_stacklevel() -> int:
+    """`stacklevel` that points a warning at the first frame outside this package."""
+    package = os.path.dirname(__file__) + os.sep
+    frame = sys._getframe(1)  # the function calling `warnings.warn`
+    level = 1
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
+        frame = frame.f_back
+        level += 1
+    return level
