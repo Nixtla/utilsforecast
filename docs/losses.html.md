@@ -499,7 +499,8 @@ does not buy back in accuracy.
 ## 6. Writing a custom loss
 
 A loss is a function that returns a `Spec`, decorated with its kind: `@loss.point`,
-`@loss.quantile`, `@loss.quantiles`, `@loss.interval` or `@loss.volatility`. The
+`@loss.quantile`, `@loss.quantiles`, `@loss.interval` or `@loss.volatility`
+(parentheses are optional: `@loss.point` is `@loss.point()`). The
 function body only says *what* to compute (per-row values, how to aggregate
 them, an optional scale); the engine does the grouping by `(cutoff, id)`. The
 body returns a `Spec`, but the decorated loss returns a DataFrame with one
@@ -516,10 +517,9 @@ The engine handles the following the same way on every backend:
 - **Zero division.** `safe_div(num, den, zero_division)` gives null when
   `den` is zero, or `zero_division` when you set it. Non-finite results give null.
 - **Lazy input.** Eager input returns an eager frame. A polars
-  `LazyFrame` returns a lazy frame; the only collect is one read of the ids when a
-  `seasonal_naive` / `in_sample_mean` scale checks for series missing from
-  `train_df`. `train_df` can be
-  lazy too, and `df` and `train_df` should come from the same backend. Other
+  `LazyFrame` returns a lazy frame and is never collected. A series missing
+  from `train_df` gets a null `seasonal_naive` / `in_sample_mean` scale.
+  `train_df` can be lazy too, and `df` and `train_df` should come from the same backend. Other
   lazy backends (e.g. dask) are not supported. Volatility losses (`@loss.volatility`) skip, on lazy
   input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
   they would need to read the data.

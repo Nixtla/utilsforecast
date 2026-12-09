@@ -187,6 +187,31 @@ def test_name_and_pickle():
     assert pickle.loads(pickle.dumps(_abs_error)) is _abs_error
 
 
+@pytest.mark.parametrize(
+    "kind", ["point", "quantile", "quantiles", "interval", "volatility"]
+)
+def test_bare_decorator(kind):
+    def define(
+        df,
+        models,
+        id_col="unique_id",
+        target_col="y",
+        time_col="ds",
+        level=80,
+        *,
+        skipna=True,
+    ):
+        return Spec(rows=lambda y, p: y)
+
+    bare, called = getattr(loss, kind)(define), getattr(loss, kind)()(define)
+    assert loss_meta(bare) == loss_meta(called)
+    assert inspect.signature(bare) == inspect.signature(called)
+    df = _one_group("pandas", [2.0, 3.0])
+    pd.testing.assert_frame_equal(
+        _abs_error(df, ["m1"]), loss.point(_abs_error.__wrapped__)(df, ["m1"])
+    )
+
+
 @pytest.mark.parametrize("skipna", [True, False])
 def test_polars_null_and_nan_agree(skipna):
     nan = _one_group("polars", [2.0, 3.0, np.nan, 5.0])

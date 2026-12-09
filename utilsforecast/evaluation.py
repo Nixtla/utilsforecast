@@ -326,26 +326,23 @@ def _agg(
     frame = frame.with_columns(
         nw.col(m).fill_nan(None) for m in model_cols if schema[m].is_float()
     )
+    missing = []
+    if not skipna:
+        missing = [f"__utilsforecast_missing_{i}" for i, _ in enumerate(model_cols)]
+        frame = frame.with_columns(
+            nw.col(m).is_null().cast(nw.Int64).alias(c)
+            for m, c in zip(model_cols, missing)
+        )
     out = ufp.group_by_agg(
         frame.to_native(),
         by=group_cols,
-        aggs={m: agg_fn for m in model_cols},
+        aggs={**{m: agg_fn for m in model_cols}, **{c: "sum" for c in missing}},
         maintain_order=True,
     )
     if skipna:
         return out
-    missing = [f"__utilsforecast_missing_{i}" for i, _ in enumerate(model_cols)]
-    n_missing = (
-        frame.with_columns(
-            nw.col(m).is_null().cast(nw.Int64).alias(c)
-            for m, c in zip(model_cols, missing)
-        )
-        .group_by(*group_cols)
-        .agg(nw.col(*missing).sum())
-    )
     return (
         nw.from_native(out)
-        .join(n_missing, on=group_cols)
         .select(
             *group_cols,
             *[

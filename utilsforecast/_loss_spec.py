@@ -18,6 +18,7 @@ from typing import (
     Optional,
     ParamSpec,
     Union,
+    overload,
 )
 
 import narwhals.stable.v2 as nw
@@ -150,7 +151,8 @@ class _Loss:
     """Turn a function returning a `Spec` into a loss with the same signature.
 
     Use as `@loss.point(...)`, `@loss.quantile(...)`, `@loss.quantiles(...)` or
-    `@loss.interval(...)` or `@loss.volatility(...)` (or `@loss(input_kind=...)`) on
+    `@loss.interval(...)` or `@loss.volatility(...)` (or `@loss(input_kind=...)`),
+    with or without the parentheses, on
     `define(df, models, id_col, target_col, ..., *, skipna)`,
     which must return a `Spec`; the decorated loss returns a DataFrame of the same
     type as `df`, one row per `(cutoff, id)` and one column per model.
@@ -168,14 +170,40 @@ class _Loss:
 
     __name__ = "loss"
 
+    @overload
     def __call__(
         self,
+        define: Callable[P, Spec],
+        /,
+        *,
+        input_kind: str = ...,
+        needs_train: bool = ...,
+        revision: bool = ...,
+        uses_target: bool = ...,
+    ) -> Callable[P, Any]: ...
+
+    @overload
+    def __call__(
+        self,
+        define: None = None,
+        /,
+        *,
+        input_kind: str = ...,
+        needs_train: bool = ...,
+        revision: bool = ...,
+        uses_target: bool = ...,
+    ) -> Callable[[Callable[P, Spec]], Callable[P, Any]]: ...
+
+    def __call__(
+        self,
+        define: Optional[Callable] = None,
+        /,
         *,
         input_kind: str = "point",
         needs_train: bool = False,
         revision: bool = False,
         uses_target: bool = True,
-    ) -> Callable[[Callable[P, Spec]], Callable[P, Any]]:
+    ) -> Any:
         meta = LossMeta(input_kind, needs_train, revision, uses_target)
 
         def deco(define: Callable[P, Spec]) -> Callable[P, Any]:
@@ -217,7 +245,8 @@ class _Loss:
             setattr(run, "_loss_meta", meta)
             return run
 
-        return deco
+        # bare `@loss.point` passes the function itself
+        return deco if define is None else deco(define)
 
     # Layer 1, by name: what each model's predictions are. Every kind takes
     # `needs_train` and `uses_target`; the `Spec` the body returns is layer 2.
@@ -394,10 +423,11 @@ class _Call:
             all_comps += comps
             if need_counts:
                 any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
-                all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
                 masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
-                masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
                 counts.append(nw.col(grp._name("_n")).sum())
+            if not skipna:
+                all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
+                masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
                 counts.append(nw.col(grp._name("_complete")).sum())
 
         aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
