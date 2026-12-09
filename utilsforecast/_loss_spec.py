@@ -69,7 +69,7 @@ class Spec:
     rows: Union[RowFn, Dict[str, RowFn]]
     agg: str = "mean"
     combine: Optional[Callable[[_Groups], nw.Expr]] = None
-    scale: Optional[Callable[..., nw.DataFrame]] = None
+    scale: Optional[Callable[["_Call"], Any]] = None
     mask: str = "row"
 
     def __post_init__(self):
@@ -133,27 +133,6 @@ class LossMeta:
             raise ValueError(
                 f"input_kind must be one of {_INPUT_KINDS}, got {self.input_kind!r}"
             )
-
-    def _pred_cols(self, a: Mapping[str, Any]) -> Dict[str, list]:
-        """Prediction columns each output reads (validates quantile counts)."""
-        kind, models = self.input_kind, a["models"]
-        if kind == "point":
-            return {m: [m] for m in models}
-        if kind == "quantile":
-            return {k: [v] for k, v in models.items()}
-        if kind == "quantiles":
-            cols = {k: list(v) for k, v in models.items()}
-            if "quantiles" in a:
-                n = len(a["quantiles"])
-                for model, pred_cols in cols.items():
-                    if len(pred_cols) != n:
-                        raise ValueError(
-                            f"Got {n} quantiles, but model {model!r} has "
-                            f"{len(pred_cols)} columns: {pred_cols}."
-                        )
-            return cols
-        lv = a["level"]
-        return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
 
     def _pred(self, cols: list) -> tuple[Any, list]:
         """`pred` as `rows` sees it, plus every column it reads.
@@ -246,7 +225,7 @@ class _Loss:
                         f"{type(spec).__name__}; to use a function that returns a "
                         "DataFrame, wrap it with `loss.from_function`"
                     )
-                return _run(spec, meta, bound.arguments)
+                return _Call(spec, meta, bound.arguments).run()
 
             df_type = sig.parameters["df"].annotation
             if df_type is inspect.Parameter.empty:
@@ -367,138 +346,171 @@ _SCALE = "__ufl_scale"
 _N_ROWS = "__ufl_rows"
 
 
-def _clean(frame, cols: list):
-    """Cast non-float inputs to float; on polars, also turn NaN into null."""
-    schema = frame.collect_schema()
-    is_pandas = frame.implementation.is_pandas_like()
-    exprs = []
-    for c in cols:
-        if not schema[c].is_float():
-            exprs.append(nw.col(c).cast(nw.Float64))
-        elif not is_pandas:  # pandas already treats NaN as missing
-            exprs.append(nw.col(c).fill_nan(None))
-    return frame.with_columns(exprs) if exprs else frame
-
-
 def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
     return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
 
 
-def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
-    skipna = a["skipna"]
-    if not isinstance(skipna, bool):
-        raise TypeError(f"skipna must be a bool, got {skipna!r}")
-    by_component = spec.mask == "component"
-    id_col, target_col = a["id_col"], a["target_col"]
-    cutoff_col = a.get("cutoff_col", "cutoff")
-    outputs = meta._pred_cols(a)
-    groups = [_Groups(i) for i in range(len(outputs))]
-    pred_cols = list(dict.fromkeys(c for cs in outputs.values() for c in cs))
-    target = [target_col] if meta.uses_target else []
-    cleaned = _clean(nw.from_native(a["df"]), target + pred_cols)
-    lazy = isinstance(cleaned, nw.LazyFrame)
+class _Call:
+    """One call of a declared loss: its arguments and the frame prepared from them."""
 
-    all_cutoffs = None
-    if meta.revision:
-        pairs, all_cutoffs = _consecutive_forecast_pairs(
-            cleaned,
-            pred_cols,
-            id_col=id_col,
-            time_col=a["time_col"],
-            target_col=target_col,
-            cutoff_col=cutoff_col,
-        )
-        cleaned = pairs
-        pred_cols += [f"{c}_update" for c in pred_cols]
+    def __init__(self, spec: Spec, meta: LossMeta, args: Mapping[str, Any]):
+        self.spec, self.meta, self.args = spec, meta, args
+        self.skipna = args["skipna"]
+        if not isinstance(self.skipna, bool):
+            raise TypeError(f"skipna must be a bool, got {self.skipna!r}")
+        self.id_col, self.target_col = args["id_col"], args["target_col"]
+        self.time_col: Any = args.get("time_col")
+        self.cutoff_col = args.get("cutoff_col", "cutoff")
+        self.outputs = self._pred_cols()
+        pred_cols = list(dict.fromkeys(c for cs in self.outputs.values() for c in cs))
+        self.target = [self.target_col] if meta.uses_target else []
+        frame = self._clean(nw.from_native(args["df"]), self.target + pred_cols)
+        self.lazy = isinstance(frame, nw.LazyFrame)
 
-    inputs = target + pred_cols
-    # a lazy frame can't be checked for nulls without running it
-    has_missing = lazy or any(cleaned[c].null_count() for c in inputs)
-    group_cols = _get_group_cols(cleaned, id_col, cutoff_col)
-    frame = cleaned.lazy()
-    rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
-    y = nw.col(target_col)
-
-    raw = []
-    for grp, cols in zip(groups, outputs.values()):
-        pred, cols = meta._pred(cols)
-        raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
-        if has_missing:
-            checked = target if by_component else [*target, *cols]
-            inputs_ok = nw.all_horizontal(
-                *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
+        self.all_cutoffs = None
+        if meta.revision:
+            frame, self.all_cutoffs = _consecutive_forecast_pairs(
+                frame,
+                pred_cols,
+                id_col=self.id_col,
+                time_col=self.time_col,
+                target_col=self.target_col,
+                cutoff_col=self.cutoff_col,
             )
-            raw.append(inputs_ok.alias(grp._name("_ok")))
-    frame = frame.select(*group_cols, *raw)
-    schema = frame.collect_schema()
+            pred_cols += [f"{c}_update" for c in pred_cols]
+        self.frame, self.pred_cols = frame, pred_cols
 
-    # a mean of no rows is already null, a sum is 0: sums need the count
-    need_counts = spec.agg == "sum" or not skipna
-    masked: list[nw.Expr] = []
-    all_comps, counts = [], []
-    if not skipna:
-        counts.append(nw.len().alias(_N_ROWS))
-    for grp in groups:
-        comps = [grp._name(c) for c in rows]
-        vals = [
-            nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
-            for c in comps
-        ]
-        oks = [v.is_finite() for v in vals]
-        if has_missing:
-            oks = [ok & nw.col(grp._name("_ok")) for ok in oks]
-        oks = [ok.fill_null(False) for ok in oks]
-        if not by_component:
-            oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
-        masked += [nw.when(ok).then(v).alias(c) for c, v, ok in zip(comps, vals, oks)]
-        all_comps += comps
-        if by_component and need_counts:
-            any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
-            all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
-            masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
-            masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
-            counts.append(nw.col(grp._name("_n")).sum())
-            counts.append(nw.col(grp._name("_complete")).sum())
-        elif need_counts:
-            counts.append(nw.col(comps[0]).count().alias(grp._name("_n")))
+        inputs = self.target + pred_cols
+        # a lazy frame can't be checked for nulls without running it
+        self.has_missing = self.lazy or any(frame[c].null_count() for c in inputs)
+        self.group_cols = _get_group_cols(frame, self.id_col, self.cutoff_col)
 
-    aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
-    g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
-    if spec.scale is not None:
-        scale = spec.scale(a, cleaned, group_cols).lazy()
-        g = g.join(scale, on=group_cols, how="left")
+    @staticmethod
+    def _clean(frame, cols: list):
+        """Cast non-float inputs to float; on polars, also turn NaN into null."""
+        schema = frame.collect_schema()
+        is_pandas = frame.implementation.is_pandas_like()
+        exprs = []
+        for c in cols:
+            if not schema[c].is_float():
+                exprs.append(nw.col(c).cast(nw.Float64))
+            elif not is_pandas:  # pandas already treats NaN as missing
+                exprs.append(nw.col(c).fill_nan(None))
+        return frame.with_columns(exprs) if exprs else frame
 
-    combine = spec.combine
-    if combine is None:
-        (only,) = rows  # `Spec` requires a `combine` for several components
-        combine = lambda g_: g_[only]  # noqa: E731
-    out = []
-    for grp, name in zip(groups, outputs):
-        value = combine(grp)
-        valid = value.is_finite()
-        if need_counts:
-            valid = valid & (nw.col(grp._name("_n")) > 0)
+    def _pred_cols(self) -> Dict[str, list]:
+        """Prediction columns each output reads (validates quantile counts)."""
+        kind, models = self.meta.input_kind, self.args["models"]
+        if kind == "point":
+            return {m: [m] for m in models}
+        if kind == "quantile":
+            return {k: [v] for k, v in models.items()}
+        if kind == "quantiles":
+            cols = {k: list(v) for k, v in models.items()}
+            if "quantiles" in self.args:
+                n = len(self.args["quantiles"])
+                for model, pred_cols in cols.items():
+                    if len(pred_cols) != n:
+                        raise ValueError(
+                            f"Got {n} quantiles, but model {model!r} has "
+                            f"{len(pred_cols)} columns: {pred_cols}."
+                        )
+            return cols
+        lv = self.args["level"]
+        return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
+
+    def run(self) -> Any:
+        spec, meta, skipna = self.spec, self.meta, self.skipna
+        by_component = spec.mask == "component"
+        target, group_cols = self.target, self.group_cols
+        groups = [_Groups(i) for i in range(len(self.outputs))]
+        frame = self.frame.lazy()
+        rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
+        y = nw.col(self.target_col)
+
+        raw = []
+        for grp, cols in zip(groups, self.outputs.values()):
+            pred, cols = meta._pred(cols)
+            raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
+            if self.has_missing:
+                checked = target if by_component else [*target, *cols]
+                inputs_ok = nw.all_horizontal(
+                    *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
+                )
+                raw.append(inputs_ok.alias(grp._name("_ok")))
+        frame = frame.select(*group_cols, *raw)
+        schema = frame.collect_schema()
+
+        # a mean of no rows is already null, a sum is 0: sums need the count
+        need_counts = spec.agg == "sum" or not skipna
+        masked: list[nw.Expr] = []
+        all_comps, counts = [], []
         if not skipna:
-            complete = grp._name("_complete" if by_component else "_n")
-            valid = valid & (nw.col(complete) == nw.col(_N_ROWS))
-        out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
-    result = g.select(*group_cols, *out)
-    if all_cutoffs is not None:
-        # the first cutoff of each serie has no revision: bring it back as null
-        result = all_cutoffs.lazy().join(result, on=group_cols, how="left")
-    result = result.sort(*group_cols)
-    if lazy:
-        return result.to_native()
-    return nw.maybe_reset_index(result.collect()).to_native()
+            counts.append(nw.len().alias(_N_ROWS))
+        for grp in groups:
+            comps = [grp._name(c) for c in rows]
+            vals = [
+                nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
+                for c in comps
+            ]
+            oks = [v.is_finite() for v in vals]
+            if self.has_missing:
+                oks = [ok & nw.col(grp._name("_ok")) for ok in oks]
+            oks = [ok.fill_null(False) for ok in oks]
+            if not by_component:
+                oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
+            masked += [
+                nw.when(ok).then(v).alias(c) for c, v, ok in zip(comps, vals, oks)
+            ]
+            all_comps += comps
+            if by_component and need_counts:
+                any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
+                all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
+                masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
+                masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
+                counts.append(nw.col(grp._name("_n")).sum())
+                counts.append(nw.col(grp._name("_complete")).sum())
+            elif need_counts:
+                counts.append(nw.col(comps[0]).count().alias(grp._name("_n")))
+
+        aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
+        g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
+        if spec.scale is not None:
+            scale = spec.scale(self).lazy()
+            g = g.join(scale, on=group_cols, how="left")
+
+        combine = spec.combine
+        if combine is None:
+            (only,) = rows  # `Spec` requires a `combine` for several components
+            combine = lambda g_: g_[only]  # noqa: E731
+        out = []
+        for grp, name in zip(groups, self.outputs):
+            value = combine(grp)
+            valid = value.is_finite()
+            if need_counts:
+                valid = valid & (nw.col(grp._name("_n")) > 0)
+            if not skipna:
+                complete = grp._name("_complete" if by_component else "_n")
+                valid = valid & (nw.col(complete) == nw.col(_N_ROWS))
+            out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
+        result = g.select(*group_cols, *out)
+        if self.all_cutoffs is not None:
+            # the first cutoff of each serie has no revision: bring it back as null
+            result = self.all_cutoffs.lazy().join(result, on=group_cols, how="left")
+        result = result.sort(*group_cols)
+        if self.lazy:
+            return result.to_native()
+        return nw.maybe_reset_index(result.collect()).to_native()
 
 
-def _train_scale(value: Callable[[nw.Expr, Mapping[str, Any], list], nw.Expr]):
-    """Scale: mean of `value(y, args, lag_over)` over each training window."""
+def _train_scale(value: Callable[[nw.Expr, _Call, list], nw.Expr]):
+    """Scale: mean of `value(y, call, lag_over)` over each training window."""
 
-    def scale(a, frame, group_cols):
-        id_col, time_col, target_col = a["id_col"], a["time_col"], a["target_col"]
-        frame = frame.lazy()
-        train = nw.from_native(a["train_df"]).lazy()
+    def scale(call: _Call):
+        id_col, time_col, target_col = call.id_col, call.time_col, call.target_col
+        group_cols = call.group_cols
+        frame = call.frame.lazy()
+        train = nw.from_native(call.args["train_df"]).lazy()
         missing_ids = (
             frame.select(id_col)
             .unique()
@@ -513,8 +525,10 @@ def _train_scale(value: Callable[[nw.Expr, Mapping[str, Any], list], nw.Expr]):
             )
         per_cutoff = len(group_cols) == 2 and group_cols[0] in train.columns
         lag_over = group_cols if per_cutoff else [id_col]
-        train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
-        expr = value(nw.col(target_col), a, lag_over).cast(nw.Float64)
+        train = _Call._clean(
+            train.select(*lag_over, time_col, target_col), [target_col]
+        )
+        expr = value(nw.col(target_col), call, lag_over).cast(nw.Float64)
         train = train.with_columns(expr.alias(_SCALE)).select(
             *lag_over, time_col, _SCALE
         )
@@ -558,8 +572,8 @@ def seasonal_naive(row: RowFn):
             `lambda y, naive: (y - naive).abs()`.
     """
     return _train_scale(
-        lambda y, a, over: row(
-            y, y.shift(a["seasonality"]).over(*over, order_by=a["time_col"])
+        lambda y, call, over: row(
+            y, y.shift(call.args["seasonality"]).over(*over, order_by=call.time_col)
         )
     )
 
@@ -570,7 +584,7 @@ def in_sample_mean():
     Use as `Spec(scale=in_sample_mean())` in a loss with `needs_train=True`;
     a zero scale gives null and a series missing from `train_df` raises.
     """
-    return _train_scale(lambda y, a, over: y)  # noqa: ARG005
+    return _train_scale(lambda y, call, over: y)  # noqa: ARG005
 
 
 def _consecutive_forecast_pairs(
