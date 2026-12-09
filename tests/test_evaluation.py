@@ -1678,7 +1678,7 @@ def test_plain_partial_keywords_reach_var_kwargs(setup_series):
 
 
 def test_plain_required_baseline_raises(setup_series):
-    with pytest.raises(TypeError, match=r"missing required arguments: \['baseline'\]"):
+    with pytest.raises(TypeError, match="baseline"):
         evaluate(setup_series, [rmae])
 
 

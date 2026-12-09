@@ -30,21 +30,6 @@ def _function_name(f: Callable):
     return name
 
 
-# arguments `evaluate` passes to every loss itself
-_SUPPLIED = {
-    "df",
-    "models",
-    "id_col",
-    "target_col",
-    "cutoff_col",
-    "time_col",
-    "train_df",
-    "q",
-    "quantiles",
-    "level",
-}
-
-
 def _infer_meta(sig: Any) -> LossMeta:
     """Read the `LossMeta` of a plain function from its signature."""
     if "q" in sig or sig["models"].annotation is Dict[str, str]:
@@ -77,20 +62,6 @@ def _as_loss(metric: Callable) -> Tuple[Callable, LossMeta, Dict[str, Any], str]
         meta = _infer_meta(sig)
         if "baseline" in sig and sig["baseline"].default is not inspect.Parameter.empty:
             params.setdefault("baseline", sig["baseline"].default)
-    if not any(p.kind is p.VAR_KEYWORD for p in sig.values()):
-        unknown = sorted(set(params) - set(sig))
-        if unknown:
-            raise TypeError(f"{name} got unexpected keyword arguments: {unknown}")
-    missing = [
-        n
-        for n, p in sig.items()
-        if p.default is p.empty
-        and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
-        and n not in _SUPPLIED
-        and n not in params
-    ]
-    if missing:
-        raise TypeError(f"{name} is missing required arguments: {missing}")
     if "baseline" in params:
         name = f"{name}_{params['baseline']}"
     return metric, meta, params, name
