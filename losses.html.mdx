@@ -1362,7 +1362,7 @@ Scale: mean of `row(y, seasonal naive)` over each training window.
 
 Use as `Spec(scale=...)` in a loss with `needs_train=True`. The naive
 forecast is the target `seasonality` steps earlier in `train_df`; a zero
-scale gives null and a series missing from `train_df` raises.
+scale or a series missing from `train_df` gives null.
 
 **Parameters:**
 
@@ -1381,7 +1381,7 @@ in_sample_mean()
 Scale: mean of the target over each training window.
 
 Use as `Spec(scale=in_sample_mean())` in a loss with `needs_train=True`;
-a zero scale gives null and a series missing from `train_df` raises.
+a zero scale or a series missing from `train_df` gives null.
 
 
 #### `loss_meta`
