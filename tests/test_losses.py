@@ -306,7 +306,7 @@ def test_wape_equals_nd(engine):
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_smape_handles_zero_and_missing_forecasts(engine):
-    """SMAPE skips 0/0 rows and missing forecasts."""
+    """SMAPE scores 0/0 rows as 0 and skips missing forecasts."""
     data = {
         "unique_id": ["partial"] * 4 + ["zero"] * 2 + ["missing"] * 2,
         "y": [10.0, 20.0, 30.0, 40.0, 0.0, 10.0, 10.0, 20.0],
@@ -332,7 +332,7 @@ def test_smape_handles_zero_and_missing_forecasts(engine):
     expected_partial = np.mean([1 / 21, 2 / 38, 3 / 63])
 
     np.testing.assert_allclose(values["partial"], expected_partial)
-    np.testing.assert_allclose(values["zero"], 1 / 21)
+    np.testing.assert_allclose(values["zero"], 1 / 42)
     _assert_null(values["missing"], engine)
 
 
@@ -1189,9 +1189,10 @@ LOSS_CASES = {
     "rmae_nan_baseline": ("rmae", {"unique_id": ["a", "a"], "y": [1.0, 2.0], "m": [1.0, 2.0], "b": [1.0, np.nan]},
                           ["m"], {"baseline": "b"}, (ValueError, "contains NaNs")),
     # the first cutoff has no revision; 0/0 is skipped, filled or propagated
-    "fpc_0/0_skipped": (*FPC_ARGS, {}, [NULL, 200.0]),
-    "fpc_0/0_filled": (*FPC_ARGS, {"zero_division": 0.0}, [NULL, 100.0]),
-    "fpc_skipna_false": (*FPC_ARGS, {"skipna": False}, [NULL, NULL]),
+    "fpc_0/0_zero": (*FPC_ARGS, {}, [NULL, 100.0]),
+    "fpc_0/0_skipped": (*FPC_ARGS, {"zero_division": None}, [NULL, 200.0]),
+    "fpc_0/0_filled": (*FPC_ARGS, {"zero_division": 7.0}, [NULL, 103.5]),
+    "fpc_skipna_false": (*FPC_ARGS, {"skipna": False, "zero_division": None}, [NULL, NULL]),
     "ev_skipna": (*EV_ARGS, {"quantiles": [0.5]}, [NULL, 1 / 15, 0.0]),
     "ev_skipna_false": (*EV_ARGS, {"quantiles": [0.5], "skipna": False}, [NULL, 1 / 15, NULL]),
     **{f"{name}_quantiles_mismatch": (name, EV, {"m1": ["m"] * 3}, {"quantiles": np.array([0.1, 0.9])},

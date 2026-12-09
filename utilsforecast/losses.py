@@ -302,7 +302,7 @@ def smape(
     cutoff_col: str = "cutoff",
     *,
     skipna: bool = True,
-    zero_division: Optional[float] = None,
+    zero_division: Optional[float] = 0.0,  # 0/0: prediction equals target
 ) -> Spec:
     """Symmetric Mean Absolute Percentage Error (SMAPE)
 
@@ -1118,7 +1118,7 @@ def forecast_percentage_change(
     cutoff_col: str = "cutoff",
     *,
     skipna: bool = True,
-    zero_division: Optional[float] = None,
+    zero_division: Optional[float] = 0.0,  # 0/0: prediction equals target
 ) -> Spec:
     """Symmetric Forecast Percentage Change (sFPC)
 

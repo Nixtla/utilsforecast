@@ -145,5 +145,10 @@ def test_zero_division_on_all_zero_frame(engine, name):
         first = cutoff == cutoff.groupby(filled["unique_id"]).transform("min")
         assert filled.loc[first, values].isna().all().all()
         default, filled = default[~first], filled[~first]
-    assert default[values].isna().all().all()
+    # 0/0 is 0 by default where a zero denominator means a perfect match
+    zero = inspect.signature(getattr(ufl, name)).parameters["zero_division"].default
+    if zero is None:
+        assert default[values].isna().all().all()
+    else:
+        assert (default[values] == zero).all().all()
     assert (filled[values] == 7.0).all().all()
