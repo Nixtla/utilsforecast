@@ -850,3 +850,99 @@ def test_train_scale_without_needs_train_raises():
     df, _ = _scale_data(cutoff=False)
     with pytest.raises(TypeError, match="needs_train=True"):
         bad(df, MODELS)
+
+
+@loss.point()
+def _pred_only(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+    return Spec(rows=lambda y, p: p.abs())
+
+
+@loss.interval()
+def _cov(df, models, level, id_col="unique_id", target_col="y", *, skipna=True):
+    return Spec(rows=lambda y, p: (y >= p[0]) & (y <= p[1]))
+
+
+@loss.point()
+def _raw_div(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+    return Spec(
+        rows={"e": lambda y, p: (y - p).abs(), "d": lambda y, p: y * 0},
+        agg="sum",
+        combine=lambda g: g["e"] / g["d"],
+    )
+
+
+@loss.quantiles()
+def _per_q(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+    return Spec(
+        rows={"q0": lambda y, p: (y - p[0]).abs(), "q1": lambda y, p: (y - p[1]).abs()},
+        mask="component",
+        combine=lambda g: g["q0"] + g["q1"],
+    )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_sum_agg_sums(engine):
+    df = _one_group(engine, [2.0, 3.0], y=[1.0, 1.0])
+    assert _to_pd(_sum_abs_error(df, ["m1"]))["m1"].iloc[0] == 3.0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_missing_target_drops_row_even_if_unread(engine):
+    df = _one_group(engine, [5.0, 2.0], y=[np.nan, 1.0])
+    assert _to_pd(_pred_only(df, ["m1"]))["m1"].iloc[0] == 2.0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_interval_nan_bound_is_skipped(engine):
+    (df,) = _engine(
+        engine,
+        pd.DataFrame(
+            {
+                "unique_id": ["a", "a"],
+                "y": [1.0, 1.0],
+                "m1-lo-80": [np.nan, 0.0],
+                "m1-hi-80": [2.0, 2.0],
+            }
+        ),
+    )
+    assert _to_pd(_cov(df, ["m1"], level=80))["m1"].iloc[0] == 1.0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_non_finite_combine_is_null(engine):
+    df = _one_group(engine, [2.0], y=[1.0])
+    assert pd.isna(_to_pd(_raw_div(df, ["m1"]))["m1"].iloc[0])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_component_mask_keeps_other_quantile(engine):
+    (df,) = _engine(
+        engine,
+        pd.DataFrame(
+            {
+                "unique_id": ["a", "a"],
+                "y": [1.0, 1.0],
+                "a": [0.0, np.nan],
+                "b": [3.0, 5.0],
+            }
+        ),
+    )
+    res = _to_pd(_per_q(df, {"m": ["a", "b"]}))
+    assert res["m"].iloc[0] == pytest.approx(1.0 + 3.0)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_empty_train_window_keeps_null_row(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "cutoff": [-1, 5],
+            "ds": [0, 6],
+            "y": [1.0, 1.0],
+            "m1": [2.0, 2.0],
+        }
+    )
+    train = pd.DataFrame({"unique_id": ["a"] * 6, "ds": range(6), "y": [2.0] * 6})
+    df, train = _engine(engine, df, train)
+    res = _to_pd(_mae_over_mean(df, ["m1"], train))
+    assert res["cutoff"].tolist() == [-1, 5] and pd.isna(res["m1"].iloc[0])
