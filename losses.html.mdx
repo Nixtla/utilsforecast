@@ -207,7 +207,7 @@ assigns to the corresponding error.
 #### `smape`
 
 ```python
-smape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+smape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
 ```
 
 Symmetric Mean Absolute Percentage Error (SMAPE)
@@ -981,7 +981,7 @@ next cutoff, over the $N$ pairs of a series.
 #### `forecast_percentage_change`
 
 ```python
-forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
+forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
 ```
 
 Symmetric Forecast Percentage Change (sFPC)
