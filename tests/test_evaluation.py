@@ -1663,83 +1663,42 @@ def test_evaluate_metric_names(setup_series):
     assert set(res["metric"]) == {"rmae_model1"}
 
 
-# ========================================
-# evaluate skipna, metric names and output order
-# ========================================
-
-
 def _to_engine(df, engine):
-    return pl.from_pandas(df) if engine == "polars" else df
+    return pl.from_pandas(df, nan_to_null=False) if engine == "polars" else df
 
 
-def _mape_zero_target_df():
-    # every y of serie "a" is 0, so its mape is missing
-    return pd.DataFrame(
-        {
-            "unique_id": ["a", "a", "b", "b"],
-            "ds": [1, 2, 1, 2],
-            "y": [0.0, 0.0, 2.0, 4.0],
-            "model": [1.0, 1.0, 1.0, 1.0],
-        }
-    )
-
-
-def test_evaluate_mean_skipna_pandas_equals_polars():
-    df = _mape_zero_target_df()
-    pd_res = evaluate(df, [mape], agg_fn="mean")
-    pl_res = evaluate(pl.from_pandas(df), [mape], agg_fn="mean")
-    expected = np.mean([1 / 2, 3 / 4])
-    np.testing.assert_allclose(pd_res["model"].item(), expected)
-    np.testing.assert_allclose(pl_res["model"].item(), expected)
+def _two_series(engine, y, model):
+    ids, ds = ["a", "a", "b", "b"], [1, 2, 1, 2]
+    df = pd.DataFrame({"unique_id": ids, "ds": ds, "y": y, "model": model})
+    return _to_engine(df, engine)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_evaluate_mean_skipna_false_is_null(engine):
-    df = _to_engine(_mape_zero_target_df(), engine)
-    res = nw.from_native(evaluate(df, [mape], agg_fn="mean", skipna=False))
-    assert res["model"].is_null().all()
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_evaluate_mean_skipna_ignores_nan_from_plain_functions(engine):
+@pytest.mark.parametrize("agg_fn", ["mean", "weighted_mean"])
+def test_evaluate_agg_skipna(engine, agg_fn):
     def nan_metric(df, models, id_col="unique_id", target_col="y"):
         res = mae(df, models, id_col, target_col)
         return ufp.assign_columns(res, "model", [float("nan"), 1.0])
 
-    df = _to_engine(_mape_zero_target_df(), engine)
-    res = nw.from_native(evaluate(df, [nan_metric], agg_fn="mean"))
-    assert res["model"].item() == 1.0
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_evaluate_weighted_mean_skipna_false_is_null(engine):
-    df = _to_engine(_mape_zero_target_df(), engine)
-    weights = _to_engine(
-        pd.DataFrame({"unique_id": ["a", "b"], "weight": [1.0, 2.0]}), engine
-    )
-    kwargs = dict(agg_fn="weighted_mean", weights=weights)
+    # every y of serie "a" is 0, so its mape is missing
+    df = _two_series(engine, [0.0, 0.0, 2.0, 4.0], 1.0)
+    weights = pd.DataFrame({"unique_id": ["a", "b"], "weight": [1.0, 2.0]})
+    weights = _to_engine(weights, engine) if agg_fn == "weighted_mean" else None
+    kwargs = dict(agg_fn=agg_fn, weights=weights)
     default = nw.from_native(evaluate(df, [mape], **kwargs))
     np.testing.assert_allclose(default["model"].item(), np.mean([1 / 2, 3 / 4]))
     strict = nw.from_native(evaluate(df, [mape], skipna=False, **kwargs))
     assert strict["model"].is_null().all()
+    res = nw.from_native(evaluate(df, [nan_metric], **kwargs))
+    assert res["model"].item() == 1.0
 
 
-def test_evaluate_weights_auto_nan_target_pandas_equals_polars():
-    df = pd.DataFrame(
-        {
-            "unique_id": ["a", "a", "b", "b"],
-            "ds": [1, 2, 1, 2],
-            "y": [1.0, np.nan, 2.0, 4.0],
-            "model": [2.0, 2.0, 1.0, 1.0],
-        }
-    )
-    pl_df = pl.from_pandas(df, nan_to_null=False)
-    pd_res = evaluate(df, [mae], agg_fn="weighted_mean", weights="auto")
-    pl_res = evaluate(pl_df, [mae], agg_fn="weighted_mean", weights="auto")
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_weights_auto_nan_target(engine):
+    df = _two_series(engine, [1.0, np.nan, 2.0, 4.0], [2.0, 2.0, 1.0, 1.0])
+    res = nw.from_native(evaluate(df, [mae], agg_fn="weighted_mean", weights="auto"))
     # mae a=1 (NaN row skipped), weight 1; mae b=2, weight 6
-    expected = (1 * 1 + 2 * 6) / 7
-    np.testing.assert_allclose(pd_res["model"].item(), expected)
-    np.testing.assert_allclose(pl_res["model"].item(), expected)
+    np.testing.assert_allclose(res["model"].item(), (1 * 1 + 2 * 6) / 7)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -1753,19 +1712,12 @@ def test_quantile_metric_names_rounded(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize(
-    "agg_fn, keys",
-    [
-        (None, ["unique_id", "cutoff", "metric"]),
-        ("mean", ["cutoff", "metric"]),
-        ("weighted_mean", ["cutoff", "metric"]),
-    ],
-)
-def test_evaluate_output_sorted_and_reset(engine, agg_fn, keys):
+@pytest.mark.parametrize("agg_fn", [None, "mean", "weighted_mean"])
+def test_evaluate_output_sorted_and_reset(engine, agg_fn):
+    keys = ["cutoff", "metric"] if agg_fn else ["unique_id", "cutoff", "metric"]
     df, _ = generate_cv_series(n_series=3, engine=engine)
     # reversed rows and metrics not in name order
-    df = nw.from_native(df)
-    df = nw.maybe_reset_index(df[::-1]).to_native()
+    df = nw.maybe_reset_index(nw.from_native(df)[::-1]).to_native()
     weights = "auto" if agg_fn == "weighted_mean" else None
     res = evaluate(df, [mse, mae, bias], agg_fn=agg_fn, weights=weights)
     res_nw = nw.from_native(res)
