@@ -475,11 +475,6 @@ def scored(df, models, id_col, target_col):
     return res.to_native()
 
 
-def test_input_kind_validated():
-    with pytest.raises(ValueError, match="input_kind"):
-        loss(input_kind="bogus")
-
-
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_skipna_must_be_bool(engine):
     with pytest.raises(TypeError, match="skipna"):
@@ -507,14 +502,7 @@ def test_lazy_matches_eager(fn, args, kwargs):
 
 
 _BASE = ("df", "models", "id_col", "target_col")
-
-
-def test_loss_requires_df_param():
-    with pytest.raises(TypeError, match="f.*df"):
-
-        @loss.point()
-        def f(data, models, id_col="unique_id", target_col="y", *, skipna=True):
-            return Spec(rows=lambda y, p: y - p)
+_ALL = ", ".join(_BASE)
 
 
 def _decorate(params, **kwargs):
@@ -522,70 +510,61 @@ def _decorate(params, **kwargs):
     exec(src, {"loss": loss, "Spec": Spec, "kw": kwargs})
 
 
-_ALL = ", ".join(_BASE)
+def _bad_df_param():
+    @loss.point()
+    def f(data, models, id_col="unique_id", target_col="y", *, skipna=True):
+        return Spec(rows=lambda y, p: y - p)
 
 
-@pytest.mark.parametrize("missing", ["models", "id_col", "target_col"])
-def test_loss_requires_models_id_target(missing):
-    params = ", ".join(p for p in _BASE if p != missing)
-    with pytest.raises(TypeError, match=f"f.*{missing}"):
-        _decorate(params)
+_f = lambda y, p: y - p  # noqa: E731
+_without = lambda m: ", ".join(p for p in _BASE if p != m)  # noqa: E731
+
+_INVALID = [
+    (_bad_df_param, TypeError, "f.*df"),
+    *[
+        (lambda m=m: _decorate(_without(m)), TypeError, f"f.*{m}")
+        for m in ["models", "id_col", "target_col"]
+    ],
+    (lambda: _decorate(_ALL, input_kind="interval"), TypeError, "f.*level"),
+    (
+        lambda: _decorate(f"{_ALL}, time_col", needs_train=True),
+        TypeError,
+        "f.*train_df",
+    ),
+    (
+        lambda: _decorate(f"{_ALL}, train_df", needs_train=True),
+        TypeError,
+        "f.*time_col",
+    ),
+    (lambda: _decorate(_ALL, revision=True), TypeError, "f.*time_col"),
+    (lambda: loss(input_kind="bogus"), ValueError, "input_kind"),
+    (lambda: Spec(rows=_f, agg="median"), ValueError, "agg"),
+    (lambda: Spec(rows=_f, mask="components"), ValueError, "mask"),
+    (lambda: Spec(rows={}), ValueError, "rows"),
+    (lambda: Spec(rows={"a": _f, "b": _f}), ValueError, "combine"),
+    *[
+        (
+            lambda n=n: Spec(rows={n: _f, "b": _f}, combine=lambda g: g["b"]),
+            ValueError,
+            n,
+        )
+        for n in ["_n", "_ok", "_complete"]
+    ],
+]
 
 
-def test_interval_loss_requires_level():
-    with pytest.raises(TypeError, match="f.*level"):
-        _decorate(_ALL, input_kind="interval")
+@pytest.mark.parametrize("build, exc, match", _INVALID)
+def test_invalid_construction_raises(build, exc, match):
+    with pytest.raises(exc, match=match):
+        build()
+
+
+def test_valid_decorations_accepted():
     _decorate(f"{_ALL}, level", input_kind="interval")
-
-
-def test_quantile_loss_does_not_require_q():
     _decorate(_ALL, input_kind="quantile")
-
-
-def test_train_loss_requires_train_df_and_time_col():
-    with pytest.raises(TypeError, match="f.*train_df"):
-        _decorate(f"{_ALL}, time_col", needs_train=True)
-    with pytest.raises(TypeError, match="f.*time_col"):
-        _decorate(f"{_ALL}, train_df", needs_train=True)
-    _decorate(f"{_ALL}, train_df, time_col", needs_train=True)
-
-
-def test_revision_loss_requires_time_col():
-    with pytest.raises(TypeError, match="f.*time_col"):
-        _decorate(_ALL, revision=True)
-    _decorate(f"{_ALL}, time_col", revision=True)
-
-
-def test_quantiles_loss_quantiles_param_is_optional():
     _decorate(_ALL, input_kind="quantiles")
-
-
-def test_spec_agg_validated():
-    with pytest.raises(ValueError, match="agg"):
-        Spec(rows=lambda y, p: y - p, agg="median")
-
-
-def test_spec_mask_validated():
-    with pytest.raises(ValueError, match="mask"):
-        Spec(rows=lambda y, p: y - p, mask="components")
-
-
-def test_spec_empty_rows_dict_rejected():
-    with pytest.raises(ValueError, match="rows"):
-        Spec(rows={})
-
-
-def test_spec_multi_component_needs_combine():
-    f = lambda y, p: y - p  # noqa: E731
-    with pytest.raises(ValueError, match="combine"):
-        Spec(rows={"a": f, "b": f})
-
-
-@pytest.mark.parametrize("name", ["_n", "_ok", "_complete"])
-def test_spec_rejects_reserved_component_names(name):
-    f = lambda y, p: y - p  # noqa: E731
-    with pytest.raises(ValueError, match=name):
-        Spec(rows={name: f, "b": f}, combine=lambda g: g["b"])
+    _decorate(f"{_ALL}, train_df, time_col", needs_train=True)
+    _decorate(f"{_ALL}, time_col", revision=True)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
