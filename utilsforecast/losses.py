@@ -1371,7 +1371,7 @@ def excess_volatility(
         models=cols,
         id_col=id_col,
         time_col=time_col,
-        target_col=target_col,
+        target_cols=[target_col],
         cutoff_col=cutoff_col,
     )
     y = nw.col(target_col)
@@ -1452,7 +1452,7 @@ def forecast_percentage_change(
         models=models,
         id_col=id_col,
         time_col=time_col,
-        target_col=target_col,
+        target_cols=[target_col],
         cutoff_col=cutoff_col,
     )
 

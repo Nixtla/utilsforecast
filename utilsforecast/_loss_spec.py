@@ -324,7 +324,7 @@ class _Call:
                 pred_cols,
                 id_col=self.id_col,
                 time_col=self.time_col,
-                target_col=self.target_col,
+                target_cols=self.target,
                 cutoff_col=self.cutoff_col,
             )
             _, pred_cols = meta._pred(pred_cols)
@@ -528,7 +528,7 @@ def _consecutive_forecast_pairs(
     models: List[str],
     id_col: str,
     time_col: str,
-    target_col: str,
+    target_cols: List[str],
     cutoff_col: str,
 ) -> tuple[Any, Any]:
     """Pair each forecast with its revision from the next cutoff, for the same date.
@@ -558,7 +558,7 @@ def _consecutive_forecast_pairs(
     frame = frame.join(cutoffs, on=[id_col, cutoff_col])
     if not lazy:
         _warn_uneven_cutoffs(frame, cutoffs, id_col, time_col, cutoff_col)
-    before = frame.select(id_col, time_col, "_fcd", target_col, *models)
+    before = frame.select(id_col, time_col, "_fcd", *target_cols, *models)
     update = frame.select(
         id_col,
         time_col,

@@ -449,6 +449,14 @@ def test_uneven_cutoff_warning_points_at_caller(fn):
     assert record[0].filename == __file__
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_revision_without_target_column(engine):
+    # uses_target=False: the target column is not read, so it can be absent
+    df = _cv_frame(engine)
+    no_target = nw.from_native(df).drop("y").to_native()
+    _assert_eq(engine, _fpc(no_target, MODELS), _fpc(df, MODELS))
+
+
 def test_revision_requires_cutoff():
     df = _frame("pandas", cutoff=False)
     with pytest.raises(ValueError, match="Revision losses compare forecasts"):
