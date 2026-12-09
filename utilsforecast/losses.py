@@ -1297,16 +1297,6 @@ def linex(
     )
 
 
-def _valid(expr: nw.Expr) -> nw.Expr:
-    """True where `expr` is neither null nor NaN, since polars keeps NaN as a value."""
-    return ~(expr.is_null() | expr.is_nan())
-
-
-def _pinball_expr(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
-    error = target - pred
-    return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
-
-
 def _with_all_cutoffs(
     res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
 ) -> Any:
@@ -1316,6 +1306,16 @@ def _with_all_cutoffs(
         .sort(cutoff_col, id_col)
         .to_native()
     )
+
+
+def _valid(expr: nw.Expr) -> nw.Expr:
+    """True where `expr` is neither null nor NaN, since polars keeps NaN as a value."""
+    return ~(expr.is_null() | expr.is_nan())
+
+
+def _pinball_expr(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
+    error = target - pred
+    return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
 
 
 def excess_volatility(
