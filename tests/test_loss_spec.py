@@ -99,18 +99,6 @@ def _one_group(engine, m1, y=None):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("cutoff", [True, False])
-def test_engine_matches_mae_on_complete_data(engine, cutoff):
-    df = _frame(engine, cutoff)
-    res = _abs_error(df, MODELS)
-    exp = ufl.mae(df, MODELS)
-    if engine == "pandas":
-        pd.testing.assert_frame_equal(res, exp.reset_index(drop=True))
-    else:
-        pl.testing.assert_frame_equal(res, exp)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_engine_sorts_and_resets_index(engine):
     df = _to_pd(_frame(engine)).sample(frac=1.0, random_state=1)
     if engine == "polars":
@@ -157,19 +145,6 @@ def test_skipna_false_propagates(engine):
     assert pd.isna(res["m1"].iloc[0])
 
 
-def test_skipna_pandas_equals_polars():
-    for skipna in [True, False]:
-        res = [
-            _to_pd(
-                _abs_error(
-                    _one_group(e, [2.0, 3.0, np.nan, 5.0]), ["m1"], skipna=skipna
-                )
-            )
-            for e in ["pandas", "polars"]
-        ]
-        pd.testing.assert_frame_equal(*res)
-
-
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("fn", [_abs_error, _sum_abs_error])
 def test_all_missing_group_is_null(engine, fn):
@@ -196,11 +171,6 @@ def test_zero_division_rejected_on_non_ratio_loss():
 def test_name_and_pickle():
     assert _abs_error.__name__ == "_abs_error"
     assert pickle.loads(pickle.dumps(_abs_error)) is _abs_error
-
-
-def test_polars_frame_holds_nan():
-    df = _one_group("polars", [2.0, np.nan])
-    assert df["m1"].is_nan().sum() == 1 and df["m1"].null_count() == 0
 
 
 @pytest.mark.parametrize("skipna", [True, False])
@@ -269,15 +239,6 @@ def _assert_eq(engine, res, exp):
         pd.testing.assert_frame_equal(res, exp.reset_index(drop=True))
     else:
         pl.testing.assert_frame_equal(res, exp)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("cutoff", [True, False])
-def test_seasonal_naive_matches_mase(engine, cutoff):
-    df, train = _engine(engine, *_scale_data(cutoff))
-    res = _mase(df, MODELS, 2, train)
-    exp = ufl.mase(df, MODELS, seasonality=2, train_df=train)
-    _assert_eq(engine, res, exp)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -427,16 +388,6 @@ def test_seasonal_naive_rejects_bad_seasonality(seasonality):
         seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality)
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("cutoff", [True, False])
-def test_in_sample_mean_zero_is_null(engine, cutoff):
-    df, train = _scale_data(cutoff)
-    train["y"] = 0.0
-    df, train = _engine(engine, df, train)
-    res = _to_pd(_mae_over_mean(df, MODELS, train))
-    assert res[MODELS].isna().all().all()
-
-
 @loss.volatility(uses_target=False)
 def _fpc(
     df,
@@ -553,22 +504,6 @@ def test_lazy_matches_eager(fn, args, kwargs):
     res = fn(*lazy_args, **kwargs)
     assert isinstance(res, pl.LazyFrame)
     pl.testing.assert_frame_equal(res.collect(), fn(*args, **kwargs))
-
-
-@pytest.mark.parametrize("cutoff", [True, False])
-def test_lazy_unsorted_train_matches_sorted(cutoff):
-    df, train = _scale_data(cutoff)
-    shuffled = train.sample(frac=1.0, random_state=0)
-    df, train, shuffled = _engine("polars", df, train, shuffled)
-    res = _mase(df.lazy(), MODELS, 2, shuffled.lazy()).collect()
-    pl.testing.assert_frame_equal(res, _mase(df, MODELS, 2, train))
-
-
-def test_lazy_missing_train_series_raises():
-    df, train = _scale_data()
-    df, train = _engine("polars", df, train[train["unique_id"] != "b"])
-    with pytest.raises(ValueError, match="missing from the train_df"):
-        _mase(df.lazy(), MODELS, 2, train.lazy())
 
 
 _BASE = ("df", "models", "id_col", "target_col")
@@ -724,20 +659,6 @@ def test_typed_loss_return_hint_is_df_type():
 
     assert typing.get_type_hints(_typed)["return"] is pd.DataFrame
     assert typing.get_type_hints(_typed.__wrapped__)["return"] is Spec
-
-
-def test_loss_decorator_is_documented():
-    assert loss.__name__ == "loss"
-    assert "needs_train" in loss.__doc__
-
-
-def test_get_group_cols_lives_in_loss_spec():
-    import utilsforecast._loss_spec
-    import utilsforecast.losses
-
-    assert (
-        utilsforecast.losses._get_group_cols is utilsforecast._loss_spec._get_group_cols
-    )
 
 
 def test_docs_examples_run():

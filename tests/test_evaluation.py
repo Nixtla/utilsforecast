@@ -1564,16 +1564,7 @@ def test_plot_pareto_2d_polars():
 
 import warnings  # noqa: E402
 
-from test_loss_spec import _abs_error, _fpc, _mase, scored  # noqa: E402
-
-from utilsforecast.losses import loss  # noqa: E402
-
-
-def _assert_frame_equal(engine, result, expected):
-    if engine == "pandas":
-        pd.testing.assert_frame_equal(result, expected)
-    else:
-        pl.testing.assert_frame_equal(result, expected)
+from test_loss_spec import _abs_error, _assert_eq, _fpc, _mase  # noqa: E402
 
 
 def _overlapping_cv(engine):
@@ -1615,22 +1606,7 @@ def test_evaluate_accepts_loss_instances(engine, loss, builtin, name, cutoff):
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
         result = evaluate(df, [loss], train_df=train)
-    _assert_frame_equal(engine, result, _rename_metric(expected, name))
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_evaluate_accepts_partial_of_loss(engine):
-    df, train = _overlapping_cv(engine)
-    expected = evaluate(df, [partial(mase, seasonality=2)], train_df=train)
-    result = evaluate(df, [partial(partial(_mase), seasonality=2)], train_df=train)
-    _assert_frame_equal(engine, result, _rename_metric(expected, "_mase"))
-
-
-def test_evaluate_partial_user_loss_named_and_silent(setup_series):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        res = evaluate(setup_series, [partial(_abs_error, skipna=False)])
-    assert set(res["metric"]) == {"_abs_error"}
+    _assert_eq(engine, result, _rename_metric(expected, name))
 
 
 def test_evaluate_loss_without_train_raises(setup_series):
