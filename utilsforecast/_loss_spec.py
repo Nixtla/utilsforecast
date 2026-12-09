@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import operator
 import os
 import reprlib
 import sys
@@ -62,7 +63,9 @@ class Spec:
             `g.scale` and, for sums, `g.n` (valid rows in the group).
             Defaults to the single component (a single callable `rows` has
             one component named `"value"`).
-        scale: per-group denominator, e.g. `seasonal_naive(...)`.
+        scale: per-group denominator, e.g. `seasonal_naive(...)`: a
+            `ScaleContext -> frame` returning one row per group with the
+            group columns and a `"scale"` column, on the same backend as `df`.
         mask: `"row"` drops a row from every component when any input or
             component of it is missing; `"component"` drops it only from the
             components that are missing (a missing target still drops it
@@ -72,7 +75,7 @@ class Spec:
     rows: Union[RowFn, Dict[str, RowFn]]
     agg: str = "mean"
     combine: Optional[Callable[[_Groups], nw.Expr]] = None
-    scale: Optional[Callable[["_Call"], Any]] = None
+    scale: Optional[Callable[["ScaleContext"], Any]] = None
     mask: str = "row"
 
     def __post_init__(self):
@@ -367,6 +370,29 @@ def _clean(frame, cols: list):
     return frame.with_columns(exprs) if exprs else frame
 
 
+@dataclass(frozen=True)
+class ScaleContext:
+    """What a `Spec` scale receives.
+
+    Args:
+        df: the forecast frame (narwhals `LazyFrame`, inputs cast to float).
+        train_df: `train_df` as a narwhals `LazyFrame`, or `None` if the loss
+            takes no `train_df`.
+        id_col: column identifying each serie.
+        time_col: column with the timestamps, or `None` if the loss takes none.
+        target_col: column with the target.
+        group_cols: the columns the result is grouped by: `[cutoff_col, id_col]`
+            when `df` has a cutoff column, else `[id_col]`.
+    """
+
+    df: Any
+    train_df: Any
+    id_col: str
+    time_col: Optional[str]
+    target_col: str
+    group_cols: List[str]
+
+
 class _Call:
     """One call of a declared loss: its arguments and the frame prepared from them."""
 
@@ -480,7 +506,19 @@ class _Call:
         aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
         g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
         if spec.scale is not None:
-            scale = spec.scale(self).lazy()
+            train = self.args.get("train_df")
+            ctx = ScaleContext(
+                df=self.frame.lazy(),
+                train_df=None if train is None else nw.from_native(train).lazy(),
+                id_col=self.id_col,
+                time_col=self.time_col,
+                target_col=self.target_col,
+                group_cols=list(group_cols),
+            )
+            scale = nw.from_native(spec.scale(ctx)).lazy()
+            if "scale" not in scale.collect_schema():
+                raise ValueError('A Spec scale must return a "scale" column')
+            scale = scale.select(*group_cols, nw.col("scale").alias(_SCALE))
             g = g.join(scale, on=group_cols, how="left")
 
         combine = spec.combine
@@ -507,14 +545,12 @@ class _Call:
         return nw.maybe_reset_index(result.collect()).to_native()
 
 
-def _train_scale(value: Callable[[nw.Expr, _Call, list], nw.Expr]):
-    """Scale: mean of `value(y, call, lag_over)` over each training window."""
+def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
+    """Scale: mean of `value(y, ctx, lag_over)` over each training window."""
 
-    def scale(call: _Call):
-        id_col, time_col, target_col = call.id_col, call.time_col, call.target_col
-        group_cols = call.group_cols
-        frame = call.frame.lazy()
-        train = nw.from_native(call.args["train_df"]).lazy()
+    def scale(ctx: ScaleContext):
+        id_col, time_col, target_col = ctx.id_col, ctx.time_col, ctx.target_col
+        group_cols, frame, train = ctx.group_cols, ctx.df, ctx.train_df
         missing_ids = (
             frame.select(id_col)
             .unique()
@@ -530,7 +566,7 @@ def _train_scale(value: Callable[[nw.Expr, _Call, list], nw.Expr]):
         per_cutoff = len(group_cols) == 2 and group_cols[0] in train.columns
         lag_over = group_cols if per_cutoff else [id_col]
         train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
-        expr = value(nw.col(target_col), call, lag_over).cast(nw.Float64)
+        expr = value(nw.col(target_col), ctx, lag_over).cast(nw.Float64)
         train = train.with_columns(expr.alias(_SCALE)).select(
             *lag_over, time_col, _SCALE
         )
@@ -544,27 +580,34 @@ def _train_scale(value: Callable[[nw.Expr, _Call, list], nw.Expr]):
             )
         finite = nw.col(_SCALE).is_finite().fill_null(False)
         return train.group_by(*group_cols).agg(
-            nw.when(finite).then(nw.col(_SCALE)).mean().alias(_SCALE)
+            nw.when(finite).then(nw.col(_SCALE)).mean().alias("scale")
         )
 
     return scale
 
 
-def seasonal_naive(row: RowFn):
+def seasonal_naive(row: RowFn, seasonality: int):
     """Scale: mean of `row(y, seasonal naive)` over each training window.
 
-    Use as `Spec(scale=...)`; the loss needs `needs_train=True` and a
-    `seasonality` parameter. The naive forecast is the target `seasonality`
-    steps earlier in `train_df`; a zero scale gives null and a series missing
-    from `train_df` raises.
+    Use as `Spec(scale=...)` in a loss with `needs_train=True`. The naive
+    forecast is the target `seasonality` steps earlier in `train_df`; a zero
+    scale gives null and a series missing from `train_df` raises.
 
     Args:
         row: `(y, naive) -> expr` computed per training row, e.g.
             `lambda y, naive: (y - naive).abs()`.
+        seasonality: lag of the naive forecast, e.g. the loss's own
+            `seasonality` argument.
     """
+    try:
+        seasonality = operator.index(seasonality)  # ints, numpy ints included
+    except TypeError:
+        raise TypeError(f"seasonality must be an int, got {seasonality!r}") from None
+    if seasonality < 1:
+        raise ValueError(f"seasonality must be positive, got {seasonality}")
     return _train_scale(
-        lambda y, call, over: row(
-            y, y.shift(call.args["seasonality"]).over(*over, order_by=call.time_col)
+        lambda y, ctx, over: row(
+            y, y.shift(seasonality).over(*over, order_by=ctx.time_col)
         )
     )
 
@@ -575,7 +618,7 @@ def in_sample_mean():
     Use as `Spec(scale=in_sample_mean())` in a loss with `needs_train=True`;
     a zero scale gives null and a series missing from `train_df` raises.
     """
-    return _train_scale(lambda y, call, over: y)  # noqa: ARG005
+    return _train_scale(lambda y, ctx, over: y)  # noqa: ARG005
 
 
 def _consecutive_forecast_pairs(

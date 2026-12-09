@@ -15,6 +15,7 @@ import pytest
 import utilsforecast.losses as ufl
 from utilsforecast._loss_spec import (
     LossMeta,
+    ScaleContext,
     Spec,
     in_sample_mean,
     loss,
@@ -241,7 +242,7 @@ def _mase(
 ):
     return Spec(
         rows=lambda y, p: (y - p).abs(),
-        scale=seasonal_naive(lambda y, naive: (y - naive).abs()),
+        scale=seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality),
         combine=lambda g: safe_div(g["value"], g.scale, zero_division),
     )
 
@@ -367,6 +368,63 @@ def test_in_sample_mean_scale(engine, cutoff):
     df, train = _engine(engine, df, train)
     res = _to_pd(_mae_over_mean(df, MODELS, train))
     pd.testing.assert_frame_equal(res[keys + MODELS], exp, check_dtype=False)
+
+
+def _train_mean(ctx: ScaleContext):
+    """A user scale written only against ScaleContext: in_sample_mean without cutoffs."""
+    return (
+        ctx.train_df.group_by(ctx.id_col)
+        .agg(nw.col(ctx.target_col).mean().alias("scale"))
+        .join(ctx.df.select(*ctx.group_cols).unique(), on=ctx.id_col)
+    )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_custom_scale_uses_public_context(engine):
+    @loss(needs_train=True)
+    def mae_over_train_mean(
+        df,
+        models,
+        train_df,
+        id_col="unique_id",
+        target_col="y",
+        time_col="ds",
+        *,
+        skipna=True,
+    ):
+        return Spec(
+            rows=lambda y, p: (y - p).abs(),
+            scale=_train_mean,
+            combine=lambda g: safe_div(g["value"], g.scale, None),
+        )
+
+    df, train = _engine(engine, *_scale_data(cutoff=False))
+    _assert_eq(
+        engine,
+        mae_over_train_mean(df, MODELS, train),
+        _mae_over_mean(df, MODELS, train),
+    )
+
+
+def test_custom_scale_without_scale_column_raises():
+    @loss()
+    def bad(df, models, id_col="unique_id", target_col="y", *, skipna=True):
+        return Spec(
+            rows=lambda y, p: (y - p).abs(),
+            scale=lambda ctx: ctx.df.select(*ctx.group_cols).unique(),
+            combine=lambda g: g["value"] / g.scale,
+        )
+
+    df, _ = _scale_data(cutoff=False)
+    with pytest.raises(ValueError, match='"scale" column'):
+        bad(df, MODELS)
+
+
+@pytest.mark.parametrize("seasonality", [0, 1.5, "2"])
+def test_seasonal_naive_rejects_bad_seasonality(seasonality):
+    seasonal_naive(lambda y, naive: y, np.int64(2))  # numpy ints are fine
+    with pytest.raises((TypeError, ValueError), match="seasonality"):
+        seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -827,7 +885,7 @@ def test_docs_examples_run():
     ):
         return Spec(
             rows=lambda y, pred: (y - pred).abs(),
-            scale=seasonal_naive(lambda y, naive: (y - naive).abs()),
+            scale=seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality),
             combine=lambda g: safe_div(g["value"], g.scale, zero_division),
         )
 

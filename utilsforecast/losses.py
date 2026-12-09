@@ -3,6 +3,7 @@
 __all__ = [
     "loss",
     "Spec",
+    "ScaleContext",
     "LossMeta",
     "loss_meta",
     "safe_div",
@@ -45,6 +46,7 @@ from narwhals.stable.v2.typing import IntoDataFrameT
 
 from ._loss_spec import (
     LossMeta,
+    ScaleContext,
     Spec,
     _consecutive_forecast_pairs,
     _get_group_cols,

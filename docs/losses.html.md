@@ -595,7 +595,7 @@ def scaled_error(
 ):
     return Spec(
         rows=lambda y, pred: (y - pred).abs(),
-        scale=seasonal_naive(lambda y, naive: (y - naive).abs()),
+        scale=seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality),
         combine=lambda g: safe_div(g["value"], g.scale, zero_division),
     )
 ```
@@ -668,6 +668,14 @@ the job of `fn`, so `skipna` and `zero_division` are rejected.
       show_source: false
 
 ::: utilsforecast.losses.safe_div
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.losses.ScaleContext
     handler: python
     options:
       docstring_style: google
