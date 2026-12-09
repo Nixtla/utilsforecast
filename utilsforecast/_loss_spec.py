@@ -327,10 +327,6 @@ class _Call:
             )
             _, pred_cols = meta._pred(pred_cols)
         self.frame = frame
-
-        inputs = self.target + pred_cols
-        # a lazy frame can't be checked for nulls without running it
-        self.has_missing = self.lazy or any(frame[c].null_count() for c in inputs)
         self.group_cols = _get_group_cols(frame, self.id_col, self.cutoff_col)
 
     def _outputs(self) -> Dict[str, list]:
@@ -367,12 +363,11 @@ class _Call:
         for grp, cols in zip(groups, self.outputs.values()):
             pred, cols = meta._pred(cols)
             raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
-            if self.has_missing:
-                checked = target if by_component else [*target, *cols]
-                inputs_ok = nw.all_horizontal(
-                    *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
-                )
-                raw.append(inputs_ok.alias(grp._name("_ok")))
+            checked = target if by_component else [*target, *cols]
+            inputs_ok = nw.all_horizontal(
+                *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
+            )
+            raw.append(inputs_ok.alias(grp._name("_ok")))
         frame = frame.select(*group_cols, *raw)
         schema = frame.collect_schema()
 
@@ -388,9 +383,7 @@ class _Call:
                 nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
                 for c in comps
             ]
-            oks = [v.is_finite() for v in vals]
-            if self.has_missing:
-                oks = [ok & nw.col(grp._name("_ok")) for ok in oks]
+            oks = [v.is_finite() & nw.col(grp._name("_ok")) for v in vals]
             oks = [ok.fill_null(False) for ok in oks]
             if not by_component:
                 oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
@@ -398,15 +391,13 @@ class _Call:
                 nw.when(ok).then(v).alias(c) for c, v, ok in zip(comps, vals, oks)
             ]
             all_comps += comps
-            if by_component and need_counts:
+            if need_counts:
                 any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
                 all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
                 masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
                 masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
                 counts.append(nw.col(grp._name("_n")).sum())
                 counts.append(nw.col(grp._name("_complete")).sum())
-            elif need_counts:
-                counts.append(nw.col(comps[0]).count().alias(grp._name("_n")))
 
         aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
         g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
@@ -437,8 +428,7 @@ class _Call:
             if need_counts:
                 valid = valid & (nw.col(grp._name("_n")) > 0)
             if not skipna:
-                complete = grp._name("_complete" if by_component else "_n")
-                valid = valid & (nw.col(complete) == nw.col(_N_ROWS))
+                valid = valid & (nw.col(grp._name("_complete")) == nw.col(_N_ROWS))
             out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
         result = g.select(*group_cols, *out)
         if self.all_cutoffs is not None:
