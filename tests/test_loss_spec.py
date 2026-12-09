@@ -635,21 +635,9 @@ def test_spec_mask_validated():
         Spec(rows=lambda y, p: y - p, mask="components")
 
 
-@pytest.mark.parametrize("rows, exc", [(1, TypeError), ({}, ValueError)])
-def test_spec_rows_validated(rows, exc):
-    with pytest.raises(exc, match="rows"):
-        Spec(rows=rows)
-
-
-def test_spec_rows_components_must_be_callable():
-    with pytest.raises(TypeError, match="rows"):
-        Spec(rows={"a": 1}, combine=lambda g: g["a"])
-
-
-@pytest.mark.parametrize("field", ["combine", "scale"])
-def test_spec_combine_scale_must_be_callable(field):
-    with pytest.raises(TypeError, match=field):
-        Spec(rows=lambda y, p: y - p, **{field: 1})
+def test_spec_empty_rows_dict_rejected():
+    with pytest.raises(ValueError, match="rows"):
+        Spec(rows={})
 
 
 def test_spec_multi_component_needs_combine():

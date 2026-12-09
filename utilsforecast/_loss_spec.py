@@ -1,19 +1,4 @@
-"""Declarative losses: a loss returns a `Spec` and the engine does the rest.
-
-Every `Spec` loss handles inputs and outputs the same way:
-
-* integer inputs are cast to float and NaN is treated as null, on any backend;
-* a row counts for a model only if the target, every prediction column it
-  reads and every component it produces are present and finite, so all
-  components of a model aggregate over the same rows;
-* a group without valid rows, and any non-finite result (e.g. a zero
-  division), gives null;
-* the output is sorted by `(cutoff, id)` with a fresh index;
-* a polars `LazyFrame` `df` gives a lazy output and `train_df` may be lazy too
-  (use the same backend for both); only the ids missing from `train_df` are
-  collected, and revision losses skip the "no consecutive cutoffs" error and
-  the uneven-cutoff warning. Other lazy backends (e.g. dask) are not supported.
-"""
+"""Declarative losses: a loss returns a `Spec` and the engine does the rest."""
 
 from __future__ import annotations
 
@@ -87,8 +72,6 @@ class Spec:
         if isinstance(self.rows, dict):
             if not self.rows:
                 raise ValueError("Spec rows must not be an empty dict")
-            if not all(callable(f) for f in self.rows.values()):
-                raise TypeError("Spec rows must map component names to callables")
             bad = set(self.rows) & set(_RESERVED)
             if bad:
                 raise ValueError(
@@ -99,14 +82,6 @@ class Spec:
                     f"Spec with components {list(self.rows)} needs a `combine` "
                     "to turn them into one value"
                 )
-        elif not callable(self.rows):
-            raise TypeError(
-                f"Spec rows must be a callable or a dict of callables, got {self.rows!r}"
-            )
-        for field in ("combine", "scale"):
-            value = getattr(self, field)
-            if value is not None and not callable(value):
-                raise TypeError(f"Spec {field} must be callable or None, got {value!r}")
 
 
 def safe_div(num: nw.Expr, den: nw.Expr, zero_division: Optional[float]) -> nw.Expr:
@@ -208,13 +183,7 @@ class _Loss:
             name = getattr(define, "__name__", repr(define))
             sig = inspect.signature(define)
             body: Callable[..., Spec] = define  # called with bound arguments
-            for toggle in ("skipna", "zero_division"):
-                param = sig.parameters.get(toggle)
-                if param is not None and param.kind is not param.KEYWORD_ONLY:
-                    raise TypeError(f"{name}: `{toggle}` must be keyword-only")
-            if "skipna" not in sig.parameters:
-                raise TypeError(f"{name} must accept a keyword-only `skipna`")
-            required = ["df", "models", "id_col", "target_col"]
+            required = ["df", "models", "id_col", "target_col", "skipna"]
             if needs_train or revision:
                 required.append("time_col")
             if needs_train:
@@ -224,6 +193,10 @@ class _Loss:
             for param_name in required:
                 if param_name not in sig.parameters:
                     raise TypeError(f"{name} must accept a `{param_name}` parameter")
+            for toggle in ("skipna", "zero_division"):
+                param = sig.parameters.get(toggle)
+                if param is not None and param.kind is not param.KEYWORD_ONLY:
+                    raise TypeError(f"{name}: `{toggle}` must be keyword-only")
 
             @functools.wraps(define)
             def run(*args: P.args, **kwargs: P.kwargs) -> Any:
