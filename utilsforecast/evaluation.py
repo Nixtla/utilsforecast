@@ -75,7 +75,7 @@ def _as_loss(metric: Callable) -> Tuple[Callable, LossMeta, Dict[str, Any], str]
     sig = inspect.signature(metric).parameters
     if meta is None:
         meta = _infer_meta(sig)
-        if "baseline" in sig:
+        if "baseline" in sig and sig["baseline"].default is not inspect.Parameter.empty:
             params.setdefault("baseline", sig["baseline"].default)
     if not any(p.kind is p.VAR_KEYWORD for p in sig.values()):
         unknown = sorted(set(params) - set(sig))
@@ -601,7 +601,11 @@ def evaluate(
         )
         outputs = _metric_names(name, meta.input_kind, params, level, model_cols)
         for out_name, kwargs in outputs:
-            kwargs = {k: v for k, v in {**kwargs, **cols}.items() if k in accepted}
+            kwargs = {
+                k: v
+                for k, v in {**kwargs, **cols}.items()
+                if k in accepted or k in params
+            }
             result = fn(df=df, **kwargs)
             results_per_metric.append(ufp.assign_columns(result, "metric", out_name))
     if isinstance(df, pd.DataFrame):

@@ -1666,6 +1666,22 @@ def test_plain_function_runs_silently(setup_series, fn):
         )
 
 
+def test_plain_partial_keywords_reach_var_kwargs(setup_series):
+    seen = {}
+
+    def kw_metric(df, models, id_col, target_col, **kw):
+        seen.update(kw)
+        return mae(df, models, id_col, target_col)
+
+    evaluate(setup_series, [partial(kw_metric, scale=2)])
+    assert seen == {"scale": 2}
+
+
+def test_plain_required_baseline_raises(setup_series):
+    with pytest.raises(TypeError, match=r"missing required arguments: \['baseline'\]"):
+        evaluate(setup_series, [rmae])
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("agg_fn", [None, "mean"])
 def test_agg_by_default_matches_today(engine, agg_fn):
