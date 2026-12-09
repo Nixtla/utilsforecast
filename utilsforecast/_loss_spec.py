@@ -307,8 +307,12 @@ class _Groups:
     def __init__(self, i: int):
         self._i = i
 
+    def _name(self, part: str) -> str:
+        """Temp column of this output: a component, or "_n" / "_ok" / "_complete"."""
+        return f"__ufl_{self._i}_{part}"
+
     def __getitem__(self, component: str) -> nw.Expr:
-        return nw.col(_comp(self._i, component))
+        return nw.col(self._name(component))
 
     @property
     def scale(self) -> nw.Expr:
@@ -316,28 +320,10 @@ class _Groups:
 
     @property
     def n(self) -> nw.Expr:
-        return nw.col(_count(self._i))
+        return nw.col(self._name("_n"))
 
 
 _SCALE = "__ufl_scale"
-
-
-def _comp(i: int, component: str) -> str:
-    return f"__ufl_{i}_{component}"
-
-
-def _count(i: int) -> str:
-    return f"__ufl_{i}__n"
-
-
-def _ok(i: int) -> str:
-    return f"__ufl_{i}__ok"
-
-
-def _complete(i: int) -> str:
-    return f"__ufl_{i}__complete"
-
-
 _N_ROWS = "__ufl_rows"
 
 
@@ -387,10 +373,6 @@ def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
     return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
 
 
-def _update(col: str) -> str:
-    return f"{col}_update"
-
-
 def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     kind = meta.input_kind
     skipna = a["skipna"]
@@ -400,6 +382,7 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     id_col, target_col = a["id_col"], a["target_col"]
     cutoff_col = a.get("cutoff_col", "cutoff")
     outputs = _pred_cols(kind, a["models"], a)
+    groups = [_Groups(i) for i in range(len(outputs))]
     pred_cols = list(dict.fromkeys(c for cs in outputs.values() for c in cs))
     target = [target_col] if meta.uses_target else []
     cleaned = _clean(nw.from_native(a["df"]), target + pred_cols)
@@ -416,7 +399,7 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
             cutoff_col=cutoff_col,
         )
         cleaned = pairs
-        pred_cols += [_update(c) for c in pred_cols]
+        pred_cols += [f"{c}_update" for c in pred_cols]
 
     inputs = target + pred_cols
     # a lazy frame can't be checked for nulls without running it
@@ -427,18 +410,18 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     y = nw.col(target_col)
 
     raw = []
-    for i, cols in enumerate(outputs.values()):
+    for grp, cols in zip(groups, outputs.values()):
         pred = _pred(kind, cols)
         if meta.revision:
-            pred = (pred, _pred(kind, [_update(c) for c in cols]))
-            cols = [*cols, *(_update(c) for c in cols)]
-        raw += [f(y, pred).alias(_comp(i, c)) for c, f in rows.items()]
+            pred = (pred, _pred(kind, [f"{c}_update" for c in cols]))
+            cols = [*cols, *(f"{c}_update" for c in cols)]
+        raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
         if has_missing:
             checked = target if by_component else [*target, *cols]
             inputs_ok = nw.all_horizontal(
                 *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
             )
-            raw.append(inputs_ok.alias(_ok(i)))
+            raw.append(inputs_ok.alias(grp._name("_ok")))
     frame = frame.select(*group_cols, *raw)
     schema = frame.collect_schema()
 
@@ -448,15 +431,15 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
     all_comps, counts = [], []
     if not skipna:
         counts.append(nw.len().alias(_N_ROWS))
-    for i in range(len(outputs)):
-        comps = [_comp(i, c) for c in rows]
+    for grp in groups:
+        comps = [grp._name(c) for c in rows]
         vals = [
             nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
             for c in comps
         ]
         oks = [v.is_finite() for v in vals]
         if has_missing:
-            oks = [ok & nw.col(_ok(i)) for ok in oks]
+            oks = [ok & nw.col(grp._name("_ok")) for ok in oks]
         oks = [ok.fill_null(False) for ok in oks]
         if not by_component:
             oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
@@ -465,12 +448,12 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
         if by_component and need_counts:
             any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
             all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
-            masked.append(any_ok.cast(nw.Int64).alias(_count(i)))
-            masked.append(all_ok.cast(nw.Int64).alias(_complete(i)))
-            counts.append(nw.col(_count(i)).sum())
-            counts.append(nw.col(_complete(i)).sum())
+            masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
+            masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
+            counts.append(nw.col(grp._name("_n")).sum())
+            counts.append(nw.col(grp._name("_complete")).sum())
         elif need_counts:
-            counts.append(nw.col(comps[0]).count().alias(_count(i)))
+            counts.append(nw.col(comps[0]).count().alias(grp._name("_n")))
 
     aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
     g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
@@ -483,13 +466,13 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
         (only,) = rows  # `Spec` requires a `combine` for several components
         combine = lambda g_: g_[only]  # noqa: E731
     out = []
-    for i, name in enumerate(outputs):
-        value = combine(_Groups(i))
+    for grp, name in zip(groups, outputs):
+        value = combine(grp)
         valid = value.is_finite()
         if need_counts:
-            valid = valid & (nw.col(_count(i)) > 0)
+            valid = valid & (nw.col(grp._name("_n")) > 0)
         if not skipna:
-            complete = _complete(i) if by_component else _count(i)
+            complete = grp._name("_complete" if by_component else "_n")
             valid = valid & (nw.col(complete) == nw.col(_N_ROWS))
         out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
     result = g.select(*group_cols, *out)
