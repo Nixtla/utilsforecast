@@ -43,6 +43,9 @@ P = ParamSpec("P")
 RowFn = Callable[[nw.Expr, Any], nw.Expr]
 
 _INPUT_KINDS = ("point", "quantile", "quantiles", "interval")
+_RESERVED = ("_n", "_ok", "_complete")  # engine columns, see _Groups._name
+_SCALE = "__ufl_scale"
+_N_ROWS = "__ufl_rows"
 
 
 @dataclass(frozen=True)
@@ -327,9 +330,6 @@ class _FunctionLoss:
 loss = _Loss()
 
 
-_RESERVED = ("_n", "_ok", "_complete")  # engine columns, see _Groups._name
-
-
 class _Groups:
     def __init__(self, i: int):
         self._i = i
@@ -348,10 +348,6 @@ class _Groups:
     @property
     def n(self) -> nw.Expr:
         return nw.col(self._name("_n"))
-
-
-_SCALE = "__ufl_scale"
-_N_ROWS = "__ufl_rows"
 
 
 def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
@@ -382,7 +378,7 @@ class _Call:
         self.id_col, self.target_col = args["id_col"], args["target_col"]
         self.time_col: Any = args.get("time_col")
         self.cutoff_col = args.get("cutoff_col", "cutoff")
-        self.outputs = self._pred_cols()
+        self.outputs = self._outputs()
         pred_cols = list(dict.fromkeys(c for cs in self.outputs.values() for c in cs))
         self.target = [self.target_col] if meta.uses_target else []
         frame = _clean(nw.from_native(args["df"]), self.target + pred_cols)
@@ -398,8 +394,7 @@ class _Call:
                 target_col=self.target_col,
                 cutoff_col=self.cutoff_col,
             )
-            # the matching `pred` pairs are built in `LossMeta._pred`
-            pred_cols += [f"{c}_update" for c in pred_cols]
+            _, pred_cols = meta._pred(pred_cols)
         self.frame = frame
 
         inputs = self.target + pred_cols
@@ -407,7 +402,7 @@ class _Call:
         self.has_missing = self.lazy or any(frame[c].null_count() for c in inputs)
         self.group_cols = _get_group_cols(frame, self.id_col, self.cutoff_col)
 
-    def _pred_cols(self) -> Dict[str, list]:
+    def _outputs(self) -> Dict[str, list]:
         """Prediction columns each output reads (validates quantile counts)."""
         kind, models = self.meta.input_kind, self.args["models"]
         if kind == "point":
