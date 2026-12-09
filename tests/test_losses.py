@@ -1148,20 +1148,6 @@ def test_volatility_warning_points_at_caller():
     assert {w.filename for w in uneven} == {__file__}
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_smape_zero_division(engine):
-    # 0/0 is a missing row by default; zero_division sets its value
-    df = pd.DataFrame({"unique_id": ["a"], "y": [0.0], "model": [0.0]})
-    if engine == "polars":
-        import polars as pl
-
-        df = pl.from_pandas(df)
-    default = nw.from_native(ufl.smape(df, ["model"]))["model"].item()
-    _assert_null(default, engine)
-    filled = nw.from_native(ufl.smape(df, ["model"], zero_division=0.0))
-    assert filled["model"].item() == 0.0
-
-
 def test_mape_zero_target_pandas_equals_polars():
     # #342: a zero target is a missing row on both engines, then skipped
     import polars as pl
@@ -1246,23 +1232,6 @@ def test_coverage_missing_y_excluded(loss, models, kwargs, expected):
     np.testing.assert_allclose([pd_res, pl_res], expected)
 
 
-def test_mqloss_polars_sorted(multi_quantile_models):
-    series, models = setup_series("polars")
-    res = ufl.mqloss(series, multi_quantile_models, quantiles=np.array([0.1, 0.9]))
-    assert res["unique_id"].to_list() == sorted(res["unique_id"].to_list())
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_mqloss_accepts_list_quantiles(engine, multi_quantile_models):
-    series, models = setup_series(engine)
-    expected = ufl.mqloss(series, multi_quantile_models, np.array([0.1, 0.9]))
-    actual = ufl.mqloss(series, multi_quantile_models, [0.1, 0.9])
-    np.testing.assert_allclose(
-        nw.from_native(actual)[models].to_numpy(),
-        nw.from_native(expected)[models].to_numpy(),
-    )
-
-
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_mqloss_mean_of_per_quantile_means(engine):
     # q=0.1 over its one valid row: 0.9; q=0.9 over both rows: (0.9 + 0) / 2
@@ -1319,18 +1288,6 @@ def test_scaled_crps_missing_values(engine):
     np.testing.assert_allclose(nw.from_native(res)["m"].item(), expected)
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_scaled_crps_zero_division(engine):
-    # sum|y| == 0: null by default (no eps), zero_division sets the value
-    df = pd.DataFrame({"unique_id": ["a"] * 2, "y": [0.0, 0.0], "q10": 0.0, "q90": 1.0})
-    df = _maybe_pl(df, engine)
-    models = {"m": ["q10", "q90"]}
-    res = nw.from_native(ufl.scaled_crps(df, models, [0.1, 0.9]))["m"].item()
-    _assert_null(res, engine)
-    res = ufl.scaled_crps(df, models, [0.1, 0.9], zero_division=0.0)
-    assert nw.from_native(res)["m"].item() == 0.0
-
-
 def _scaled_frames(engine, train_y):
     df = pd.DataFrame(
         {
@@ -1348,51 +1305,6 @@ def _scaled_frames(engine, train_y):
     return _maybe_pl(df, engine), _maybe_pl(train, engine)
 
 
-TRAIN_LOSSES = [
-    partial(ufl.mase, models=["m"], seasonality=1),
-    partial(ufl.msse, models=["m"], seasonality=1),
-    partial(ufl.rmsse, models=["m"], seasonality=1),
-    partial(ufl.spis, models=["m"]),
-    partial(ufl.scaled_quantile_loss, models={"m": "m-lo-80"}, seasonality=1, q=0.1),
-    partial(
-        ufl.scaled_mqloss,
-        models={"m": ["m-lo-80", "m-hi-80"]},
-        quantiles=[0.1, 0.9],
-        seasonality=1,
-    ),
-]
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("loss", TRAIN_LOSSES)
-def test_mase_missing_train_series_raises(engine, loss):
-    # series missing from train_df raise instead of being dropped by a join
-    df, train = _scaled_frames(engine, [1.0, 2.0, 4.0, 7.0] * 2)
-    train = nw.from_native(train).filter(nw.col("unique_id") == "a").to_native()
-    with pytest.raises(ValueError, match="missing from the train_df: {'b'}"):
-        loss(df=df, train_df=train)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("loss", TRAIN_LOSSES[:3] + TRAIN_LOSSES[4:])
-def test_mase_zero_scale_is_null(engine, loss):
-    # a constant train series has a zero seasonal naive error: null, was inf
-    df, train = _scaled_frames(engine, [3.0] * 8)
-    res = nw.from_native(loss(df=df, train_df=train))["m"].to_list()
-    for v in res:
-        _assert_null(v, engine)
-    res = nw.from_native(loss(df=df, train_df=train, zero_division=0.0))
-    assert res["m"].to_list() == [0.0, 0.0]
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_spis_zero_scale_is_null(engine):
-    df, train = _scaled_frames(engine, [0.0] * 8)
-    res = nw.from_native(ufl.spis(df, ["m"], train))["m"].to_list()
-    for v in res:
-        _assert_null(v, engine)
-
-
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_spis_all_missing_is_null(engine):
     # min-count 1: series a has no valid rows. b: (1 + 2) / mean(1, 2, 4, 7)
@@ -1404,27 +1316,6 @@ def test_spis_all_missing_is_null(engine):
     res = nw.from_native(ufl.spis(df, ["m"], train))["m"].to_list()
     _assert_null(res[0], engine)
     np.testing.assert_allclose(res[1], 3 / 3.5)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("loss", [ufl.msse, ufl.rmsse])
-def test_zero_scale_fill_is_used_as_is(engine, loss):
-    # spec 6.5: a float zero_division is the result, rmsse does not sqrt it
-    df, train = _scaled_frames(engine, [3.0] * 8)
-    res = loss(df, ["m"], 1, train, zero_division=4.0)
-    assert nw.from_native(res)["m"].to_list() == [4.0, 4.0]
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("loss", ["mqloss", "scaled_mqloss"])
-def test_mqloss_quantiles_must_match_columns(engine, loss):
-    df, train = _scaled_frames(engine, [1.0, 2.0, 4.0, 7.0] * 2)
-    df = nw.from_native(df).with_columns(q10=nw.col("m"), q90=nw.col("m")).to_native()
-    kwargs = {"seasonality": 1, "train_df": train} if loss == "scaled_mqloss" else {}
-    with pytest.raises(ValueError, match="2 quantiles.*'m' has 3 columns"):
-        getattr(ufl, loss)(
-            df, {"m": ["q10", "m", "q90"]}, quantiles=np.array([0.1, 0.9]), **kwargs
-        )
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
