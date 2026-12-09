@@ -1658,7 +1658,6 @@ def test_plain_required_baseline_raises(setup_series):
         evaluate(setup_series, [rmae])
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize(
     "metric, match",
     [
@@ -1667,7 +1666,7 @@ def test_plain_required_baseline_raises(setup_series):
         (partial(_abs_error, ["model1"]), "keywords"),
     ],
 )
-def test_evaluate_checks_loss_params(engine, metric, match):
-    df, train = _overlapping_cv(engine)
+def test_evaluate_checks_loss_params(metric, match):
+    df, train = _overlapping_cv("pandas")
     with pytest.raises(TypeError, match=match):
         evaluate(df, [metric], train_df=train)

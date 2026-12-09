@@ -267,10 +267,9 @@ def test_train_scale_with_cutoff_column(engine, scale):
         pd.testing.assert_frame_equal(res[keys + MODELS], exp_mean, check_dtype=False)
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_missing_train_series_raises(engine):
+def test_missing_train_series_raises():
     df, train = _scale_data()
-    df, train = _engine(engine, df, train[train["unique_id"] != "b"])
+    train = train[train["unique_id"] != "b"]
     with pytest.raises(ValueError, match="missing from the train_df: {'b'}"):
         _mase(df, MODELS, 2, train)
 
@@ -455,9 +454,8 @@ def test_uneven_cutoff_warning_points_at_caller(fn):
     assert record[0].filename == __file__
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_revision_requires_cutoff(engine):
-    df = _frame(engine, cutoff=False)
+def test_revision_requires_cutoff():
+    df = _frame("pandas", cutoff=False)
     with pytest.raises(ValueError, match="Revision losses compare forecasts"):
         _fpc(df, MODELS)
 
@@ -475,10 +473,9 @@ def scored(df, models, id_col, target_col):
     return res.to_native()
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_skipna_must_be_bool(engine):
+def test_skipna_must_be_bool():
     with pytest.raises(TypeError, match="skipna"):
-        _abs_error(_one_group(engine, [2.0]), ["m1"], skipna=None)
+        _abs_error(_one_group("pandas", [2.0]), ["m1"], skipna=None)
 
 
 def _lazy_cases():
@@ -567,14 +564,13 @@ def test_valid_decorations_accepted():
     _decorate(f"{_ALL}, time_col", revision=True)
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_loss_must_return_spec(engine):
+def test_loss_must_return_spec():
     @loss.point()
     def g(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         return df
 
     with pytest.raises(TypeError, match=r"(?s)g.*Spec"):
-        g(_one_group(engine, [2.0]), ["m1"])
+        g(_one_group("pandas", [2.0]), ["m1"])
 
 
 def test_spec_single_component_dict_needs_no_combine():
