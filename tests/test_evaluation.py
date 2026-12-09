@@ -1559,7 +1559,7 @@ def test_plot_pareto_2d_polars():
 
 
 # ========================================
-# Loss metrics, deprecation and agg_by
+# Loss metrics
 # ========================================
 
 import warnings  # noqa: E402
@@ -1683,77 +1683,6 @@ def test_plain_required_baseline_raises(setup_series):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("agg_fn", [None, "mean"])
-def test_agg_by_default_matches_today(engine, agg_fn):
-    df, _ = generate_cv_series(engine=engine)
-    metrics = [mae, _abs_error]
-    _assert_frame_equal(
-        engine,
-        evaluate(df, metrics, agg_fn=agg_fn, agg_by=None),
-        evaluate(df, metrics, agg_fn=agg_fn),
-    )
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_agg_by_empty_one_row_per_metric(engine):
-    df, _ = generate_cv_series(engine=engine)
-    res = nw.from_native(evaluate(df, [mae, mse], agg_fn="mean", agg_by=[]))
-    assert res.columns == ["metric", "model0", "model1"]
-    assert res["metric"].to_list() == ["mae", "mse"]
-    full = nw.from_native(evaluate(df, [mae, mse]))
-    expected = full.filter(nw.col("metric") == "mae")["model0"].mean()
-    np.testing.assert_allclose(res["model0"][0], expected)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_agg_by_unique_id(engine):
-    df, _ = generate_cv_series(n_series=4, engine=engine)
-    res = nw.from_native(evaluate(df, [mae, mse], agg_fn="mean", agg_by=["unique_id"]))
-    assert res.columns == ["unique_id", "metric", "model0", "model1"]
-    assert res.shape[0] == 4 * 2
-    full = nw.from_native(evaluate(df, [mae, mse]))
-    expected = (
-        full.group_by("unique_id", "metric")
-        .agg(nw.col("model0", "model1").mean())
-        .sort("unique_id", "metric")
-    )
-    got = res.sort("unique_id", "metric")
-    np.testing.assert_allclose(got["model0"].to_numpy(), expected["model0"].to_numpy())
-    np.testing.assert_allclose(got["model1"].to_numpy(), expected["model1"].to_numpy())
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_agg_by_unique_id_weighted_per_series_equals_mean(engine):
-    df, _ = generate_cv_series(n_series=4, engine=engine)
-    ids = nw.from_native(df).select("unique_id").unique().sort("unique_id")
-    weights = ids.with_columns(
-        weight=nw.new_series("weight", [1.0, 2.0, 3.0, 4.0], nw.Float64, backend=engine)
-    )
-    weights = nw.maybe_reset_index(weights).to_native()
-    weighted = evaluate(
-        df, [mae], agg_fn="weighted_mean", weights=weights, agg_by=["unique_id"]
-    )
-    plain = evaluate(df, [mae], agg_fn="mean", agg_by=["unique_id"])
-    weighted, plain = nw.from_native(weighted), nw.from_native(plain)
-    assert weighted.columns == ["unique_id", "metric", "model0", "model1"]
-    plain = plain.sort("unique_id", "metric")
-    weighted = weighted.sort("unique_id", "metric")
-    np.testing.assert_allclose(
-        weighted["model0"].to_numpy(), plain["model0"].to_numpy()
-    )
-
-
-def test_agg_by_invalid_raises(setup_series):
-    with pytest.raises(ValueError, match="agg_by"):
-        evaluate(setup_series, [mae], agg_fn="mean", agg_by=["metric"])
-
-
-def test_agg_by_without_agg_fn_raises(setup_series):
-    with pytest.raises(ValueError, match="agg_by"):
-        evaluate(setup_series, [mae], agg_by=["unique_id"])
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize(
     "metric, match",
     [
@@ -1766,11 +1695,3 @@ def test_evaluate_checks_loss_params(engine, metric, match):
     df, train = _overlapping_cv(engine)
     with pytest.raises(TypeError, match=match):
         evaluate(df, [metric], train_df=train)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_agg_by_cutoff_without_cutoff_column_raises(engine):
-    df, _ = _overlapping_cv(engine)
-    df = ufp.drop_columns(df, "cutoff")
-    with pytest.raises(ValueError, match="cutoff"):
-        evaluate(df, [mae], agg_fn="mean", agg_by=["cutoff"])

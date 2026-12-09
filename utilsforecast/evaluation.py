@@ -226,7 +226,6 @@ def _weighted_mean_agg(
     target_col: str,
     cutoff_col: str,
     model_cols: List[str],
-    group_cols: List[str],
 ) -> DFType:
     join_cols = [id_col]
     weights_df = _get_weights(
@@ -239,6 +238,7 @@ def _weighted_mean_agg(
     if cutoff_col in df.columns and cutoff_col in weights_df.columns:
         join_cols = [cutoff_col, id_col]
 
+    group_cols = [cutoff_col, "metric"] if cutoff_col in df.columns else ["metric"]
     df_nw = nw.from_native(df).join(weights_df, on=join_cols, how="left")
     if df_nw[_WEIGHT_COL].is_null().any():
         raise ValueError("`weights` is missing entries for some evaluation rows.")
@@ -452,8 +452,6 @@ def evaluate(
     cutoff_col: str = "cutoff",
     agg_fn: Optional[str] = None,
     weights: Optional[Union[str, AnyDFType]] = None,
-    *,
-    agg_by: Optional[List[str]] = None,
 ) -> AnyDFType:
     """Evaluate forecast using different metrics.
 
@@ -489,40 +487,17 @@ def evaluate(
             is present in `df`, it can also contain `cutoff_col` for cutoff-level
             weights. If `df` has `cutoff_col` but the weights dataframe does not,
             the same per-series weight is used for every cutoff.
-        agg_by (list of str, optional): Keys kept when aggregating with `agg_fn`,
-            any subset of `[id_col, cutoff_col]`. `[]` gives one row per metric,
-            `[id_col]` one row per series and metric across cutoffs. The
-            aggregation is one step over the per-(id, cutoff) scores, so with
-            uneven cutoffs series are weighted by their number of cutoffs. With
-            `agg_fn='weighted_mean'`, `agg_by=[id_col]` and per-series weights,
-            the weights are constant within each group and the result equals a
-            plain mean, but a series whose weight is 0 raises the "sum of
-            weights ... must be different from zero" error. If `None`, keeps
-            `cutoff_col` when present. Defaults to None.
 
     Returns:
         pandas, polars, dask or spark DataFrame: Metrics with one row per
             (id, cutoff, metric) combination and one column per model. If
-            `agg_fn` is not `None`, there is one row per metric and each key in
-            `agg_by` (by default per metric and cutoff, if present).
+            `agg_fn` is not `None`, there is one row per metric and cutoff
+            (if present).
     """
     if weights is not None and agg_fn != "weighted_mean":
         raise ValueError("`weights` can only be used with `agg_fn='weighted_mean'`.")
     if agg_fn == "weighted_mean" and weights is None:
         raise ValueError("`agg_fn='weighted_mean'` requires setting `weights`.")
-    if agg_by is not None:
-        if agg_fn is None:
-            raise ValueError("`agg_by` requires setting `agg_fn`.")
-        invalid = set(agg_by) - {id_col, cutoff_col}
-        if invalid:
-            raise ValueError(
-                f"`agg_by` must be a subset of {[id_col, cutoff_col]}, "
-                f"got {sorted(invalid)}."
-            )
-        if cutoff_col in agg_by and cutoff_col not in df.columns:
-            raise ValueError(
-                f"`agg_by` contains '{cutoff_col}', but `df` has no such column."
-            )
     if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
         return _distributed_evaluate(
             df=df,
@@ -621,10 +596,7 @@ def evaluate(
     model_cols = [c for c in df.columns if c not in id_cols]
     df = df[id_cols + model_cols]
     if agg_fn is not None:
-        if agg_by is None:
-            group_cols = id_cols[1:]  # exclude id_col
-        else:
-            group_cols = [c for c in id_cols if c in agg_by or c == "metric"]
+        group_cols = id_cols[1:]  # exclude id_col
         if agg_fn == "weighted_mean":
             assert weights is not None
             df = _weighted_mean_agg(
@@ -635,7 +607,6 @@ def evaluate(
                 target_col=target_col,
                 cutoff_col=cutoff_col,
                 model_cols=model_cols,
-                group_cols=group_cols,
             )
         else:
             df = ufp.group_by_agg(
