@@ -1647,6 +1647,7 @@ def test_plain_required_baseline_raises(setup_series):
         (partial(_abs_error, bogus=1), "bogus"),
         (_mase, "seasonality"),
         (partial(_abs_error, ["model1"]), "keywords"),
+        (partial(mase, 7), "keywords"),
     ],
 )
 def test_evaluate_checks_loss_params(metric, match):
@@ -1660,3 +1661,67 @@ def test_evaluate_metric_names(setup_series):
     assert set(res["metric"]) == {"coverage_level80", "coverage_level95"}
     res = evaluate(setup_series, [partial(rmae, baseline="model1")])
     assert set(res["metric"]) == {"rmae_model1"}
+
+
+def _to_engine(df, engine):
+    return pl.from_pandas(df, nan_to_null=False) if engine == "polars" else df
+
+
+def _two_series(engine, y, model):
+    ids, ds = ["a", "a", "b", "b"], [1, 2, 1, 2]
+    df = pd.DataFrame({"unique_id": ids, "ds": ds, "y": y, "model": model})
+    return _to_engine(df, engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", ["mean", "weighted_mean"])
+def test_evaluate_agg_skipna(engine, agg_fn):
+    def nan_metric(df, models, id_col="unique_id", target_col="y"):
+        res = mae(df, models, id_col, target_col)
+        return ufp.assign_columns(res, "model", [float("nan"), 1.0])
+
+    # every y of serie "a" is 0, so its mape is missing
+    df = _two_series(engine, [0.0, 0.0, 2.0, 4.0], 1.0)
+    weights = pd.DataFrame({"unique_id": ["a", "b"], "weight": [1.0, 2.0]})
+    weights = _to_engine(weights, engine) if agg_fn == "weighted_mean" else None
+    kwargs = dict(agg_fn=agg_fn, weights=weights)
+    default = nw.from_native(evaluate(df, [mape], **kwargs))
+    np.testing.assert_allclose(default["model"].item(), np.mean([1 / 2, 3 / 4]))
+    strict = nw.from_native(evaluate(df, [mape], skipna=False, **kwargs))
+    assert strict["model"].is_null().all()
+    res = nw.from_native(evaluate(df, [nan_metric], **kwargs))
+    assert res["model"].item() == 1.0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_weights_auto_nan_target(engine):
+    df = _two_series(engine, [1.0, np.nan, 2.0, 4.0], [2.0, 2.0, 1.0, 1.0])
+    res = nw.from_native(evaluate(df, [mae], agg_fn="weighted_mean", weights="auto"))
+    # mae a=1 (NaN row skipped), weight 1; mae b=2, weight 6
+    np.testing.assert_allclose(res["model"].item(), (1 * 1 + 2 * 6) / 7)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_quantile_metric_names_rounded(engine):
+    series = generate_series(2, n_models=1, level=[7], engine=engine)
+    res = nw.from_native(evaluate(series, [quantile_loss], level=[7]))
+    assert res["metric"].unique().sort().to_list() == [
+        "quantile_loss_q0.465",
+        "quantile_loss_q0.535",
+    ]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", [None, "mean", "weighted_mean"])
+def test_evaluate_output_sorted_and_reset(engine, agg_fn):
+    keys = ["cutoff", "metric"] if agg_fn else ["unique_id", "cutoff", "metric"]
+    df, _ = generate_cv_series(n_series=3, engine=engine)
+    # reversed rows and metrics not in name order
+    df = nw.maybe_reset_index(nw.from_native(df)[::-1]).to_native()
+    weights = "auto" if agg_fn == "weighted_mean" else None
+    res = evaluate(df, [mse, mae, bias], agg_fn=agg_fn, weights=weights)
+    res_nw = nw.from_native(res)
+    assert res_nw.columns[: len(keys)] == keys
+    assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
+    if engine == "pandas":
+        assert res.index.equals(pd.RangeIndex(len(res)))
