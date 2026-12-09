@@ -16,6 +16,7 @@ import utilsforecast.losses as ufl
 from utilsforecast._loss_spec import (
     LossMeta,
     Spec,
+    in_sample_mean,
     loss,
     loss_meta,
     safe_div,
@@ -314,6 +315,60 @@ def test_zero_scale_is_null(engine):
     assert res[MODELS].isna().all().all()
     res = _to_pd(_mase(df, MODELS, 2, train, zero_division=0.0))
     assert (res[MODELS] == 0.0).all().all()
+
+
+@loss(needs_train=True)
+def _mae_over_mean(
+    df,
+    models,
+    train_df,
+    id_col="unique_id",
+    target_col="y",
+    cutoff_col="cutoff",
+    time_col="ds",
+    *,
+    skipna=True,
+):
+    return Spec(
+        rows=lambda y, p: (y - p).abs(),
+        scale=in_sample_mean(),
+        combine=lambda g: safe_div(g["value"], g.scale, None),
+    )
+
+
+def _mae_over_mean_expected(df, train, keys):
+    out = []
+    for key, g in df.groupby(keys, sort=True):
+        key = key if isinstance(key, tuple) else (key,)
+        uid, cutoff = key[-1], key[0] if len(key) == 2 else None
+        tr = train[train["unique_id"] == uid]
+        if cutoff is not None:
+            tr = tr[tr["ds"] <= cutoff]
+        row = dict(zip(keys, key))
+        for m in MODELS:
+            row[m] = (g["y"] - g[m]).abs().mean() / tr["y"].mean()
+        out.append(row)
+    return pd.DataFrame(out)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff", [True, False])
+def test_in_sample_mean_scale(engine, cutoff):
+    df, train = _scale_data(cutoff)
+    keys = ["cutoff", "unique_id"] if cutoff else ["unique_id"]
+    exp = _mae_over_mean_expected(df, train, keys)
+    df, train = _engine(engine, df, train)
+    res = _to_pd(_mae_over_mean(df, MODELS, train))
+    pd.testing.assert_frame_equal(res[keys + MODELS], exp, check_dtype=False)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_in_sample_mean_zero_is_null(engine):
+    df, train = _scale_data(cutoff=False)
+    train["y"] = 0.0
+    df, train = _engine(engine, df, train)
+    res = _to_pd(_mae_over_mean(df, MODELS, train))
+    assert res[MODELS].isna().all().all()
 
 
 @loss(revision=True, uses_target=False)
