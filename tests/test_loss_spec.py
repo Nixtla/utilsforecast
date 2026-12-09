@@ -671,7 +671,7 @@ def test_loss_must_return_spec(engine):
     def g(df, models, id_col="unique_id", target_col="y", *, skipna=True):
         return df
 
-    with pytest.raises(TypeError, match=r"(?s)g.*Spec.*from_function"):
+    with pytest.raises(TypeError, match=r"(?s)g.*Spec"):
         g(_one_group(engine, [2.0]), ["m1"])
 
 
@@ -698,86 +698,6 @@ def test_lazy_revision_uneven_cutoffs_does_not_warn():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _fpc(df.lazy(), MODELS, zero_division=0.0).collect()
-
-
-def _with_cols(df, models, id_col, target_col, cutoff_col, time_col):
-    assert (cutoff_col, time_col) == ("cutoff", "ds")
-    return scored(df, models, id_col, target_col)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("cutoff", [True, False])
-def test_from_function_runs_plain_metric_on_cv_data(engine, cutoff):
-    df = _frame(engine, cutoff)
-    fn = loss.from_function(scored)
-    assert fn.__name__ == "scored" and fn.__doc__ == scored.__doc__
-    assert loss_meta(fn) == LossMeta()
-    _assert_eq(engine, fn(df, MODELS), ufl.mae(df, MODELS))
-
-
-def test_from_function_options():
-    df = _to_pd(_frame("pandas"))
-    fn = loss.from_function(
-        _with_cols, name="cols", pass_cols=["cutoff_col", "time_col"]
-    )
-    assert fn.__name__ == "cols"
-    pd.testing.assert_frame_equal(
-        fn(df, MODELS), ufl.mae(df, MODELS).reset_index(drop=True)
-    )
-    with pytest.raises(TypeError, match="skipna"):
-        fn(df, MODELS, skipna=False)
-    with pytest.raises(TypeError, match="zero_division"):
-        fn(df, MODELS, zero_division=0.0)
-    with pytest.raises(ValueError, match="pass_cols"):
-        loss.from_function(scored, pass_cols=["weights"])
-    with pytest.raises(ValueError, match="input_kind"):
-        loss.from_function(scored, input_kind="bogus")
-    restored = pickle.loads(pickle.dumps(fn))
-    assert restored.__wrapped__ is _with_cols and loss_meta(restored) == LossMeta()
-
-
-def test_from_function_passes_train_df():
-    df, train = _scale_data()
-    seen = {}
-
-    def with_train(df, models, id_col, target_col, train_df):
-        seen["train"] = train_df
-        return scored(df, models, id_col, target_col)
-
-    fn = loss.from_function(with_train, needs_train=True)
-    assert loss_meta(fn) == LossMeta(needs_train=True)
-    fn(df, MODELS, train_df=train)
-    assert seen["train"] is train
-
-
-def _with_k(df, models, id_col, target_col, k):
-    res = nw.from_native(scored(df, models, id_col, target_col), eager_only=True)
-    return res.with_columns(nw.col(*models) * k).to_native()
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_from_function_partial_forwards_params(engine):
-    df = _frame(engine)
-    res = partial(loss.from_function(_with_k), k=2)(df, MODELS)
-    exp = nw.from_native(ufl.mae(df, MODELS)).with_columns(nw.col(*MODELS) * 2)
-    _assert_eq(engine, res, exp.to_native())
-
-
-def test_from_function_name_from_partial():
-    fn = loss.from_function(partial(partial(_with_k), k=2))
-    assert isinstance(fn, partial) and fn.func.__name__ == "_with_k"
-    assert loss_meta(fn) == LossMeta()
-    df = _frame("pandas")
-    exp = nw.from_native(ufl.mae(df, MODELS)).with_columns(nw.col(*MODELS) * 2)
-    _assert_eq("pandas", fn(df, MODELS), exp.to_native())
-
-    class _NoName:
-        def __call__(self, df, models, id_col, target_col):
-            return scored(df, models, id_col, target_col)
-
-    with pytest.raises(ValueError, match="name="):
-        loss.from_function(_NoName())
-    assert loss.from_function(_NoName(), name="x").__name__ == "x"
 
 
 def test_loss_meta_unwraps_partial():
@@ -889,17 +809,6 @@ def test_docs_examples_run():
             combine=lambda g: safe_div(g["value"], g.scale, zero_division),
         )
 
-    def max_abs_error(df, models, id_col, target_col):
-        df = nw.from_native(df)
-        errors = [(nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models]
-        return (
-            df.with_columns(errors)
-            .group_by(id_col)
-            .agg(nw.col(*models).max())
-            .to_native()
-        )
-
-    max_error = loss.from_function(max_abs_error)
     # --- end of docs examples ---
 
     df = generate_series(3, min_length=30, max_length=30, n_models=2)
@@ -908,7 +817,6 @@ def test_docs_examples_run():
         abs_error(df, models),
         wape2(df, models),
         scaled_error(df, models, seasonality=7, train_df=df),
-        max_error(df, models),
     ):
         assert list(res.columns) == ["unique_id", "model0", "model1"]
 

@@ -33,7 +33,6 @@ from typing import (
     Mapping,
     Optional,
     ParamSpec,
-    Sequence,
     Union,
 )
 
@@ -180,8 +179,7 @@ class _Loss:
     `@loss.interval(...)` or `@loss.volatility(...)` (or `@loss(input_kind=...)`) on
     `define(df, models, id_col, target_col, ..., *, skipna)`,
     which must return a `Spec`; the decorated loss returns a DataFrame of the same
-    type as `df`, one row per `(cutoff, id)` and one column per model. To mark a
-    function that already returns that DataFrame, use `loss.from_function`.
+    type as `df`, one row per `(cutoff, id)` and one column per model.
 
     Args:
         input_kind: what each model's predictions are: `"point"` (one column per
@@ -234,9 +232,7 @@ class _Loss:
                 spec = body(**bound.arguments)
                 if not isinstance(spec, Spec):
                     raise TypeError(
-                        f"{name} must return a Spec, got "
-                        f"{type(spec).__name__}; to use a function that returns a "
-                        "DataFrame, wrap it with `loss.from_function`"
+                        f"{name} must return a Spec, got {type(spec).__name__}"
                     )
                 return _Call(spec, meta, bound.arguments).run()
 
@@ -264,86 +260,6 @@ class _Loss:
     volatility = functools.partialmethod(__call__, input_kind="point", revision=True)
     """`@loss.volatility(...)`: point forecasts paired with their revision from
     the next cutoff; `pred` is `(before, update)`. Needs `time_col`."""
-
-    @staticmethod
-    def from_function(
-        fn: Callable,
-        *,
-        input_kind: str = "point",
-        needs_train: bool = False,
-        name: Optional[str] = None,
-        pass_cols: Sequence[str] = (),
-    ) -> Callable:
-        """Mark a whole-frame metric `fn(df, models, id_col, target_col, ...)` as a loss.
-
-        `fn` gets `train_df` when `needs_train`, and `cutoff_col` / `time_col` when
-        listed in `pass_cols`; any other keyword (e.g. from a `partial`) is
-        forwarded to it. Its output is sorted by `(cutoff, id)`; grouping and
-        missing values stay its own job, so `skipna` / `zero_division` are rejected.
-        """
-        if isinstance(fn, functools.partial):
-            inner = _Loss.from_function(
-                fn.func,
-                input_kind=input_kind,
-                needs_train=needs_train,
-                name=name,
-                pass_cols=pass_cols,
-            )
-            return functools.partial(inner, *fn.args, **fn.keywords)
-        unknown = set(pass_cols) - {"cutoff_col", "time_col"}
-        if unknown:
-            raise ValueError(
-                f"pass_cols accepts 'cutoff_col' and 'time_col', got {sorted(unknown)}"
-            )
-        meta = LossMeta(input_kind, needs_train)
-        name = name or getattr(fn, "__name__", None)
-        if name is None:
-            raise ValueError(f"Cannot infer a name for {fn!r}: pass `name=`.")
-        return _FunctionLoss(fn, meta, name, tuple(pass_cols))
-
-
-class _FunctionLoss:
-    """What `loss.from_function` returns: a class, not a closure, so it pickles."""
-
-    def __init__(
-        self, fn: Callable, meta: LossMeta, name: str, pass_cols: tuple[str, ...]
-    ):
-        functools.update_wrapper(self, fn)
-        self.__name__ = name
-        self._fn = fn
-        self._loss_meta = meta
-        self._pass_cols = pass_cols
-
-    def __call__(
-        self,
-        df: Any,
-        models: Any,
-        id_col: str = "unique_id",
-        target_col: str = "y",
-        cutoff_col: str = "cutoff",
-        time_col: str = "ds",
-        train_df: Any = None,
-        **params: Any,
-    ) -> Any:
-        for toggle in ("skipna", "zero_division"):
-            if toggle in params:
-                raise TypeError(
-                    f"{self.__name__} does not accept `{toggle}`: a function "
-                    "wrapped with `loss.from_function` handles missing values itself"
-                )
-        kwargs = {**params, "df": df, "models": models}
-        kwargs.update(id_col=id_col, target_col=target_col)
-        cols = {"cutoff_col": cutoff_col, "time_col": time_col}
-        kwargs.update({c: cols[c] for c in self._pass_cols})
-        if self._loss_meta.needs_train:
-            kwargs["train_df"] = train_df
-        result = nw.from_native(self._fn(**kwargs))
-        keys = [c for c in (cutoff_col, id_col) if c in result.columns]
-        if keys:
-            result = result.sort(*keys)
-        if isinstance(result, nw.DataFrame):
-            result = nw.maybe_reset_index(result)
-        return result.to_native()
 
 
 loss = _Loss()

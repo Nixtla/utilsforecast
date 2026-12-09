@@ -1633,52 +1633,6 @@ def test_evaluate_partial_user_loss_named_and_silent(setup_series):
     assert set(res["metric"]) == {"_abs_error"}
 
 
-def _mae_by_cutoff(df, models, id_col, target_col, cutoff_col):
-    return mae(df, models, id_col, target_col, cutoff_col=cutoff_col)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_evaluate_from_function_with_pass_cols(engine):
-    df, _ = _overlapping_cv(engine)
-    df = ufp.rename(df, {"cutoff": "fold"})
-    wrapped = loss.from_function(_mae_by_cutoff, pass_cols=["cutoff_col"])
-    expected = evaluate(df, [mae], cutoff_col="fold")
-    result = evaluate(df, [wrapped], cutoff_col="fold")
-    _assert_frame_equal(engine, result, _rename_metric(expected, "_mae_by_cutoff"))
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize(
-    "fn, kind",
-    [
-        (quantile_loss, "quantile"),
-        (mqloss, "quantiles"),
-        (coverage, "interval"),
-        (partial(rmae, baseline="model1"), "point"),
-    ],
-)
-def test_evaluate_loss_name_expansion(engine, fn, kind):
-    df, _ = _overlapping_cv(engine)
-    expected = evaluate(df, [fn], level=[80, 95])
-    wrapped = loss.from_function(
-        fn.func if isinstance(fn, partial) else fn, input_kind=kind
-    )
-    if isinstance(fn, partial):
-        wrapped = partial(wrapped, **fn.keywords)
-    result = evaluate(df, [wrapped], level=[80, 95])
-    # function losses sort their output; legacy polars outputs can be unordered
-    keys = ["unique_id", "cutoff", "metric"]
-    result = nw.maybe_reset_index(nw.from_native(result).sort(keys)).to_native()
-    expected = nw.maybe_reset_index(nw.from_native(expected).sort(keys)).to_native()
-    _assert_frame_equal(engine, result, expected)
-
-
-def test_evaluate_loss_without_level_raises(setup_series):
-    wrapped = loss.from_function(coverage, input_kind="interval")
-    with pytest.raises(ValueError, match="setting `level`"):
-        evaluate(setup_series, [wrapped])
-
-
 def test_evaluate_loss_without_train_raises(setup_series):
     with pytest.raises(ValueError, match="require y_train"):
         evaluate(setup_series, [partial(_mase, seasonality=7)])
@@ -1691,11 +1645,13 @@ def my_metric(df, models, id_col, target_col):
     return mae(df, models, id_col, target_col)
 
 
-def test_plain_function_warns(setup_series):
-    with pytest.warns(FutureWarning, match="loss.from_function"):
-        evaluate(setup_series, [my_metric])
-    with pytest.warns(FutureWarning, match="loss.from_function"):
-        evaluate(setup_series, [partial(my_metric)])
+@pytest.mark.parametrize("fn", [my_metric, partial(my_metric)])
+def test_plain_function_runs_silently(setup_series, fn):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = evaluate(setup_series, [fn])
+    expected = evaluate(setup_series, [mae]).assign(metric="my_metric")
+    pd.testing.assert_frame_equal(res, expected)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         evaluate(
@@ -1704,10 +1660,10 @@ def test_plain_function_warns(setup_series):
                 mae,
                 partial(mase, seasonality=7),
                 partial(partial(rmae), baseline="model1"),
+                _abs_error,
             ],
             train_df=setup_series,
         )
-        evaluate(setup_series, [_abs_error])
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -1787,7 +1743,6 @@ def test_agg_by_without_agg_fn_raises(setup_series):
     [
         (partial(_abs_error, bogus=1), "bogus"),
         (_mase, "seasonality"),
-        (partial(loss.from_function(scored), skipna=False), "skipna"),
         (partial(_abs_error, ["model1"]), "keywords"),
     ],
 )

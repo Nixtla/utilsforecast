@@ -527,9 +527,8 @@ too. Add `time_col` and `train_df` for `needs_train=True`, `time_col` for
 `@loss.volatility`, and `level` for `@loss.interval`. `q` and `quantiles`
 are not checked; if a quantiles loss has a `quantiles` parameter, its length
 is checked against the model columns.
-A function that returns a DataFrame instead of a `Spec` can be wrapped with
-`loss.from_function`. Plain functions without `@loss` still work in
-`evaluate`, with a `FutureWarning`.
+Plain functions without `@loss` still work in
+`evaluate`: their kind is read from the signature.
 
 ### Point loss
 
@@ -601,22 +600,6 @@ def scaled_error(
     )
 ```
 
-### Wrapping a whole-frame metric with `loss.from_function`
-
-```python
-def max_abs_error(df, models, id_col, target_col):
-    df = nw.from_native(df)
-    errors = [(nw.col(target_col) - nw.col(m)).abs().alias(m) for m in models]
-    return (
-        df.with_columns(errors)
-        .group_by(id_col)
-        .agg(nw.col(*models).max())
-        .to_native()
-    )
-
-max_error = loss.from_function(max_abs_error)
-```
-
 ### Reference
 
 #### loss
@@ -647,28 +630,6 @@ Name | Type | Description | Default
 `@loss(...)` with the input kind fixed. `loss.volatility` is a point loss
 with `revision=True`: `pred` is the `(before, update)` pair of a forecast and
 its revision from the next cutoff.
-
-#### loss.from_function
-
-```python
-loss.from_function(fn, *, input_kind="point", needs_train=False, name=None, pass_cols=())
-```
-
-Marks a whole-frame metric `fn(df, models, id_col, target_col, ...)` that
-already returns a DataFrame as a loss.
-
-**Parameters:**
-
-Name | Type | Description | Default
----- | ---- | ----------- | -------
-`fn` | `Callable` | The metric. It gets `train_df` when `needs_train`; any other keyword (e.g. from a `partial`) is forwarded to it. | *required*
-`input_kind` | `str` | As in `loss`. | `"point"`
-`needs_train` | `bool` | Pass `train_df` to `fn`. | `False`
-`name` | `str` | Name of the loss; required when `fn` has no `__name__`. | `None`
-`pass_cols` | `Sequence[str]` | The only way `fn` receives `cutoff_col` and `time_col`: list `"cutoff_col"` and/or `"time_col"`. | `()`
-
-The output is sorted by `(cutoff, id)`. Grouping and missing values stay
-the job of `fn`, so `skipna` and `zero_division` are rejected.
 
 ::: utilsforecast.losses.Spec
     handler: python
