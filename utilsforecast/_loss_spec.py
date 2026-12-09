@@ -317,6 +317,8 @@ class _Call:
 
         self.all_cutoffs = None
         if meta.revision:
+            if self.time_col is None:
+                raise TypeError("revision losses require a `time_col`")
             frame, self.all_cutoffs = _consecutive_forecast_pairs(
                 frame,
                 pred_cols,
