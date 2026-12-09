@@ -84,6 +84,11 @@ class Spec:
                 raise ValueError("Spec rows must not be an empty dict")
             if not all(callable(f) for f in self.rows.values()):
                 raise TypeError("Spec rows must map component names to callables")
+            bad = set(self.rows) & set(_RESERVED)
+            if bad:
+                raise ValueError(
+                    f"Spec component names {sorted(bad)} are reserved by the engine"
+                )
             if len(self.rows) > 1 and self.combine is None:
                 raise ValueError(
                     f"Spec with components {list(self.rows)} needs a `combine` "
@@ -322,12 +327,15 @@ class _FunctionLoss:
 loss = _Loss()
 
 
+_RESERVED = ("_n", "_ok", "_complete")  # engine columns, see _Groups._name
+
+
 class _Groups:
     def __init__(self, i: int):
         self._i = i
 
     def _name(self, part: str) -> str:
-        """Temp column of this output: a component, or "_n" / "_ok" / "_complete"."""
+        """Temp column of this output: a component, or one of `_RESERVED`."""
         return f"__ufl_{self._i}_{part}"
 
     def __getitem__(self, component: str) -> nw.Expr:

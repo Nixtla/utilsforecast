@@ -537,6 +537,13 @@ def test_spec_multi_component_needs_combine():
         Spec(rows={"a": f, "b": f})
 
 
+@pytest.mark.parametrize("name", ["_n", "_ok", "_complete"])
+def test_spec_rejects_reserved_component_names(name):
+    f = lambda y, p: y - p  # noqa: E731
+    with pytest.raises(ValueError, match=name):
+        Spec(rows={name: f, "b": f}, combine=lambda g: g["b"])
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_loss_must_return_spec(engine):
     @loss()
