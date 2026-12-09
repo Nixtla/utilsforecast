@@ -135,6 +135,47 @@ class LossMeta:
                 f"input_kind must be one of {_INPUT_KINDS}, got {self.input_kind!r}"
             )
 
+    def _pred_cols(self, a: Mapping[str, Any]) -> Dict[str, list]:
+        """Prediction columns each output reads (validates quantile counts)."""
+        kind, models = self.input_kind, a["models"]
+        if kind == "point":
+            return {m: [m] for m in models}
+        if kind == "quantile":
+            return {k: [v] for k, v in models.items()}
+        if kind == "quantiles":
+            cols = {k: list(v) for k, v in models.items()}
+            if "quantiles" in a:
+                n = len(a["quantiles"])
+                for model, pred_cols in cols.items():
+                    if len(pred_cols) != n:
+                        raise ValueError(
+                            f"Got {n} quantiles, but model {model!r} has "
+                            f"{len(pred_cols)} columns: {pred_cols}."
+                        )
+            return cols
+        lv = a["level"]
+        return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
+
+    def _pred(self, cols: list) -> tuple[Any, list]:
+        """`pred` as `rows` sees it, plus every column it reads.
+
+        For a revision loss `pred` is `(forecast, revision)` and the columns include
+        the `{col}_update` revision columns.
+        """
+
+        def shape(cs):
+            exprs = [nw.col(c) for c in cs]
+            if self.input_kind == "quantiles":
+                return exprs
+            if self.input_kind == "interval":
+                return tuple(exprs)
+            return exprs[0]
+
+        if not self.revision:
+            return shape(cols), cols
+        updates = [f"{c}_update" for c in cols]
+        return (shape(cols), shape(updates)), [*cols, *updates]
+
 
 def loss_meta(fn: Callable) -> Optional[LossMeta]:
     """The `LossMeta` of a loss (unwrapping partials), or None for a plain function."""
@@ -327,35 +368,6 @@ _SCALE = "__ufl_scale"
 _N_ROWS = "__ufl_rows"
 
 
-def _pred_cols(kind: str, models: Any, a: Mapping[str, Any]) -> Dict[str, list]:
-    if kind == "point":
-        return {m: [m] for m in models}
-    if kind == "quantile":
-        return {k: [v] for k, v in models.items()}
-    if kind == "quantiles":
-        cols = {k: list(v) for k, v in models.items()}
-        if "quantiles" in a:
-            n = len(a["quantiles"])
-            for model, pred_cols in cols.items():
-                if len(pred_cols) != n:
-                    raise ValueError(
-                        f"Got {n} quantiles, but model {model!r} has "
-                        f"{len(pred_cols)} columns: {pred_cols}."
-                    )
-        return cols
-    lv = a["level"]
-    return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
-
-
-def _pred(kind: str, cols: list) -> Any:
-    exprs = [nw.col(c) for c in cols]
-    if kind == "quantiles":
-        return exprs
-    if kind == "interval":
-        return tuple(exprs)
-    return exprs[0]
-
-
 def _clean(frame, cols: list):
     """Cast non-float inputs to float; on polars, also turn NaN into null."""
     schema = frame.collect_schema()
@@ -374,14 +386,13 @@ def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
 
 
 def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
-    kind = meta.input_kind
     skipna = a["skipna"]
     if not isinstance(skipna, bool):
         raise TypeError(f"skipna must be a bool, got {skipna!r}")
     by_component = spec.mask == "component"
     id_col, target_col = a["id_col"], a["target_col"]
     cutoff_col = a.get("cutoff_col", "cutoff")
-    outputs = _pred_cols(kind, a["models"], a)
+    outputs = meta._pred_cols(a)
     groups = [_Groups(i) for i in range(len(outputs))]
     pred_cols = list(dict.fromkeys(c for cs in outputs.values() for c in cs))
     target = [target_col] if meta.uses_target else []
@@ -411,10 +422,7 @@ def _run(spec: Spec, meta: LossMeta, a: Mapping[str, Any]):
 
     raw = []
     for grp, cols in zip(groups, outputs.values()):
-        pred = _pred(kind, cols)
-        if meta.revision:
-            pred = (pred, _pred(kind, [f"{c}_update" for c in cols]))
-            cols = [*cols, *(f"{c}_update" for c in cols)]
+        pred, cols = meta._pred(cols)
         raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
         if has_missing:
             checked = target if by_component else [*target, *cols]
