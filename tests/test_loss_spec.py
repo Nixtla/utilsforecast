@@ -146,6 +146,16 @@ def test_engine_casts_integers(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("dtype", ["int64", "float64"])
+def test_loss_can_use_target_column_as_prediction(engine, dtype):
+    df = pd.DataFrame({"unique_id": ["a", "a"], "y": np.array([1, 2], dtype=dtype)})
+    if engine == "polars":
+        df = _pl(df)
+    result = _to_pd(ufl.mae(df, ["y"]))
+    assert result["y"].tolist() == [0.0]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_skipna_true_skips_missing(engine):
     df = _one_group(engine, [2.0, 3.0, np.nan, 5.0])
     res = _to_pd(_abs_error(df, ["m1"]))

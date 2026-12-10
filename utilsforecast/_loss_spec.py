@@ -295,7 +295,7 @@ def _clean(frame, cols: list):
     schema = frame.collect_schema()
     is_pandas = frame.implementation.is_pandas_like()
     exprs = []
-    for c in cols:
+    for c in dict.fromkeys(cols):
         if not schema[c].is_float():
             exprs.append(nw.col(c).cast(nw.Float64))
         elif not is_pandas:  # pandas already treats NaN as missing
