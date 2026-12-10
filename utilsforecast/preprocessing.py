@@ -183,12 +183,14 @@ def _calendar_grid(times_by_id, all_times, start, end, offset, unit, n):
         uids = uids[bdays]
         periods = periods[bdays]
         time_of_day = time_of_day[bdays]
-    # periods start on their first day, rolling forward gives pandas' label (e.g. month end)
-    times = (
-        pd.DatetimeIndex(periods.astype("datetime64[ns]"))
-        + offset.base * 0
-        + time_of_day
-    )
+        times = pd.DatetimeIndex(periods.astype("datetime64[ns]")) + time_of_day
+    else:
+        # periods start on their first day, rolling forward gives pandas' label (e.g. month end)
+        times = (
+            pd.DatetimeIndex(periods.astype("datetime64[ns]"))
+            + offset.base * 0
+            + time_of_day
+        )
     if tz is not None:
         # localizing is slow with DST and the series share most of their times
         localize_unique = grid_tz is tz and str(tz) != "UTC"
