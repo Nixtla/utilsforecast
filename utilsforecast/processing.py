@@ -104,6 +104,52 @@ def counts_by_id(df: DataFrame, id_col: str) -> DataFrame:
     return id_counts
 
 
+def _sorted_run_starts(
+    id_changed: np.ndarray, times: np.ndarray
+) -> Optional[np.ndarray]:
+    starts = np.flatnonzero(np.append(True, id_changed))
+    if 2 * starts.size > times.size:
+        return None
+    if not ((times[1:] > times[:-1]) | id_changed).all():
+        return None
+    return starts
+
+
+def _runs_to_sort_indices(starts: np.ndarray, order: np.ndarray, n: int) -> np.ndarray:
+    sizes = np.diff(np.append(starts, n))[order]
+    offsets = starts[order] - np.cumsum(sizes) + sizes
+    return np.repeat(offsets, sizes) + np.arange(n)
+
+
+def _pandas_run_sort_indices(
+    ids: np.ndarray, times: np.ndarray
+) -> Optional[np.ndarray]:
+    # comparing object arrays is slow, so reject shuffled frames on a prefix first
+    head_ids, head_times = ids[:1000], times[:1000]
+    if _sorted_run_starts(head_ids[1:] != head_ids[:-1], head_times) is None:
+        return None
+    starts = _sorted_run_starts(ids[1:] != ids[:-1], times)
+    if starts is None:
+        return None
+    run_ids = pd.Index(ids[starts])
+    if not run_ids.is_unique:
+        return None
+    return _runs_to_sort_indices(starts, run_ids.argsort(), ids.size)
+
+
+def _polars_run_sort_indices(ids: pl_Series, times: pl_Series) -> Optional[np.ndarray]:
+    starts = _sorted_run_starts(
+        (ids[1:] != ids[:-1]).to_numpy(), times.to_physical().to_numpy()
+    )
+    if starts is None:
+        return None
+    run_ids = ids.gather(starts)
+    if run_ids.n_unique() != run_ids.len():
+        return None
+    order = run_ids.arg_sort().to_numpy()
+    return _runs_to_sort_indices(starts, order, ids.len()).astype(order.dtype)
+
+
 def maybe_compute_sort_indices(
     df: DataFrame, id_col: str, time_col: str
 ) -> Optional[np.ndarray]:
@@ -134,6 +180,12 @@ def maybe_compute_sort_indices(
         )
         if times_are_sorted:
             return None
+    if isinstance(df, pd.DataFrame):
+        sort_idxs = _pandas_run_sort_indices(ids, times)
+    else:
+        sort_idxs = _polars_run_sort_indices(ids, times)
+    if sort_idxs is not None:
+        return sort_idxs
     if isinstance(df, pd.DataFrame):
         if pd.api.types.is_string_dtype(df.dtypes[id_col]):
             # MultiIndex.argsort is faster than lexsort for strings
@@ -233,8 +285,11 @@ def filter_with_mask(
 def is_nan(s: Series) -> Series:
     if isinstance(s, pd.Series):
         out = s.isna()
-    else:
+    elif s.dtype.is_float():
         out = s.is_nan()
+    else:
+        # polars only supports is_nan on numeric columns and only floats can hold NaN
+        out = pl.repeat(False, s.len(), eager=True).alias(s.name)
     return out
 
 
@@ -261,13 +316,26 @@ def match_if_categorical(
         if isinstance(s2.dtype, pd.CategoricalDtype):
             cat2 = s2.cat.categories
         else:
-            cat2 = s2.unique().astype(cat1.dtype)
+            cat2 = s2.dropna().unique().astype(cat1.dtype)
         missing = set(cat2) - set(cat1)
+        new_dtype = s1.dtype
         if missing:
             # we assume the original is s1, so we extend its categories
-            new_dtype = pd.CategoricalDtype(categories=cat1.tolist() + sorted(missing))
+            new_dtype = pd.CategoricalDtype(
+                categories=cat1.tolist() + sorted(missing), ordered=s1.dtype.ordered
+            )
             s1 = s1.astype(new_dtype)
-            s2 = s2.astype(new_dtype)
+        # rebuild from the values, astype keeps s2's order if only the order differs
+        new_s2 = pd.Series(
+            pd.Categorical(s2, dtype=new_dtype), index=s2.index, name=s2.name
+        )
+        if new_s2.isna().sum() != s2.isna().sum():
+            bad = s2[new_s2.isna() & s2.notna()].unique()[:5]
+            raise ValueError(
+                f"Values with dtype {s2.dtype} don't match the categories with dtype "
+                f"{cat1.dtype}, e.g. {bad.tolist()}."
+            )
+        s2 = new_s2
     elif isinstance(s1, pl_Series) and s1.dtype == pl.Categorical:
         with pl.StringCache():
             cat1 = s1.cat.get_categories()
@@ -436,8 +504,58 @@ def _dt_unit(times: Union[Series, pd.Index]) -> str:
     dtype = times.dtype
     if isinstance(dtype, np.dtype):
         return np.datetime_data(dtype)[0]
-    # DatetimeTZDtype holds the unit, pyarrow timestamps keep it in the arrow type
-    return getattr(dtype, "unit", None) or dtype.pyarrow_dtype.unit
+    return dtype.unit
+
+
+def _has_time_part(times: Union[pd.Series, pd.Index]) -> bool:
+    values = times.to_numpy()
+    values = values[~np.isnat(values)]
+    return bool((values != values.astype("datetime64[D]")).any())
+
+
+def _arrow_times_to_numpy(
+    times: Union[pd.Series, pd.Index],
+) -> Union[pd.Series, pd.Index]:
+    import pyarrow as pa
+
+    arrow_dtype = times.dtype.pyarrow_dtype
+    is_date64 = pa.types.is_date64(arrow_dtype)
+    if pa.types.is_date(arrow_dtype):
+        # pandas converts arrow dates to numpy elementwise, but not arrow timestamps
+        unit = "s" if pa.types.is_date32(arrow_dtype) else "ms"
+        arrow_dtype = pa.timestamp(unit)
+        times = times.astype(pd.ArrowDtype(arrow_dtype))
+    unit = arrow_dtype.unit
+    if arrow_dtype.tz is None:
+        times = times.astype(f"datetime64[{unit}]")
+        # date64 stores milliseconds, so it can hold times that aren't at midnight
+        if is_date64 and _has_time_part(times):
+            raise ValueError(
+                "Expected the 'date64' values to be at midnight, "
+                "but some of them have a time part."
+            )
+        return times
+    # pandas converts tz-aware arrow timestamps elementwise, so we convert the UTC values
+    utc = times.astype(pd.ArrowDtype(pa.timestamp(unit))).astype(f"datetime64[{unit}]")
+    if isinstance(utc, pd.Series):
+        return utc.dt.tz_localize("UTC").dt.tz_convert(arrow_dtype.tz)
+    return utc.tz_localize("UTC").tz_convert(arrow_dtype.tz)
+
+
+def _numpy_times_to_arrow(
+    times: Union[pd.Series, pd.Index], dtype: "pd.ArrowDtype"
+) -> Union[pd.Series, pd.Index]:
+    import pyarrow as pa
+
+    if pa.types.is_date(dtype.pyarrow_dtype):
+        if _has_time_part(times):
+            raise ValueError(
+                f"Cannot represent the offset times as '{dtype}' "
+                "because some of them aren't at midnight."
+            )
+        return times.astype(dtype)
+    arrow_dtype = pa.timestamp(_dt_unit(times), tz=dtype.pyarrow_dtype.tz)
+    return times.astype(pd.ArrowDtype(arrow_dtype))
 
 
 def _offset_times_array_n(
@@ -448,18 +566,24 @@ def _offset_times_array_n(
         raise ValueError(f"Expected n to have shape ({len(times)},), got {n.shape}.")
     if not np.issubdtype(n.dtype, np.integer):
         raise TypeError(f"Expected n to have an integer dtype, got {n.dtype}.")
+    if len(times) == 0:
+        return times.copy()
+    if n.dtype.kind == "u" and n.max() > np.iinfo(np.int64).max:
+        raise OverflowError("Expected n to fit in int64.")
     # a python int multiplier keeps n's dtype, so narrower ints would overflow
     n = n.astype(np.int64, copy=False)
     if isinstance(freq, pd.offsets.Tick):
-        # the coarsest resolution that can hold both the times and the offset,
-        # which is the one pandas uses with a scalar n
-        times_nanos = _NANOS_PER_UNIT[_dt_unit(times)]
-        unit, unit_nanos = next(
-            (u, k)
-            for u, k in _NANOS_PER_UNIT.items()
-            if k <= times_nanos and freq.nanos % k == 0
+        # pandas uses the finer of the times' and the offset's resolutions
+        unit = min(
+            _dt_unit(times), pd.Timedelta(freq).unit, key=_NANOS_PER_UNIT.__getitem__
         )
-        deltas = (n * (freq.nanos // unit_nanos)).astype(f"timedelta64[{unit}]")
+        step = freq.nanos // _NANOS_PER_UNIT[unit]
+        bound = np.iinfo(np.int64).max // max(abs(step), 1)
+        if n.max() > bound or n.min() < -bound:
+            raise pd.errors.OutOfBoundsTimedelta(
+                f"{freq} multiplied by n overflows timedelta64[{unit}]."
+            )
+        deltas = (n * step).astype(f"timedelta64[{unit}]")
         return times + deltas
     # pandas only vectorizes non-fixed offsets for a scalar n, so we apply each
     # distinct n to its own run of times and then restore the original order
@@ -475,14 +599,11 @@ def _offset_times_array_n(
         ]
     inv_order = np.empty_like(order)
     inv_order[order] = np.arange(order.size)
-    # the empty slice preserves the dtype in case there are no times
-    out = dt_index[:0].append(runs).take(inv_order)
+    out = runs[0].append(runs[1:]).take(inv_order)
     if isinstance(times, pd.Series):
         out = pd.Series(out, index=times.index, name=times.name)
     else:
         out = out.rename(times.name)
-    if out.dtype != times.dtype:
-        out = out.astype(times.dtype)
     return out
 
 
@@ -501,12 +622,18 @@ def offset_times(
                 f"Cannot offset times with data type: '{times.dtype}' "
                 f"using a frequency of type: '{type(freq)}'."
             )
+        orig_dtype = times.dtype
+        is_arrow = dts and hasattr(orig_dtype, "pyarrow_dtype")
+        if is_arrow:
+            times = _arrow_times_to_numpy(times)
         if dts and np.ndim(n) > 0:
             out = _offset_times_array_n(times, freq, n)
         else:
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=pd.errors.PerformanceWarning)
                 out = times + n * freq
+        if is_arrow:
+            out = _numpy_times_to_arrow(out, orig_dtype)
     elif isinstance(times, pl_Series) and isinstance(freq, int):
         out = times + n * freq
     elif isinstance(times, pl_Series) and isinstance(freq, str):
@@ -544,21 +671,29 @@ def time_ranges(
             starts_np = starts.to_numpy(copy=False)  # may be pyarrow
             steps = (np.arange(periods) * freq).astype(starts_np.dtype)
             out = np.repeat(starts_np, periods) + np.tile(steps, starts_np.size)
+            out = pd.Series(out, dtype=starts.dtype)
         elif _is_dt_dtype(starts):
             if isinstance(freq, str):
                 freq = pd.tseries.frequencies.to_offset(freq)
-            out = []
-            with warnings.catch_warnings():
-                warnings.filterwarnings("ignore", category=pd.errors.PerformanceWarning)
-                for i in range(periods):
-                    out.append([starts + i * freq])
-            # pyarrow timestamps don't seem to work with offsets yet, keeping np.vstack
-            out = np.vstack(out).ravel(order="F")
+            # other freqs are left for offset_times to reject with the original dtype
+            is_arrow = isinstance(freq, BaseOffset) and hasattr(
+                starts.dtype, "pyarrow_dtype"
+            )
+            starts_np = _arrow_times_to_numpy(starts) if is_arrow else starts
+            per_period = [offset_times(starts_np, freq, i) for i in range(periods)]
+            if per_period:
+                series_major = np.arange(starts.size * periods).reshape(periods, -1)
+                out = per_period[0].append(per_period[1:])
+                out = out.take(series_major.ravel(order="F"))
+            else:
+                out = starts_np[:0]
+            if is_arrow:
+                out = _numpy_times_to_arrow(out, starts.dtype)
+            out = pd.Series(out.rename(None))
         else:
             raise ValueError(
                 f"`starts` must be integers or timestamps, got '{starts.dtype}'."
             )
-        out = pd.Series(out, dtype=starts.dtype)
     else:
         try:
             is_int = starts.dtype.is_integer()

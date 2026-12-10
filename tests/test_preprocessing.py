@@ -1,13 +1,14 @@
 import warnings
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from itertools import product
 
 import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+from packaging.version import Version
 
-from utilsforecast.preprocessing import fill_gaps
+from utilsforecast.preprocessing import fill_gaps, id_time_grid
 
 
 @pytest.fixture
@@ -103,6 +104,22 @@ def warning_df():
 # --- Helper functions ---
 
 
+try:
+    pd.tseries.frequencies.to_offset("YE")
+    _NEW_FREQ_ALIASES = True
+except ValueError:
+    _NEW_FREQ_ALIASES = False
+
+
+def compat_freq(freq):
+    """Older pandas versions use the old aliases."""
+    if _NEW_FREQ_ALIASES:
+        return freq
+    return (
+        freq.replace("YE", "Y").replace("ME", "M").replace("h", "H").replace("QE", "Q")
+    )
+
+
 def get_pandas_freqs():
     """Get list of pandas frequency aliases with version compatibility."""
     freqs = [
@@ -127,15 +144,8 @@ def get_pandas_freqs():
         "QS-NOV",
         "QE",
     ]
-    try:
-        pd.tseries.frequencies.to_offset("YE")
-    except ValueError:
-        # Older pandas version - use old aliases
-        freqs = [
-            f.replace("YE", "Y").replace("ME", "M").replace("h", "H").replace("QE", "Q")
-            for f in freqs
-            if isinstance(f, str)
-        ]
+    if not _NEW_FREQ_ALIASES:
+        freqs = [compat_freq(f) for f in freqs if isinstance(f, str)]
     return freqs
 
 
@@ -252,20 +262,9 @@ class TestFillGapsWarning:
 N_PERIODS = 100
 
 
-def generate_test_dates(freq, n_periods):
+def generate_test_dates(freq, n_periods, tz=None):
     """Generate test dates for a given frequency."""
     if isinstance(freq, (pd.offsets.BaseOffset, str)):
-        if isinstance(freq, str):
-            try:
-                delta = pd.Timedelta(freq)
-                if delta.days > 0:
-                    tz = None
-                else:
-                    tz = "Europe/Berlin"
-            except ValueError:
-                tz = None
-        else:
-            tz = None
         dates = pd.date_range("1950-01-01", periods=n_periods, freq=freq, tz=tz)
     else:
         dates = np.arange(0, freq * n_periods, freq, dtype=np.int64)
@@ -312,9 +311,6 @@ def verify_fill_results(data, filled, freq, start, end):
     # Inferred frequency is the expected
     first_serie = filled[filled["unique_id"] == 1]
     if isinstance(freq, str):
-        if first_serie["ds"].dt.tz is not None:
-            first_serie = first_serie.copy()
-            first_serie["ds"] = first_serie["ds"].dt.tz_convert("UTC")
         inferred_freq = pd.infer_freq(first_serie["ds"].dt.tz_localize(None))
         assert inferred_freq == pd.tseries.frequencies.to_offset(freq)
     else:
@@ -358,9 +354,10 @@ class TestFillGapsComprehensive:
     @pytest.mark.parametrize("end_type", ["global", "per_serie", "specific"])
     @pytest.mark.parametrize("include_start", [True, False])
     @pytest.mark.parametrize("include_end", [True, False])
-    def test_fill_gaps_comprehensive(self, freq, start_type, end_type, include_start, include_end):
+    @pytest.mark.parametrize("tz", [None, "Europe/Berlin"])
+    def test_fill_gaps_comprehensive(self, freq, start_type, end_type, include_start, include_end, tz):
         """Test fill_gaps with various frequency, start, and end combinations."""
-        dates = generate_test_dates(freq, N_PERIODS)
+        dates = generate_test_dates(freq, N_PERIODS, tz)
 
         if isinstance(freq, (pd.offsets.BaseOffset, str)):
             offset = pd.tseries.frequencies.to_offset(freq)
@@ -444,14 +441,7 @@ class TestFillGapsIncompatibleFrequency:
             "20D", "30s", "2YE", "3YS", "30min", "B", "1h", "QS-NOV", "QE",
         ]
         # Handle version compatibility
-        try:
-            pd.tseries.frequencies.to_offset("YE")
-        except ValueError:
-            freqs_pd = [
-                f.replace("YE", "Y").replace("ME", "M").replace("h", "H").replace("QE", "Q")
-                for f in freqs_pd
-            ]
-        return freqs_pd
+        return [compat_freq(f) for f in freqs_pd]
 
     @pytest.fixture
     def polars_freq_data(self):
@@ -540,3 +530,402 @@ class TestFillGapsIncompatibleFrequency:
                 data = create_error_test_data(dates_int, N_PERIODS, include_start, include_end, "polars")
                 with pytest.raises(ValueError):
                     fill_gaps(data, freq_str, start=start, end=end)
+
+
+def test_fill_gaps_polars_custom_bounds():
+    df_date = pl.DataFrame(
+        {
+            "unique_id": [1, 1],
+            "ds": [date(2020, 1, 2), date(2020, 1, 4)],
+            "y": [1.0, 2.0],
+        }
+    )
+    res_str = fill_gaps(df_date, freq="1d", start="2020-01-01", end="2020-01-05")
+    assert res_str["ds"].to_list() == [
+        date(2020, 1, 1),
+        date(2020, 1, 2),
+        date(2020, 1, 3),
+        date(2020, 1, 4),
+        date(2020, 1, 5),
+    ]
+
+    res_dt = fill_gaps(
+        df_date,
+        freq="1d",
+        start=datetime(2020, 1, 1),
+        end=datetime(2020, 1, 5),
+    )
+    assert res_dt["ds"].to_list() == [
+        date(2020, 1, 1),
+        date(2020, 1, 2),
+        date(2020, 1, 3),
+        date(2020, 1, 4),
+        date(2020, 1, 5),
+    ]
+
+    df_datetime = pl.DataFrame(
+        {
+            "unique_id": [1, 1],
+            "ds": [datetime(2020, 1, 2), datetime(2020, 1, 4)],
+            "y": [1.0, 2.0],
+        }
+    )
+    res_dt_str = fill_gaps(df_datetime, freq="1d", start="2020-01-01", end="2020-01-05")
+    assert res_dt_str["ds"].to_list() == [
+        datetime(2020, 1, 1),
+        datetime(2020, 1, 2),
+        datetime(2020, 1, 3),
+        datetime(2020, 1, 4),
+        datetime(2020, 1, 5),
+    ]
+
+    res_dt_date = fill_gaps(
+        df_datetime,
+        freq="1d",
+        start=date(2020, 1, 1),
+        end=date(2020, 1, 5),
+    )
+    assert res_dt_date["ds"].to_list() == [
+        datetime(2020, 1, 1),
+        datetime(2020, 1, 2),
+        datetime(2020, 1, 3),
+        datetime(2020, 1, 4),
+        datetime(2020, 1, 5),
+    ]
+
+    res_date_dt_str = fill_gaps(df_date, freq="1d", start="2020-01-01 00:00:00")
+    assert res_date_dt_str["ds"].to_list()[0] == date(2020, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "start", ["2020-01-01", datetime(2020, 1, 1), date(2020, 1, 1)]
+)
+def test_fill_gaps_polars_naive_bound_tz_aware_column(start):
+    df = pl.DataFrame(
+        {
+            "unique_id": [1, 1],
+            "ds": [datetime(2020, 1, 2), datetime(2020, 1, 4)],
+            "y": [1.0, 2.0],
+        }
+    ).with_columns(pl.col("ds").dt.replace_time_zone("America/New_York"))
+    res = fill_gaps(df, freq="1d", start=start)
+    expected = pl.datetime_range(
+        datetime(2020, 1, 1),
+        datetime(2020, 1, 4),
+        "1d",
+        time_unit="us",
+        time_zone="America/New_York",
+        eager=True,
+    )
+    assert res["ds"].to_list() == expected.to_list()
+    assert res["y"].drop_nulls().to_list() == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    "ds, start",
+    [
+        ([2, 4], date(2020, 1, 1)),
+        ([2, 4], "2020-01-01"),
+        ([date(2020, 1, 2), date(2020, 1, 4)], 5),
+        ([datetime(2020, 1, 2), datetime(2020, 1, 4)], 5),
+        ([datetime(2020, 1, 2), datetime(2020, 1, 4)], "2020-01-01T00:00:00+02:00"),
+    ],
+)
+def test_fill_gaps_polars_mismatched_bound(ds, start):
+    df = pl.DataFrame({"unique_id": [1, 1], "ds": ds, "y": [1.0, 2.0]})
+    freq = 1 if isinstance(ds[0], int) else "1d"
+    with pytest.raises(ValueError):
+        fill_gaps(df, freq=freq, start=start)
+
+
+def assert_times_equal(actual, expected):
+    expected = pd.DatetimeIndex(expected)
+    pd.testing.assert_index_equal(
+        pd.DatetimeIndex(actual).astype(expected.dtype), expected, check_names=False
+    )
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo", "Asia/Kolkata"])
+@pytest.mark.parametrize(
+    "freq",
+    [
+        compat_freq(f)
+        for f in ["D", "1D", "2D", "B", "W-SUN", "MS", "ME", "QE", "YS", "h"]
+    ],
+)
+def test_fill_gaps_pandas_tz_aware(tz, freq):
+    n_periods = 8 if freq.startswith(("Q", "Y")) else 400
+    dates = pd.date_range("2024-01-01", periods=n_periods, freq=freq, tz=tz)
+    df = pd.DataFrame(
+        {"unique_id": "a", "ds": dates, "y": np.arange(n_periods, dtype=float)}
+    )
+    res = fill_gaps(df.drop(index=2), freq=freq)
+    assert_times_equal(res["ds"], dates)
+    assert res["y"].isna().sum() == 1
+
+
+@pytest.mark.parametrize(
+    "pd_freq, pl_freq", [("D", "1d"), ("W-SUN", "1w"), ("MS", "1mo"), ("h", "1h")]
+)
+def test_fill_gaps_pandas_tz_aware_matches_polars(pd_freq, pl_freq):
+    dates = pd.date_range("2024-03-01", periods=50, freq=pd_freq, tz="America/New_York")
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": np.arange(50, dtype=float)})
+    df = df.drop(index=[2, 3])
+    res = fill_gaps(df, freq=pd_freq)
+    res_pl = fill_gaps(pl.from_pandas(df), freq=pl_freq).to_pandas()
+    pd.testing.assert_frame_equal(res, res_pl, check_dtype=False)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        "2023-12-30",
+        datetime(2023, 12, 30),
+        pd.Timestamp("2023-12-30", tz="America/New_York"),
+        pd.Timestamp("2023-12-30 14:00", tz="Asia/Tokyo"),
+        pd.Timestamp("2023-12-30 05:00", tz="UTC"),
+        datetime(2023, 12, 30, 5, tzinfo=timezone.utc),
+        "2023-12-30T05:00Z",
+    ],
+)
+def test_fill_gaps_pandas_tz_aware_daily_bounds(start):
+    dates = pd.date_range("2024-01-01", periods=3, freq="D", tz="America/New_York")
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": [1.0, 2.0, 3.0]})
+    res = fill_gaps(df, freq="D", start=start)
+    expected = pd.date_range("2023-12-30", periods=5, freq="D", tz="America/New_York")
+    assert_times_equal(res["ds"], expected)
+    assert res["y"].count() == 3
+
+
+def test_fill_gaps_pandas_tz_aware_naive_bound_is_wall_time():
+    dates = pd.date_range("2024-01-01", periods=3, freq="h", tz="America/New_York")
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": [1.0, 2.0, 3.0]})
+    res = fill_gaps(df, freq="h", start="2023-12-31 22:00")
+    expected = pd.date_range(
+        "2023-12-31 22:00", periods=5, freq="h", tz="America/New_York"
+    )
+    assert_times_equal(res["ds"], expected)
+
+
+@pytest.mark.parametrize(
+    "tz, start",
+    [
+        # midnight is ambiguous on 2024-11-03
+        ("America/Havana", "2024-10-30"),
+        # midnight doesn't exist on 2024-09-08
+        ("America/Santiago", "2024-09-05"),
+    ],
+)
+def test_fill_gaps_pandas_dst_at_midnight(tz, start):
+    times = pd.date_range(start, periods=10 * 24, freq="h", tz=tz)
+    df = pd.DataFrame({"unique_id": "a", "ds": times, "y": 1.0})
+    df = df.set_index("ds").resample("D")["y"].sum().reset_index()
+    df.insert(0, "unique_id", "a")
+    res = fill_gaps(df.drop(index=2), freq="D")
+    assert_times_equal(res["ds"], df["ds"])
+    assert res["y"].isna().sum() == 1
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Europe/London"])
+@pytest.mark.parametrize("freq", ["D", "MS"])
+def test_fill_gaps_pandas_utc_midnights_in_other_tz(tz, freq):
+    dates = pd.date_range("2024-01-01", periods=300, freq=freq, tz="UTC").tz_convert(tz)
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": np.arange(300.0)})
+    res = fill_gaps(df.drop(index=3), freq=freq)
+    assert_times_equal(res["ds"], dates)
+    assert res["y"].isna().sum() == 1
+
+
+@pytest.mark.parametrize("tz", [None, "America/New_York"])
+@pytest.mark.parametrize(
+    "start, match",
+    [
+        (5, "datetime type"),
+        (5.0, "datetime type"),
+        ("01/02/2024", "parsing datetime"),
+        ("12-11-10", "ISO date"),
+    ],
+)
+def test_fill_gaps_pandas_invalid_bound_datetime_column(tz, start, match):
+    dates = pd.date_range("2024-01-01", periods=3, freq="D", tz=tz)
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    with pytest.raises(ValueError, match=match):
+        fill_gaps(df, freq="D", start=start)
+
+
+@pytest.mark.parametrize(
+    "tz, day",
+    [("America/Havana", "2024-11-03"), ("America/Santiago", "2024-09-08")],
+)
+def test_fill_gaps_pandas_starts_on_dst_at_midnight(tz, day):
+    dates = pd.date_range(day, periods=12, freq="D").tz_localize(
+        tz, ambiguous=True, nonexistent="shift_forward"
+    )
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    res = fill_gaps(df.drop(index=4), freq="D")
+    assert res["ds"].tolist() == dates.tolist()
+    assert res["y"].isna().sum() == 1
+
+
+def test_fill_gaps_pandas_naive_bound_on_dst_at_midnight():
+    dates = pd.date_range("2024-09-01", periods=12, freq="D").tz_localize(
+        "America/Santiago", nonexistent="shift_forward"
+    )
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    res = fill_gaps(df, freq="D", start="2024-09-08")
+    assert res["ds"].iloc[0] == dates[7]
+    assert res["y"].count() == 5
+
+
+@pytest.mark.parametrize("freq", ["D", "MS"])
+def test_fill_gaps_pandas_local_midnights_equal_to_utc(freq):
+    start, end = "2023-09-01", "2024-06-01"
+    # London is on UTC during the winter
+    dates = pd.date_range("2024-01-01", "2024-03-01", freq=freq, tz="Europe/London")
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    res = fill_gaps(df, freq=freq, start=start, end=end)
+    expected = pd.date_range(start, end, freq=freq, tz="Europe/London")
+    assert res["ds"].tolist() == expected.tolist()
+    assert res["y"].count() == dates.size
+
+
+def test_fill_gaps_pandas_utc_midnights_with_misaligned_time():
+    dates = pd.date_range("2024-01-01", periods=30, freq="D", tz="UTC")
+    ds = dates.tz_convert("America/New_York").to_series(index=range(30))
+    ds[10] += pd.Timedelta("1h")
+    df = pd.DataFrame({"unique_id": "a", "ds": ds, "y": 1.0})
+    with pytest.warns(UserWarning, match="Some values were lost"):
+        res = fill_gaps(df, freq="D")
+    assert res["ds"].tolist() == dates.tolist()
+    assert res["y"].count() == 29
+
+
+@pytest.mark.parametrize(
+    "freq, tz, start, end",
+    [
+        ("D", "Asia/Tokyo", "2024-01-03", "2024-01-05"),
+        ("D", "America/New_York", "2024-01-03", "2024-01-05"),
+        ("2D", "Asia/Tokyo", "2024-01-03", "2024-01-09"),
+        ("2D", "America/New_York", "2024-01-03", "2024-01-09"),
+        ("MS", "Asia/Tokyo", "2024-03-01", "2024-05-01"),
+        ("QS", "Asia/Tokyo", "2024-04-01", "2025-01-01"),
+        ("QS", "America/New_York", "2024-04-01", "2025-01-01"),
+        ("h", "Asia/Kolkata", "2024-01-01 07:00", "2024-01-01 10:00"),
+        ("2h", "Asia/Kolkata", "2024-01-01 07:00", "2024-01-01 12:00"),
+    ],
+)
+@pytest.mark.parametrize("bounds", [("start",), ("end",), ("start", "end")])
+def test_fill_gaps_pandas_utc_grid_respects_bounds(freq, tz, start, end, bounds):
+    dates = pd.date_range("2024-01-01", periods=8, freq=freq, tz="UTC").tz_convert(tz)
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    kwargs = {k: v for k, v in (("start", start), ("end", end)) if k in bounds}
+    with pytest.warns(UserWarning, match="Some values were lost"):
+        res = fill_gaps(df, freq=freq, **kwargs)
+    expected = dates
+    if "start" in bounds:
+        expected = expected[expected >= pd.Timestamp(start, tz=tz)]
+    if "end" in bounds:
+        expected = expected[expected <= pd.Timestamp(end, tz=tz)]
+    assert res["ds"].tolist() == expected.tolist()
+    assert res["y"].notna().all()
+
+
+def test_fill_gaps_pandas_multi_step_series_with_different_phases():
+    a = pd.date_range("2024-01-01", periods=4, freq="2D")
+    b = a + pd.Timedelta("1D")
+    df = pd.DataFrame({"unique_id": ["a"] * 4 + ["b"] * 4, "ds": a.append(b), "y": 1.0})
+    pd.testing.assert_frame_equal(fill_gaps(df, freq="2D"), df)
+
+
+def test_id_time_grid_pandas_int_times_with_str_freq():
+    df = pd.DataFrame({"unique_id": "a", "ds": [1, 2, 3]})
+    with pytest.raises(ValueError):
+        id_time_grid(df, freq="D")
+
+
+@pytest.mark.skipif(
+    Version(pd.__version__) < Version("2.0"),
+    reason="pyarrow timestamps are only supported on pandas>=2",
+)
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_fill_gaps_pandas_tz_aware_pyarrow(tz):
+    pa = pytest.importorskip("pyarrow")
+    dates = pd.date_range("2024-01-01", periods=5, freq="D", tz=tz)
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    df["ds"] = df["ds"].astype(pd.ArrowDtype(pa.timestamp("ns", tz)))
+    res = fill_gaps(df.drop(index=2), freq="D")
+    assert res["ds"].tolist() == dates.tolist()
+    assert res["y"].isna().sum() == 1
+
+
+@pytest.mark.parametrize(
+    "ds, freq, start",
+    [
+        (pd.date_range("2024-01-01", periods=3), "D", "2024-01-04"),
+        (pd.date_range("2024-01-01", periods=3), "D", "2025-01-01"),
+        (pd.date_range("2024-01-01", periods=3, tz="Asia/Tokyo"), "D", "2024-01-04"),
+        # the last time is 2024-01-02 19:00
+        (
+            pd.date_range("2024-01-01", periods=3, tz="UTC").tz_convert(
+                "America/New_York"
+            ),
+            "D",
+            "2024-01-03",
+        ),
+        ([1, 2, 4], 1, 5),
+    ],
+)
+def test_fill_gaps_pandas_start_after_end(ds, freq, start):
+    df = pd.DataFrame({"unique_id": "a", "ds": ds})
+    with pytest.raises(ValueError, match="don't have any times"):
+        fill_gaps(df, freq=freq, start=start)
+
+
+def test_fill_gaps_pandas_int_times_at_dtype_max():
+    df = pd.DataFrame({"unique_id": "a", "ds": np.array([125, 127], dtype=np.int8)})
+    assert fill_gaps(df, freq=1)["ds"].tolist() == [125, 126, 127]
+
+
+def test_id_time_grid_pandas_numpy_int_freq():
+    df = pd.DataFrame({"unique_id": "a", "ds": [1, 2, 4]})
+    assert id_time_grid(df, freq=np.int64(1))["ds"].tolist() == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("order", [None, [5, 0, 1, 2, 3, 4]])
+def test_fill_gaps_pandas_hourly_fractional_dst(order):
+    # the offset changes from +10:30 to +11:00
+    dates = pd.date_range("2024-10-06", periods=6, freq="h", tz="Australia/Lord_Howe")
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": np.arange(6.0)})
+    if order is not None:
+        df = df.iloc[order]
+    res = fill_gaps(df.drop(index=2), freq="h")
+    assert res["ds"].tolist() == dates.tolist()
+    assert res["y"].isna().sum() == 1
+
+
+@pytest.mark.parametrize(
+    "start, first",
+    # 06:30 is an odd UTC hour, the data is on even ones
+    [("2024-01-01 06:30", 1), ("2024-01-01 08:00", 2), ("2024-01-01 09:30", 2)],
+)
+def test_fill_gaps_pandas_utc_grid_start_keeps_multi_step_phase(start, first):
+    dates = pd.date_range("2024-01-01", periods=10, freq="2h", tz="UTC").tz_convert(
+        "Asia/Kolkata"
+    )
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    res = fill_gaps(df, freq="2h", start=start)
+    assert res["ds"].tolist() == dates[first:].tolist()
+    assert res["y"].notna().all()
+
+
+@pytest.mark.parametrize(
+    "dates, freq, start, end",
+    [
+        (["2024-01-01", "2024-01-03"], "D", "2024-01-03 12:00", "global"),
+        (["2024-10-31", "2024-12-31"], compat_freq("ME"), "per_serie", "2024-12"),
+    ],
+)
+def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
+    df = pd.DataFrame({"unique_id": "a", "ds": pd.to_datetime(dates)})
+    res = fill_gaps(df, freq=freq, start=start, end=end)
+    assert res["ds"].iloc[-1] == pd.Timestamp(dates[-1])

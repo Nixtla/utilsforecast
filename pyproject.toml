@@ -4,28 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name="utilsforecast"
-version = "0.2.16"
+version = "0.2.17"
 description = "Forecasting utilities"
 authors = [{name = "Nixtla", email = "business@nixtla.io"}]
 license = {text = "Apache Software License 2.0"}
 readme = "README.md"
-requires-python=">=3.10"
+requires-python=">=3.11"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Natural Language :: English",
     "License :: OSI Approved :: Apache Software License",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 keywords = ["time-series", "analysis", "forecasting"]
 dependencies = [
     "numpy",
     "packaging",
-    "pandas",
+    "pandas>=1.5",
     "narwhals>=2.0",
 ]
 
@@ -36,7 +35,7 @@ plotting = [
     "plotly-resampler; python_version < '3.14'",
 ]
 polars = [
-    "polars[numpy]<=1.31",
+    "polars[numpy]>=1.0,<=1.31",
 ]
 
 [dependency-groups]
@@ -49,7 +48,7 @@ dev = [
     "pandas[plot]",
     "plotly",
     "plotly-resampler; python_version < '3.14'",
-    "polars[numpy]",
+    "polars[numpy]>=1.0",
     "pytest",
     "pytest-cov",
     "fugue[dask,spark]>=0.9.4",

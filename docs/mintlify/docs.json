@@ -20,7 +20,8 @@
         "group": "Tutorials",
         "pages": [
           "docs/tutorials/multi_objective_model_selection.html",
-          "docs/tutorials/rectify_strategy.html"
+          "docs/tutorials/rectify_strategy.html",
+          "docs/tutorials/forecast_volatility.html"
         ]
       },
       {
@@ -28,6 +29,7 @@
         "pages": [
           "preprocessing.html",
           "feature_engineering.html",
+          "date_features.html",
           "evaluation.html",
           "losses.html",
           "plotting.html",
