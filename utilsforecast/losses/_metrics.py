@@ -43,7 +43,7 @@ import narwhals.stable.v2 as nw
 import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
-from ._loss_spec import (
+from ._spec import (
     LossMeta,
     ScaleContext,
     Spec,

@@ -11,7 +11,7 @@ import polars as pl
 import polars.testing
 import pytest
 
-from utilsforecast._loss_spec import (
+from utilsforecast.losses._spec import (
     LossMeta,
     ScaleContext,
     Spec,
