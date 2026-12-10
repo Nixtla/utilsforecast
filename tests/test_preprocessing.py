@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-from packaging.version import Version
 
 from utilsforecast.preprocessing import fill_gaps, id_time_grid
 
@@ -826,10 +825,6 @@ def test_id_time_grid_pandas_int_times_with_str_freq():
         id_time_grid(df, freq="D")
 
 
-@pytest.mark.skipif(
-    Version(pd.__version__) < Version("2.0"),
-    reason="pyarrow timestamps are only supported on pandas>=2",
-)
 @pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
 def test_fill_gaps_pandas_tz_aware_pyarrow(tz):
     pa = pytest.importorskip("pyarrow")
