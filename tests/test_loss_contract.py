@@ -14,7 +14,7 @@ import utilsforecast.losses as ufl
 NAMES = [n for n in ufl.__all__ if ufl.loss_meta(getattr(ufl, n)) is not None]
 RATIO_NAMES = (
     "spis mape wape smape mase rmae nd msse rmsse scaled_quantile_loss scaled_mqloss "
-    "scaled_crps forecast_percentage_change"
+    "scaled_crps"
 ).split()
 
 # positional parameters of each loss on `main`, before the migration to `@loss`,
@@ -23,7 +23,6 @@ DEFAULTS = {"id_col": "unique_id", "target_col": "y", "cutoff_col": "cutoff",
             "time_col": "ds", "q": 0.5, "power": 1.5, "a": 1.0}  # fmt: skip
 _T = ("id_col", "target_col", "cutoff_col")
 _S = ("seasonality", "train_df")
-_ITC = ("id_col", "time_col", "target_col", "cutoff_col")
 MAIN_SIGNATURES = {
     **dict.fromkeys(["mae", "mse", "rmse", "bias", "cfe", "pis", "mape", "wape", "smape", "nd", "calibration"], _T),
     "spis": ("train_df", *_T, "time_col"),
@@ -36,8 +35,6 @@ MAIN_SIGNATURES = {
     **dict.fromkeys(["coverage", "winkler_score"], ("level", *_T)),
     "tweedie_deviance": ("power", *_T),
     "linex": (*_T, "a"),
-    "excess_volatility": ("quantiles", *_ITC),
-    "forecast_percentage_change": _ITC,
 }  # fmt: skip
 
 
@@ -122,10 +119,6 @@ def test_engines_sorting_and_skipna(name):
     strict = _call(name, *_missing_cutoff("pandas"), skipna=False).to_native()
     models = [c for c in pd_res.columns if c not in ("unique_id", "cutoff")]
     assert strict[models].isna().sum().sum() > pd_res[models].isna().sum().sum()
-    if name == "forecast_percentage_change":  # the only loss that ignores y
-        for engine, out in res.items():
-            df = nw.from_native(_missing_cutoff(engine)[0]).drop("y").to_native()
-            assert _call(name, df, None).to_pandas().equals(out.to_pandas())
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -139,12 +132,6 @@ def test_zero_division_on_all_zero_frame(engine, name):
     default = _call(name, df, train).to_pandas()
     filled = _call(name, df, train, zero_division=7.0).to_pandas()
     values = [c for c in filled.columns if c not in ("unique_id", "cutoff")]
-    if ufl.loss_meta(getattr(ufl, name)).revision:
-        # the first cutoff of each serie has no revision to pair with
-        cutoff = filled["cutoff"]
-        first = cutoff == cutoff.groupby(filled["unique_id"]).transform("min")
-        assert filled.loc[first, values].isna().all().all()
-        default, filled = default[~first], filled[~first]
     # 0/0 is 0 by default where a zero denominator means a perfect match
     zero = inspect.signature(getattr(ufl, name)).parameters["zero_division"].default
     if zero is None:
