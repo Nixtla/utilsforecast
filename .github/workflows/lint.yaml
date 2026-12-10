@@ -29,4 +29,4 @@ jobs:
           cache-dependency-glob: ".pre-commit-config.yaml"
 
       - name: Run pre-commit
-        run: uvx pre-commit run --files utilsforecast/*
+        run: uvx pre-commit run --files $(git ls-files utilsforecast)
