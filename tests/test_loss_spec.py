@@ -871,3 +871,89 @@ def test_empty_train_window_keeps_null_row(engine):
     df, train = _engine(engine, df, train)
     res = _to_pd(_mae_over_mean(df, ["m1"], train))
     assert res["cutoff"].tolist() == [-1, 5] and pd.isna(res["m1"].iloc[0])
+
+
+_GRID_MODELS = {
+    "point": ["m1", "m2"],
+    "quantile": {"m1": "m1-lo-80", "m2": "m2-lo-80"},
+    "quantiles": {"m1": ["m1-lo-80", "m1-hi-80"], "m2": ["m2-lo-80", "m2-hi-80"]},
+    "interval": ["m1", "m2"],
+}
+
+
+def _grid_loss(kind, revision, uses_target, mask, agg):
+    def flat(p):
+        return [p] if isinstance(p, nw.Expr) else [e for q in p for e in flat(q)]
+
+    def diff(i):
+        return lambda y, p: (flat(p)[i] - (y if uses_target else 0)).abs()
+
+    @loss(input_kind=kind, revision=revision, uses_target=uses_target)
+    def grid(
+        df,
+        models,
+        id_col="unique_id",
+        time_col="ds",
+        target_col="y",
+        cutoff_col="cutoff",
+        level=80,
+        *,
+        skipna=True,
+    ):
+        rows = {"first": diff(0), "last": diff(-1)}
+        return Spec(rows=rows, agg=agg, mask=mask, combine=lambda g: g["last"])
+
+    return grid
+
+
+def _grid_frame():
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame(
+        [
+            {"unique_id": u, "cutoff": c, "ds": c + h}
+            for u in ["a", "b"]
+            for c in range(3)
+            for h in range(1, 4)
+        ]
+    )
+    df["y"] = rng.uniform(1, 10, len(df))
+    for col in ["m1", "m1-lo-80", "m1-hi-80", "m2", "m2-lo-80", "m2-hi-80"]:
+        df[col] = df["y"] + rng.normal(0, 1, len(df))
+    return df
+
+
+@pytest.mark.parametrize("agg", ["mean", "sum"])
+@pytest.mark.parametrize("skipna", [True, False])
+@pytest.mark.parametrize("mask", ["row", "component"])
+@pytest.mark.parametrize("uses_target", [True, False])
+@pytest.mark.parametrize("revision", [False, True])
+@pytest.mark.parametrize("kind", ["point", "quantile", "quantiles", "interval"])
+def test_decorator_flag_grid(kind, revision, uses_target, mask, skipna, agg):
+    fn = _grid_loss(kind, revision, uses_target, mask, agg)
+    models = _GRID_MODELS[kind]
+    clean = _grid_frame()
+    # the first prediction input of m1 (a forecast with a revision, if any)
+    dirty = clean.copy()
+    at = (dirty["unique_id"] == "a") & (dirty["cutoff"] == 0) & (dirty["ds"] == 2)
+    dirty.loc[at, ["m1", "m1-lo-80"]] = np.nan
+    res = {}
+    for engine in ["pandas", "polars"]:
+        dfs = _engine(engine, clean, dirty)
+        res[engine] = [_to_pd(fn(df, models, skipna=skipna)) for df in dfs]
+    out, out_null = res["pandas"]
+    pd.testing.assert_frame_equal(res["polars"][1], out_null)
+
+    no_revision = (out["cutoff"] == 0).to_numpy() & revision  # null by design
+    vals = out[["m1", "m2"]].to_numpy(float)
+    assert (np.isnan(vals) == no_revision[:, None]).all()
+    assert np.isfinite(vals[~no_revision]).all()
+
+    # the pair holding the null is reported at the revision's cutoff
+    hit = (out["unique_id"] == "a") & (out["cutoff"] == int(revision))
+    assert (out_null["m1"].isna() == (no_revision | (hit & (not skipna)))).all()
+    assert (out_null["m2"].isna() == no_revision).all()
+
+    n_inputs = (1 if kind in ("point", "quantile") else 2) * (1 + revision)
+    if mask == "component" and skipna and n_inputs > 1:
+        # only "first" read the null: "last" keeps every row
+        np.testing.assert_array_equal(out_null["m1"], out["m1"])
