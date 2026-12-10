@@ -4,7 +4,7 @@ __all__ = ["id_time_grid", "fill_gaps"]
 
 
 import warnings
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Union
 
@@ -15,33 +15,84 @@ from .compat import DFType, pl, pl_DataFrame, pl_Series
 from .processing import group_by, repeat
 from .validation import _is_int_dtype, validate_format, validate_freq
 
+_EMPTY_SERIES_MSG = "Some series don't have any times between their start and end."
 
-def _determine_bound(bound, freq, times_by_id, agg, tz, grid_tz) -> np.ndarray:
-    if bound == "per_serie":
-        out = times_by_id[agg].to_numpy()
+
+def _parse_bound(bound, tz):
+    if isinstance(bound, str):
+        if bound in ("per_serie", "global"):
+            return bound
+        # numpy only parses ISO dates, pandas also accepts ambiguous formats
+        iso_year = np.datetime64(bound[:10]).astype("datetime64[Y]")
+        if str(iso_year) != str(pd.Timestamp(bound).year):
+            raise ValueError(f"Bound {bound!r} isn't a valid ISO date.")
+    elif not isinstance(bound, (date, np.datetime64)):
+        raise ValueError(f"Time column has a datetime type but the bound is {bound!r}.")
+    bound = pd.Timestamp(bound)
+    if tz is None:
+        return bound
+    if bound.tz is None:
+        return bound.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+    return bound.tz_convert(tz)
+
+
+def _to_wall_time(times, tz):
+    return times if times.tz is None else times.tz_convert(tz).tz_localize(None)
+
+
+def _get_grid_tz(times: pd.DatetimeIndex, freq: str):
+    """Timezone where the times align with the frequency, 'UTC' if they don't in their own."""
+    if str(times.tz) == "UTC":
+        return times.tz
+    if freq in ("D", "W", "M", "Y"):
+        unit = "D"
+        local_tz = times.tz
     else:
-        # the following return a scalar
+        # sub-daily steps are absolute, a fixed offset isn't affected by DST
+        utc_offset = times[0].utcoffset()
+        local_tz = timezone(utc_offset)
+        if freq != "h" or not utc_offset % timedelta(hours=1):
+            return local_tz
+        unit = "h"
+
+    # converting is slow with DST and the series share most of their times
+    counts = times.value_counts(sort=False)
+
+    def n_aligned(tz):
+        wall_times = _to_wall_time(counts.index, tz)
+        return counts.to_numpy()[wall_times == wall_times.floor(unit)].sum()
+
+    return "UTC" if n_aligned("UTC") > n_aligned(local_tz) else local_tz
+
+
+def _align_start_to_utc(start, freq) -> pd.Timestamp:
+    utc_start = start.tz_convert("UTC")
+    if freq == "h":
+        return utc_start.ceil("h")
+    if utc_start == utc_start.normalize():
+        return utc_start
+    # the local date is the intended period, the UTC one can be the previous or next
+    return start.tz_localize(None).tz_localize("UTC")
+
+
+def _determine_bound(bound, freq, times_by_id, agg, grid_tz) -> np.ndarray:
+    times = times_by_id[agg]
+    if isinstance(freq, str):
+        times = _to_wall_time(pd.DatetimeIndex(times), grid_tz)
+    times = times.to_numpy()
+    if times.dtype.kind in "iu":
+        # the exclusive end could overflow smaller types
+        times = times.astype(np.int64)
+    if bound == "per_serie":
+        out = times
+    else:
         if bound == "global":
-            val = getattr(times_by_id[agg].to_numpy(), agg)()
-            if isinstance(freq, str):
-                val = np.datetime64(val)
+            val = getattr(times, agg)()
+        elif isinstance(bound, pd.Timestamp):
+            val = _to_wall_time(bound, grid_tz).to_datetime64()
         else:
-            if isinstance(freq, str):
-                if isinstance(bound, (int, np.integer)):
-                    raise ValueError(
-                        f"Time column has a datetime type but the bound is {bound!r}."
-                    )
-                bound = pd.Timestamp(bound)
-                if tz is not None and bound.tz is None:
-                    bound = bound.tz_localize(
-                        tz, ambiguous=True, nonexistent="shift_forward"
-                    )
-                if bound.tz is not None:
-                    bound = bound.tz_convert(grid_tz).tz_localize(None)
-                val = bound.to_datetime64()
-            else:
-                val = bound
-        out = np.full(times_by_id.shape[0], val)
+            val = bound
+        out = np.full(times.size, val)
     if isinstance(freq, str):
         out = out.astype(f"datetime64[{freq}]")
     return out
@@ -169,9 +220,13 @@ def id_time_grid(
                 ).alias(time_col)
             )
         return grid.explode(time_col)
-    tz = None
-    grid_tz = "UTC"
+    grid_tz = None
     if isinstance(freq, str):
+        validate_freq(df[time_col], freq=freq)
+        all_times = pd.DatetimeIndex(df[time_col])
+        tz = all_times.tz
+        start = _parse_bound(start, tz)
+        end = _parse_bound(end, tz)
         offset = pd.tseries.frequencies.to_offset(freq)
         n = offset.n
         if isinstance(offset.base, pd.offsets.Minute):
@@ -180,6 +235,8 @@ def id_time_grid(
         elif isinstance(offset.base, pd.offsets.BusinessDay):
             if n != 1:
                 raise NotImplementedError("Multiple of a business day")
+            freq = "D"
+        elif isinstance(offset.base, pd.offsets.Day):
             freq = "D"
         elif isinstance(offset.base, pd.offsets.Hour):
             # hours are represented as 'h' in numpy
@@ -210,25 +267,20 @@ def id_time_grid(
             # such as MS = 'Month Start' -> 'M', YS = 'Year Start' -> 'Y'
             freq = freq[0]
         delta: Union[np.timedelta64, int] = np.timedelta64(n, freq)
-        tz = df[time_col].dt.tz
         if tz is not None:
-            if freq in ("D", "W", "M", "Y"):
-                utc_times = df[time_col].dt.tz_convert("UTC")
-                # local midnights don't align with UTC ones
-                if (utc_times != utc_times.dt.normalize()).any():
-                    grid_tz = tz
-            df = df.copy(deep=False)
-            df[time_col] = df[time_col].dt.tz_convert(grid_tz).dt.tz_localize(None)
+            grid_tz = _get_grid_tz(all_times, freq)
     else:
         delta = freq
     times_by_id = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
-    starts = _determine_bound(start, freq, times_by_id, "min", tz, grid_tz)
-    ends = _determine_bound(end, freq, times_by_id, "max", tz, grid_tz) + delta
-    sizes = ((ends - starts) / delta).astype(np.int64)
-    times = np.hstack(
-        [np.arange(start, end, delta) for start, end in zip(starts, ends)]
-    )
-    uids = np.repeat(times_by_id.index, sizes)
+    explicit_utc_start = grid_tz == "UTC" and isinstance(start, pd.Timestamp)
+    grid_start = _align_start_to_utc(start, freq) if explicit_utc_start else start
+    starts = _determine_bound(grid_start, freq, times_by_id, "min", grid_tz)
+    ends = _determine_bound(end, freq, times_by_id, "max", grid_tz)
+    if (starts > ends).any():
+        raise ValueError(_EMPTY_SERIES_MSG)
+    ranges = [np.arange(start, end, delta) for start, end in zip(starts, ends + 1)]
+    times = np.hstack(ranges)
+    uids = np.repeat(times_by_id.index, [r.size for r in ranges])
     if isinstance(freq, str):
         if isinstance(offset.base, pd.offsets.BusinessDay):
             # data was generated daily, we need to keep only business days
@@ -236,17 +288,34 @@ def id_time_grid(
             uids = uids[bdays]
             times = times[bdays]
         times = pd.Index(times.astype("datetime64[ns]", copy=False))
-        first_time = np.datetime64(df.iloc[0][time_col])
-        was_truncated = first_time != first_time.astype(f"datetime64[{freq}]")
-        if was_truncated:
+        # match the times produced by resample on DST transitions at midnight
+        first_time = _to_wall_time(all_times[0], grid_tz)
+        truncated = pd.Timestamp(
+            first_time.to_datetime64().astype(f"datetime64[{freq}]")
+        )
+        truncated = truncated.tz_localize(
+            grid_tz, ambiguous=True, nonexistent="shift_forward"
+        )
+        if first_time != truncated.tz_localize(None):
             times += offset.base
         if tz is not None:
-            # match the times produced by resample on DST transitions at midnight
+            # localizing is slow with DST and the series share most of their times
+            localize_unique = grid_tz is tz and str(tz) != "UTC"
+            if localize_unique:
+                codes, times = pd.factorize(times)
             times = times.tz_localize(
                 grid_tz,
                 ambiguous=np.ones(times.size, dtype=bool),
                 nonexistent="shift_forward",
             ).tz_convert(tz)
+            if localize_unique:
+                times = times.take(codes)
+            if explicit_utc_start:
+                keep = times >= start
+                uids = uids[keep]
+                times = times[keep]
+                if pd.unique(uids).size < times_by_id.shape[0]:
+                    raise ValueError(_EMPTY_SERIES_MSG)
     return pd.DataFrame(
         {
             id_col: uids,
