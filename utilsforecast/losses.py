@@ -1,6 +1,15 @@
+# ruff: noqa: ARG001
 """Loss functions for model evaluation."""
 
 __all__ = [
+    "loss",
+    "Spec",
+    "ScaleContext",
+    "LossMeta",
+    "loss_meta",
+    "safe_div",
+    "seasonal_naive",
+    "in_sample_mean",
     "mae",
     "mse",
     "rmse",
@@ -30,20 +39,28 @@ __all__ = [
     "forecast_percentage_change",
 ]
 
-import warnings
-from typing import Callable, Dict, List, Union
+from typing import Any, Callable, Dict, List, Optional
 
 import narwhals.stable.v2 as nw
 import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
+from ._loss_spec import (
+    LossMeta,
+    ScaleContext,
+    Spec,
+    _get_group_cols,  # noqa: F401  # kept importable from this module
+    in_sample_mean,
+    loss,
+    loss_meta,
+    safe_div,
+    seasonal_naive,
+)
 
-def _get_group_cols(df: IntoDataFrameT, id_col: str, cutoff_col: str) -> list[str]:
-    if cutoff_col in df.columns:
-        group_cols = [cutoff_col, id_col]
-    else:
-        group_cols = [id_col]
-    return group_cols
+
+def _zero_to_nan(series):
+    """Kept importable from this module for backward compatibility."""
+    return nw.when(series == 0).then(float("nan")).otherwise(series)
 
 
 def _base_docstring(*args, **kwargs) -> Callable:
@@ -68,62 +85,31 @@ def _base_docstring(*args, **kwargs) -> Callable:
     return docstring_decorator(*args, **kwargs)
 
 
-def _nw_agg_expr(
-    df: IntoDataFrameT,
-    models: Union[list[str], list[tuple[str, str]]],
-    id_col: str,
-    cutoff_col: str,
-    gen_expr: Callable[[Union[str, tuple[str, str]]], nw.Expr],
-    agg: str = "mean",
-) -> IntoDataFrameT:
-    exprs = [gen_expr(model) for model in models]
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-    return (
-        nw.from_native(df)
-        .select([*group_cols, *exprs])
-        .group_by(*group_cols)
-        .agg(getattr(nw.all(), agg)())
-        .sort(*group_cols)
-        .to_native()
-    )
+def _eager(df: Any) -> Optional[nw.DataFrame]:
+    """`df` as a narwhals DataFrame, or None when lazy (its data is not checked)."""
+    frame = nw.from_native(df)
+    return frame if isinstance(frame, nw.DataFrame) else None
 
 
-def _create_train_with_cutoffs(
-    train_df: IntoDataFrameT,
-    df: IntoDataFrameT,
-    id_col: str,
-    time_col: str,
-    cutoff_col: str,
-) -> IntoDataFrameT:
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-    train_df = nw.from_native(train_df)
-
-    if cutoff_col in group_cols:
-        cutoffs_df = nw.from_native(df).select(*group_cols).unique()
-        train_df = train_df.join(cutoffs_df, on=id_col, how="inner").filter(
-            nw.col(time_col) <= nw.col(cutoff_col)
-        )
-
-    return train_df
+def _pinball(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
+    error = target - pred
+    return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
 
 
-def _scale_loss(
-    df: IntoDataFrameT,
-    models: List[str],
-    scales: IntoDataFrameT,
-    id_col: str,
-    cutoff_col: str,
-) -> IntoDataFrameT:
-    exprs = [(nw.col(m) / nw.col("scale")).alias(m) for m in models]
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-    return (
-        nw.from_native(df)
-        .join(nw.from_native(scales), on=group_cols)
-        .select([*group_cols, *exprs])
-        .to_native()
-    )
+def _abs_error(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
+    return (y - pred).abs()
 
 
+def _squared_error(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
+    return (y - pred) ** 2
+
+
+def _scaled(zero_division: Optional[float]) -> Callable:
+    """`combine` that divides the single component by the scale."""
+    return lambda g: safe_div(g["value"], g.scale, zero_division)
+
+
+@loss.point()
 @_base_docstring
 def mae(
     df: IntoDataFrameT,
@@ -131,7 +117,9 @@ def mae(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Mean Absolute Error (MAE)
 
     MAE measures the relative prediction
@@ -139,15 +127,10 @@ def mae(
     deviation of the prediction and the true
     value at a given time and averages these devations
     over the length of the series."""
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
-        gen_expr=lambda m: (nw.col(target_col) - nw.col(m)).abs().alias(m),
-    )
+    return Spec(rows=_abs_error)
 
 
+@loss.point()
 @_base_docstring
 def mse(
     df: IntoDataFrameT,
@@ -155,7 +138,9 @@ def mse(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Mean Squared Error (MSE)
 
     MSE measures the relative prediction
@@ -163,15 +148,10 @@ def mse(
     squared deviation of the prediction and the true
     value at a given time, and averages these devations
     over the length of the series."""
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
-        gen_expr=lambda m: ((nw.col(target_col) - nw.col(m)) ** 2).alias(m),
-    )
+    return Spec(rows=_squared_error)
 
 
+@loss.point()
 @_base_docstring
 def rmse(
     df: IntoDataFrameT,
@@ -179,7 +159,9 @@ def rmse(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Root Mean Squared Error (RMSE)
 
     RMSE measures the relative prediction
@@ -190,19 +172,10 @@ def rmse(
     as the original time series so its comparison with other
     series is possible only if they share a common scale.
     RMSE has a direct connection to the L2 norm."""
-
-    df = mse(
-        df=df,
-        models=models,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    return (
-        nw.from_native(df).with_columns(*[nw.col(m).sqrt() for m in models]).to_native()
-    )
+    return Spec(rows=_squared_error, combine=lambda g: g["value"].sqrt())
 
 
+@loss.point()
 @_base_docstring
 def bias(
     df: IntoDataFrameT,
@@ -210,19 +183,16 @@ def bias(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Forecast estimator bias.
 
     Defined as prediction - actual"""
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
-        gen_expr=lambda m: (nw.col(m) - nw.col(target_col)).alias(m),
-    )
+    return Spec(rows=lambda y, pred: pred - y)
 
 
+@loss.point()
 @_base_docstring
 def cfe(
     df: IntoDataFrameT,
@@ -230,22 +200,18 @@ def cfe(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """
     Cumulative Forecast Error (CFE)
 
     Total signed forecast error per series. Positive values mean under forecast; negative mean over forecast.
     """
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
-        gen_expr=lambda m: (nw.col(m) - nw.col(target_col)).alias(m),
-        agg="sum",
-    )
+    return Spec(rows=lambda y, pred: pred - y, agg="sum")
 
 
+@loss.point()
 @_base_docstring
 def pis(
     df: IntoDataFrameT,
@@ -253,23 +219,19 @@ def pis(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """
     Compute the raw Absolute Periods In Stock (PIS) for one or multiple models.
 
     The PIS metric sums the absolute forecast errors per series without any scaling,
     yielding a scale-dependent measure of bias.
     """
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
-        gen_expr=lambda m: (nw.col(m) - nw.col(target_col)).abs().alias(m),
-        agg="sum",
-    )
+    return Spec(rows=_abs_error, agg="sum")
 
 
+@loss.point(needs_train=True)
 def spis(
     df: IntoDataFrameT,
     models: List[str],
@@ -278,7 +240,10 @@ def spis(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     time_col: str = "ds",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """
     Compute the scaled Absolute Periods In Stock (sAPIS) for one or multiple models.
 
@@ -296,41 +261,15 @@ def spis(
     Returns:
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
     """
-
-    def gen_expr(_m):
-        return nw.col(target_col).alias("scale")
-
-    df = nw.from_native(df)
-    train_df = _create_train_with_cutoffs(
-        train_df=train_df,
-        df=df,
-        id_col=id_col,
-        time_col=time_col,
-        cutoff_col=cutoff_col,
-    )
-    scales = _nw_agg_expr(
-        df=train_df,
-        models=["unused"],
-        id_col=id_col,
-        cutoff_col=cutoff_col,
-        gen_expr=gen_expr,
-    )
-    raw = pis(
-        df=df,
-        models=models,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    return _scale_loss(
-        df=raw, models=models, scales=scales, id_col=id_col, cutoff_col=cutoff_col
+    return Spec(
+        rows=_abs_error,
+        agg="sum",
+        scale=in_sample_mean(),
+        combine=_scaled(zero_division),
     )
 
 
-def _zero_to_nan(series):
-    return nw.when(series == 0).then(float("nan")).otherwise(series)
-
-
+@loss.point()
 @_base_docstring
 def mape(
     df: IntoDataFrameT,
@@ -338,7 +277,10 @@ def mape(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Mean Absolute Percentage Error (MAPE)
 
     MAPE measures the relative prediction
@@ -347,21 +289,10 @@ def mape(
     averages these devations over the length of the series.
     The closer to zero an observed value is, the higher penalty MAPE loss
     assigns to the corresponding error."""
-
-    def gen_expr(model):
-        abs_err = (nw.col(target_col) - nw.col(model)).abs()
-        abs_target = _zero_to_nan(nw.col(target_col)).abs()
-        return (abs_err / abs_target).alias(model)
-
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=lambda y, pred: safe_div((y - pred).abs(), y.abs(), zero_division))
 
 
+@loss.point()
 @_base_docstring
 def smape(
     df: IntoDataFrameT,
@@ -369,7 +300,10 @@ def smape(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = 0.0,  # 0/0: prediction equals target
+) -> Spec:
     """Symmetric Mean Absolute Percentage Error (SMAPE)
 
     SMAPE measures the relative prediction
@@ -380,26 +314,14 @@ def smape(
     of the series. This allows the SMAPE to have bounds between
     0% and 100% which is desirable compared to normal MAPE that
     may be undetermined when the target is zero."""
-
-    def gen_expr(model):
-        abs_err = (nw.col(model) - nw.col(target_col)).abs()
-        denominator = nw.col(model).abs() + nw.col(target_col).abs()
-        return (
-            nw.when(denominator == 0)
-            .then(0.0)
-            .otherwise(abs_err / denominator)
-            .alias(model)
+    return Spec(
+        rows=lambda y, pred: safe_div(
+            (pred - y).abs(), pred.abs() + y.abs(), zero_division
         )
-
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
     )
 
 
+@loss.point(needs_train=True)
 def mase(
     df: IntoDataFrameT,
     models: List[str],
@@ -409,7 +331,10 @@ def mase(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     time_col: str = "ds",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Mean Absolute Scaled Error (MASE)
 
     MASE measures the relative prediction
@@ -435,43 +360,31 @@ def mase(
     References:
         [1] https://robjhyndman.com/papers/mase.pdf
     """
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-
-    def scale_expr(_m):
-        lagged = nw.col(target_col).shift(seasonality).over(group_cols)
-        return (nw.col(target_col) - lagged).abs().alias("scale")
-
-    mae_df = mae(
-        df=df,
-        models=models,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    train_df = _create_train_with_cutoffs(
-        train_df=train_df,
-        df=df,
-        id_col=id_col,
-        time_col=time_col,
-        cutoff_col=cutoff_col,
-    )
-
-    scales = _nw_agg_expr(
-        df=train_df,
-        models=["unused"],
-        id_col=id_col,
-        gen_expr=scale_expr,
-        cutoff_col=cutoff_col,
-    )
-    return _scale_loss(
-        df=mae_df,
-        models=models,
-        scales=scales,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
+    return Spec(
+        rows=_abs_error,
+        scale=seasonal_naive(_abs_error, seasonality),
+        combine=_scaled(zero_division),
     )
 
 
+def _baseline_mae(baseline: str, cutoff_col: str) -> Callable[[ScaleContext], Any]:
+    """Scale: MAE of the `baseline` column over each group, on its own valid rows."""
+
+    def scale(ctx: ScaleContext):
+        frame = ctx.df.select(*ctx.group_cols, ctx.target_col, baseline)
+        res = mae(
+            frame.to_native(),
+            [baseline],
+            id_col=ctx.id_col,
+            target_col=ctx.target_col,
+            cutoff_col=cutoff_col,
+        )
+        return nw.from_native(res).rename({baseline: "scale"}).to_native()
+
+    return scale
+
+
+@loss.point()
 def rmae(
     df: IntoDataFrameT,
     models: List[str],
@@ -479,7 +392,10 @@ def rmae(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Relative Mean Absolute Error (RMAE)
 
     Calculates the RAME between two sets of forecasts (from two different forecasting methods).
@@ -497,24 +413,29 @@ def rmae(
     Returns:
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
     """
-    df = nw.from_native(df)
-    if df[baseline].is_null().any():
-        raise ValueError(f"baseline model ({baseline}) contains NaNs.")
-    mae_df = mae(df, models, id_col, target_col, cutoff_col)
-    scales = (
-        nw.from_native(mae(df, [baseline], id_col, target_col, cutoff_col))
-        .rename({baseline: "scale"})
-        .with_columns(scale=_zero_to_nan(nw.col("scale")))
-    )
-    return _scale_loss(
-        df=mae_df,
-        models=models,
-        scales=scales,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
+    frame = _eager(df)
+    if frame is not None:
+        col = frame[baseline]
+        nan = col.dtype.is_float() and col.is_nan().any()
+        if col.is_null().any() or nan:
+            raise ValueError(f"baseline model ({baseline}) contains NaNs.")
+    return Spec(
+        rows=_abs_error,
+        scale=_baseline_mae(baseline, cutoff_col),
+        combine=_scaled(zero_division),
     )
 
 
+def _sum_ratio(zero_division: Optional[float]) -> Spec:
+    """sum |y - pred| / sum |y| over the rows where the model is present."""
+    return Spec(
+        rows={"num": _abs_error, "den": lambda y, _: y.abs()},
+        agg="sum",
+        combine=lambda g: safe_div(g["num"], g["den"], zero_division),
+    )
+
+
+@loss.point()
 @_base_docstring
 def nd(
     df: IntoDataFrameT,
@@ -522,7 +443,10 @@ def nd(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Normalized Deviation (ND)
 
     ND measures the relative prediction
@@ -530,29 +454,10 @@ def nd(
     sum of the absolute deviation of the prediction and the true
     value at a given time and dividing it by the sum of the absolute
     value of the ground truth."""
-
-    def gen_expr(model):
-        return ((nw.col(target_col) - nw.col(model)).abs()).alias(model)
-
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-
-    return (
-        nw.from_native(df)
-        .select(
-            *group_cols,
-            nw.col(target_col).abs().alias("scale"),
-            *[gen_expr(m) for m in models],
-        )
-        .group_by(*group_cols)
-        .agg(nw.all().sum())
-        .select(
-            *group_cols, *[(nw.col(m) / _zero_to_nan(nw.col("scale"))) for m in models]
-        )
-        .sort(*group_cols)
-        .to_native()
-    )
+    return _sum_ratio(zero_division)
 
 
+@loss.point()
 @_base_docstring
 def wape(
     df: IntoDataFrameT,
@@ -560,7 +465,10 @@ def wape(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Weighted Absolute Percentage Error (WAPE)
 
     WAPE = sum(|y - ŷ|) / sum(|y|)
@@ -572,17 +480,11 @@ def wape(
 
     WAPE is mathematically identical to the Normalized Deviation (`nd`); it is
     also known as wMAPE or the MAD/Mean ratio. It is exposed under the WAPE
-    name -- the most common name for this metric in business forecasting -- and
-    delegates to `nd`."""
-    return nd(
-        df=df,
-        models=models,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
+    name, the most common name for this metric in business forecasting."""
+    return _sum_ratio(zero_division)
 
 
+@loss.point(needs_train=True)
 def msse(
     df: IntoDataFrameT,
     models: List[str],
@@ -592,7 +494,10 @@ def msse(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     time_col: str = "ds",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Mean Squared Scaled Error (MSSE)
 
     MSSE measures the relative prediction
@@ -616,42 +521,14 @@ def msse(
     References:
         [1] https://otexts.com/fpp3/accuracy.html
     """
-    mse_df = mse(
-        df=df,
-        models=models,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    train_df = _create_train_with_cutoffs(
-        train_df=train_df,
-        df=df,
-        id_col=id_col,
-        time_col=time_col,
-        cutoff_col=cutoff_col,
-    )
-    train_group_cols = _get_group_cols(
-        df=train_df, id_col=id_col, cutoff_col=cutoff_col
-    )
-    baseline = train_df.with_columns(
-        scale=nw.col(target_col).shift(seasonality).over(*train_group_cols)
-    )
-    scales = mse(
-        df=baseline,
-        models=["scale"],
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    return _scale_loss(
-        df=mse_df,
-        scales=scales,
-        models=models,
-        id_col=id_col,
-        cutoff_col=cutoff_col,
+    return Spec(
+        rows=_squared_error,
+        scale=seasonal_naive(_squared_error, seasonality),
+        combine=_scaled(zero_division),
     )
 
 
+@loss.point(needs_train=True)
 def rmsse(
     df: IntoDataFrameT,
     models: List[str],
@@ -661,29 +538,42 @@ def rmsse(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     time_col: str = "ds",
-) -> IntoDataFrameT:
-    res = msse(
-        df,
-        models=models,
-        seasonality=seasonality,
-        train_df=train_df,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-        time_col=time_col,
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
+    """Root Mean Squared Scaled Error (RMSSE)
+
+    MSSE measures the relative prediction
+    accuracy of a forecasting method by comparinng the mean squared errors
+    of the prediction and the observed value against the mean
+    squared errors of the seasonal naive model.
+
+    Args:
+        df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
+        models (list of str): Columns that identify the models predictions.
+        seasonality (int): Main frequency of the time series;
+            Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
+        train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
+        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+
+    Returns:
+        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+
+    References:
+        [1] https://otexts.com/fpp3/accuracy.html
+    """
+    return Spec(
+        rows=_squared_error,
+        scale=seasonal_naive(_squared_error, seasonality),
+        # sqrt the ratio, not the zero_division fill: that is used as-is
+        combine=lambda g: safe_div(g["value"].sqrt(), g.scale.sqrt(), zero_division),
     )
-    return (
-        nw.from_native(res)
-        .with_columns(*[nw.col(m).sqrt() for m in models])
-        .to_native()
-    )
 
 
-rmsse.__doc__ = msse.__doc__.replace(  # type: ignore[union-attr]
-    "Mean Squared Scaled Error (MSSE)", "Root Mean Squared Scaled Error (RMSSE)"
-)
-
-
+@loss.quantile()
 def quantile_loss(
     df: IntoDataFrameT,
     models: Dict[str, str],
@@ -691,7 +581,9 @@ def quantile_loss(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Quantile Loss (QL)
 
     QL measures the deviation of a quantile forecast.
@@ -710,23 +602,10 @@ def quantile_loss(
     Returns:
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
     """
-
-    def gen_expr(model):
-        model_name, pred_col = model
-        delta_y = nw.col(target_col) - nw.col(pred_col)
-        return nw.max_horizontal(
-            (q * delta_y).alias("a"), ((q - 1) * delta_y).alias("b")
-        ).alias(model_name)
-
-    return _nw_agg_expr(
-        df=df,
-        models=list(models.items()),
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=lambda y, pred: _pinball(y, pred, q))
 
 
+@loss.quantile(needs_train=True)
 def scaled_quantile_loss(
     df: IntoDataFrameT,
     models: Dict[str, str],
@@ -737,7 +616,10 @@ def scaled_quantile_loss(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     time_col: str = "ds",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Scaled Quantile Loss (SQL)
 
     SQL measures the deviation of a quantile forecast scaled by
@@ -765,43 +647,26 @@ def scaled_quantile_loss(
     References:
         [1] https://www.sciencedirect.com/science/article/pii/S0169207021001722
     """
-    qloss_df = quantile_loss(
-        df=df,
-        models=models,
-        q=q,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    train_df = _create_train_with_cutoffs(
-        train_df=train_df,
-        df=df,
-        id_col=id_col,
-        time_col=time_col,
-        cutoff_col=cutoff_col,
-    )
-    train_group_cols = _get_group_cols(
-        df=train_df, id_col=id_col, cutoff_col=cutoff_col
-    )
-    baseline = train_df.with_columns(
-        scale=nw.col(target_col).shift(seasonality).over(*train_group_cols)
-    )
-    scales = mae(
-        df=baseline,
-        models=["scale"],
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    return _scale_loss(
-        df=qloss_df,
-        scales=scales,
-        models=list(models.keys()),
-        id_col=id_col,
-        cutoff_col=cutoff_col,
+    return Spec(
+        rows=lambda y, pred: _pinball(y, pred, q),
+        scale=seasonal_naive(_abs_error, seasonality),
+        combine=_scaled(zero_division),
     )
 
 
+def _per_quantile(quantiles: np.ndarray) -> Dict[str, Callable]:
+    """One pinball component per quantile, so each averages over its own valid rows."""
+    return {
+        f"q{i}": (lambda y, pred, i=i, q=q: _pinball(y, pred[i], q))
+        for i, q in enumerate(np.asarray(quantiles))
+    }
+
+
+def _mean_of_quantiles(g, quantiles: np.ndarray) -> nw.Expr:
+    return nw.mean_horizontal(*(g[f"q{i}"] for i in range(len(quantiles))))
+
+
+@loss.quantiles()
 def mqloss(
     df: IntoDataFrameT,
     models: Dict[str, List[str]],
@@ -809,7 +674,9 @@ def mqloss(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Multi-Quantile loss (MQL)
 
     MQL calculates the average multi-quantile Loss for
@@ -837,51 +704,14 @@ def mqloss(
     References:
         [1] https://www.jstor.org/stable/2629907
     """
-
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-
-    # Not the most efficient implementation
-    # Sort quantiles and reorder forecasts to match
-    # This ensures correct pairing regardless of input order
-    sorted_indices = np.argsort(quantiles)
-    sorted_quantiles = quantiles[sorted_indices]
-
-    # Reorder forecast columns according to sorted quantile indices
-    sorted_models = {
-        model: [forecasts[i] for i in sorted_indices]
-        for model, forecasts in models.items()
-    }
-
-    # Map each sorted quantile to its corresponding forecast column
-    quantile_preds = {}
-    for q, idx in zip(sorted_quantiles, range(len(sorted_quantiles))):
-        quantile_preds[q] = {
-            model: forecasts[idx] for model, forecasts in sorted_models.items()
-        }
-
-    res = nw.concat(
-        [
-            nw.from_native(
-                quantile_loss(
-                    df,
-                    models=quantile_preds[q],
-                    q=q,
-                    id_col=id_col,
-                    target_col=target_col,
-                    cutoff_col=cutoff_col,
-                )
-            )
-            for q in sorted_quantiles
-        ]
+    return Spec(
+        rows=_per_quantile(quantiles),
+        combine=lambda g: _mean_of_quantiles(g, quantiles),
+        mask="component",
     )
-    res = res.group_by(group_cols).agg(
-        [nw.col(col).mean().alias(col) for col in res.columns if col not in group_cols]
-    )
-    res = res.to_native()
-
-    return res
 
 
+@loss.quantiles(needs_train=True)
 def scaled_mqloss(
     df: IntoDataFrameT,
     models: Dict[str, List[str]],
@@ -892,7 +722,10 @@ def scaled_mqloss(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     time_col: str = "ds",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Scaled Multi-Quantile loss (SMQL)
 
     SMQL calculates the average multi-quantile Loss for
@@ -925,43 +758,17 @@ def scaled_mqloss(
     References:
         [1] https://www.sciencedirect.com/science/article/pii/S0169207021001722
     """
-    mql_df = mqloss(
-        df=df,
-        models=models,
-        quantiles=quantiles,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    train_df = _create_train_with_cutoffs(
-        train_df=train_df,
-        df=df,
-        id_col=id_col,
-        time_col=time_col,
-        cutoff_col=cutoff_col,
-    )
-    train_group_cols = _get_group_cols(
-        df=train_df, id_col=id_col, cutoff_col=cutoff_col
-    )
-    baseline = train_df.with_columns(
-        scale=nw.col(target_col).shift(seasonality).over(*train_group_cols)
-    )
-    scales = mae(
-        df=baseline,
-        models=["scale"],
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    return _scale_loss(
-        df=mql_df,
-        scales=scales,
-        models=list(models.keys()),
-        id_col=id_col,
-        cutoff_col=cutoff_col,
+    return Spec(
+        rows=_per_quantile(quantiles),
+        scale=seasonal_naive(_abs_error, seasonality),
+        combine=lambda g: safe_div(
+            _mean_of_quantiles(g, quantiles), g.scale, zero_division
+        ),
+        mask="component",
     )
 
 
+@loss.interval()
 def coverage(
     df: IntoDataFrameT,
     models: List[str],
@@ -969,7 +776,9 @@ def coverage(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Coverage of y with y_hat_lo and y_hat_hi.
 
     Args:
@@ -986,23 +795,10 @@ def coverage(
     References:
         [1] https://www.jstor.org/stable/2629907
     """
-
-    def gen_expr(model):
-        return (
-            nw.col(target_col)
-            .is_between(nw.col(f"{model}-lo-{level}"), nw.col(f"{model}-hi-{level}"))
-            .alias(model)
-        )
-
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=lambda y, pred: y.is_between(*pred).cast(nw.Float64))
 
 
+@loss.interval()
 def winkler_score(
     df: IntoDataFrameT,
     models: List[str],
@@ -1010,7 +806,9 @@ def winkler_score(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Winkler Score
 
     The Winkler score evaluates a prediction interval by rewarding narrow
@@ -1045,34 +843,28 @@ def winkler_score(
         raise ValueError(f"`level` must satisfy 0 < level < 100, but got {level}.")
     alpha = (100 - level) / 100
 
-    def gen_expr(model):
-        lo = nw.col(f"{model}-lo-{level}")
-        hi = nw.col(f"{model}-hi-{level}")
-        y = nw.col(target_col)
-        width = hi - lo
+    def score(y, pred):
+        lo, hi = pred
         penalty = (
             nw.when(y < lo)
             .then((2 / alpha) * (lo - y))
             .otherwise(nw.when(y > hi).then((2 / alpha) * (y - hi)).otherwise(0.0))
         )
-        return (width + penalty).alias(model)
+        return hi - lo + penalty
 
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=score)
 
 
+@loss.quantile()
 def calibration(
     df: IntoDataFrameT,
     models: Dict[str, str],
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """
     Fraction of y that is lower than the model's predictions.
 
@@ -1089,20 +881,10 @@ def calibration(
     References:
         [1] https://www.jstor.org/stable/2629907
     """
-
-    def gen_expr(model):
-        model_name, q_preds = model
-        return (nw.col(target_col) <= nw.col(q_preds)).alias(model_name)
-
-    return _nw_agg_expr(
-        df=df,
-        models=list(models.items()),
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=lambda y, pred: (y <= pred).cast(nw.Float64))
 
 
+@loss.quantiles()
 def scaled_crps(
     df: IntoDataFrameT,
     models: Dict[str, List[str]],
@@ -1110,7 +892,10 @@ def scaled_crps(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
     """Scaled Continues Ranked Probability Score
 
     Calculates a scaled variation of the CRPS, as proposed by Rangapuram (2021),
@@ -1132,41 +917,20 @@ def scaled_crps(
     References:
         [1] https://proceedings.mlr.press/v139/rangapuram21a.html
     """
-    df = nw.from_native(df)
-    eps = np.finfo(np.float64).eps
-    quantiles = np.asarray(quantiles)
-    loss = mqloss(
-        df=df,
-        models=models,
-        quantiles=quantiles,
-        id_col=id_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-
-    def gen_expr(model):
-        return (2 * nw.col(model) * nw.col("counts") / (nw.col("norm") + eps)).alias(
-            model
-        )
-
-    group_cols = _get_group_cols(df=df, id_col=id_col, cutoff_col=cutoff_col)
-    stats = (
-        df.with_columns(nw.col(target_col).abs())
-        .group_by(*group_cols)
-        .agg(
-            counts=nw.col(id_col).len(),
-            norm=nw.col(target_col).sum(),
-        )
-    )
-    return _nw_agg_expr(
-        df=nw.from_native(loss).join(stats, on=group_cols),
-        models=list(models.keys()),
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
+    qs = np.asarray(quantiles)
+    return Spec(
+        rows={
+            "ql": lambda y, pred: nw.mean_horizontal(
+                *(_pinball(y, p, q) for p, q in zip(pred, qs))
+            ),
+            "y": lambda y, _: y.abs(),
+        },
+        agg="sum",
+        combine=lambda g: safe_div(2 * g["ql"], g["y"], zero_division),
     )
 
 
+@loss.point()
 def tweedie_deviance(
     df: IntoDataFrameT,
     models: List[str],
@@ -1174,7 +938,9 @@ def tweedie_deviance(
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """
     Compute the Tweedie deviance loss for one or multiple models, grouped by an identifier.
 
@@ -1204,50 +970,39 @@ def tweedie_deviance(
     """
     if power < 0:
         raise ValueError("Power must be non-negative.")
-    df = nw.from_native(df)
-    if power >= 2 and (df[target_col] <= 0).any():
-        raise ValueError(
-            f"Power {power} requires all target values to be strictly positive."
-        )
-    if any((df[m] <= 0).any() for m in models):
-        raise ValueError(
-            "All predictions must be strictly positive for Tweedie deviance."
-        )
+    frame = _eager(df)
+    if frame is not None:
+        if power >= 2 and (frame[target_col] <= 0).any():
+            raise ValueError(
+                f"Power {power} requires all target values to be strictly positive."
+            )
+        if any((frame[m] <= 0).any() for m in models):
+            raise ValueError(
+                "All predictions must be strictly positive for Tweedie deviance."
+            )
 
-    target = nw.col(target_col)
-
-    def gen_expr(model):
-        pred = nw.col(model)
+    def deviance(y, pred):
         if power == 0:
-            deviance = (target - pred) ** 2
-        elif power == 1:
+            return (y - pred) ** 2
+        if power == 1:
             # y * log(y / mu) is taken as 0 at y == 0, its limit there
-            deviance = 2 * (
-                nw.when(target > 0).then(target * (target / pred).log()).otherwise(0.0)
-                - target
-                + pred
+            return 2 * (
+                nw.when(y > 0).then(y * (y / pred).log()).otherwise(0.0) - y + pred
             )
-        elif power == 2:
-            ratio = target / pred
-            deviance = 2 * (ratio - ratio.log() - 1)
-        else:
-            # every term of the unit deviance carries the factor of 2
-            deviance = 2 * (
-                target.clip(0) ** (2 - power) / ((1 - power) * (2 - power))
-                + pred ** (2 - power) / (2 - power)
-                - target * pred ** (1 - power) / (1 - power)
-            )
-        return deviance.alias(model)
+        if power == 2:
+            ratio = y / pred
+            return 2 * (ratio - ratio.log() - 1)
+        # every term of the unit deviance carries the factor of 2
+        return 2 * (
+            y.clip(0) ** (2 - power) / ((1 - power) * (2 - power))
+            + pred ** (2 - power) / (2 - power)
+            - y * pred ** (1 - power) / (1 - power)
+        )
 
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=deviance)
 
 
+@loss.point()
 @_base_docstring
 def linex(
     df: IntoDataFrameT,
@@ -1256,8 +1011,10 @@ def linex(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
     a: float = 1.0,
-) -> IntoDataFrameT:
-    """Linex Loss (Linear Exponential)
+    *,
+    skipna: bool = True,
+) -> Spec:
+    r"""Linex Loss (Linear Exponential)
 
     The Linex loss penalizes over- and under-forecasting
     asymmetrically depending on the parameter a.
@@ -1272,127 +1029,14 @@ def linex(
     if np.isclose(a, 0.0):
         raise ValueError("Parameter a in Linex loss must be non-zero.")
 
-    def gen_expr(model):
-        error = nw.col(target_col) - nw.col(model)
-        return ((error * a).exp() - error * a - 1).alias(model)
+    def row(y, pred):
+        error = (y - pred) * a
+        return error.exp() - error - 1
 
-    return _nw_agg_expr(
-        df=df,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
+    return Spec(rows=row)
 
 
-def _consecutive_forecast_pairs(
-    df: IntoDataFrameT,
-    models: List[str],
-    id_col: str,
-    time_col: str,
-    target_col: str,
-    cutoff_col: str,
-) -> tuple[nw.DataFrame, nw.DataFrame]:
-    """Pair each forecast with its revision from the next cutoff, for the same date.
-
-    For every model column `m`, the pairs hold `m` (the forecast issued at one cutoff)
-    and `m_update` (the forecast issued at the next cutoff of the same serie), joined on
-    `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision. Dates
-    covered by only one cutoff are dropped. Also returns every (id, cutoff) in `df`.
-    """
-    df = nw.from_native(df)
-    if cutoff_col not in df.columns:
-        raise ValueError(
-            f"Forecast volatility compares forecasts across cutoffs, but `df` has no "
-            f"'{cutoff_col}' column. Pass cross-validation output."
-        )
-    cutoffs = (
-        df.select(id_col, cutoff_col)
-        .unique()
-        .with_columns(
-            _fcd=nw.col(cutoff_col).rank(method="dense").over(id_col).cast(nw.Int64)
-        )
-    )
-    df = df.join(cutoffs, on=[id_col, cutoff_col])
-    _warn_uneven_cutoffs(df, cutoffs, id_col, time_col, cutoff_col)
-    before = df.select(id_col, time_col, "_fcd", target_col, *models)
-    update = df.select(
-        id_col,
-        time_col,
-        cutoff_col,
-        (nw.col("_fcd") - 1).alias("_fcd"),
-        *[nw.col(m).alias(f"{m}_update") for m in models],
-    )
-    pairs = before.join(update, on=[id_col, time_col, "_fcd"])
-    if pairs.shape[0] == 0:
-        raise ValueError(
-            "No target date is forecasted from two consecutive cutoffs, so forecast "
-            "volatility is undefined. Run cross-validation with more than one window "
-            "and a `step_size` smaller than the horizon."
-        )
-    return pairs, cutoffs.select(cutoff_col, id_col)
-
-
-def _warn_uneven_cutoffs(
-    df: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, time_col: str, cutoff_col: str
-) -> None:
-    """Warn about series with a revision spanning more steps than the usual one in `df`.
-
-    A step is the number of forecast periods between consecutive cutoffs of a serie.
-    The usual step is the most common one (the smallest on ties), so a window that
-    lost a row is not mistaken for the spacing. A single gap in a run where every
-    serie shares it cannot be detected.
-    """
-    following = cutoffs.select(
-        id_col,
-        (nw.col("_fcd") - 1).alias("_fcd"),
-        nw.col(cutoff_col).alias("_next_cutoff"),
-    )
-    steps = (
-        cutoffs.join(following, on=[id_col, "_fcd"])
-        .join(df.select(id_col, time_col, cutoff_col), on=[id_col, cutoff_col])
-        .filter(nw.col(time_col) <= nw.col("_next_cutoff"))
-        .group_by(id_col, "_fcd")
-        .agg(nw.col(time_col).count().alias("_step"))
-    )
-    if steps.shape[0] == 0:
-        return
-    usual = (
-        steps["_step"].value_counts().sort("count", "_step", descending=[True, False])
-    )["_step"][0]
-    gaps = steps.filter(nw.col("_step") > usual).select(id_col).unique().sort(id_col)
-    if gaps.shape[0] > 0:
-        uneven = gaps[id_col].to_list()
-        warnings.warn(
-            f"Cutoffs are not evenly spaced for {len(uneven)} series (e.g. "
-            f"{uneven[:3]}), so some revisions span more than one step. Each forecast "
-            "is compared with the next available cutoff on the dates both forecast.",
-            UserWarning,
-            stacklevel=4,
-        )
-
-
-def _with_all_cutoffs(
-    res: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, cutoff_col: str
-) -> IntoDataFrameT:
-    """Give every (id, cutoff) a row, leaving the first cutoff of each serie empty."""
-    return (
-        cutoffs.join(res, on=[cutoff_col, id_col], how="left")
-        .sort(cutoff_col, id_col)
-        .to_native()
-    )
-
-
-def _valid(expr: nw.Expr) -> nw.Expr:
-    """True where `expr` is neither null nor NaN, since polars keeps NaN as a value."""
-    return ~(expr.is_null() | expr.is_nan())
-
-
-def _pinball_expr(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
-    error = target - pred
-    return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
-
-
+@loss(input_kind="quantiles", revision=True)
 def excess_volatility(
     df: IntoDataFrameT,
     models: Dict[str, List[str]],
@@ -1401,7 +1045,9 @@ def excess_volatility(
     time_col: str = "ds",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+) -> Spec:
     """Scaled Excess Volatility (sEV)
 
     Measures harmful forecast volatility across consecutive cutoffs. When forecast
@@ -1439,48 +1085,30 @@ def excess_volatility(
     References:
         [1] https://openreview.net/forum?id=dXdycy7WCX
     """
-    quantiles = np.asarray(quantiles)
-    cols = [c for forecasts in models.values() for c in forecasts]
-    pairs, cutoffs = _consecutive_forecast_pairs(
-        df=df,
-        models=cols,
-        id_col=id_col,
-        time_col=time_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
-    y = nw.col(target_col)
-    exprs = []
-    for model, forecasts in models.items():
-        ev = sum(
-            _pinball_expr(nw.col(f"{c}_update"), nw.col(c), q)
-            - _pinball_expr(y, nw.col(c), q)
-            + _pinball_expr(y, nw.col(f"{c}_update"), q)
-            for c, q in zip(forecasts, quantiles)
-        ) / len(quantiles)
-        # only score and scale by the dates where this model's pair is complete
-        valid = _valid(ev)
-        exprs.append(nw.when(valid).then(ev).alias(model))
-        exprs.append(nw.when(valid).then(y.abs()).alias(f"_{model}_norm"))
-        exprs.append(nw.when(valid).then(1).alias(f"_{model}_pairs"))
-    res = (
-        pairs.select(cutoff_col, id_col, *exprs)
-        .group_by(cutoff_col, id_col)
-        .agg(nw.all().sum())
-    )
+    qs = np.asarray(quantiles)
 
-    def scaled(model):
+    def ev(y, pred):
+        before, update = pred
+        return sum(
+            _pinball(u, b, q) - _pinball(y, b, q) + _pinball(y, u, q)
+            for b, u, q in zip(before, update, qs)
+        ) / len(qs)
+
+    def combine(g):
         # sum of |y| over the serie's pairs, split evenly across its scored cutoffs
-        scored = nw.col(f"_{model}_pairs") > 0
-        n_scored = scored.cast(nw.Int64).sum().over(id_col)
-        scale = nw.col(f"_{model}_norm").sum().over(id_col) / n_scored
+        n_scored = (g.n > 0).cast(nw.Int64).sum().over(id_col)
+        scale = g["abs_y"].sum().over(id_col) / n_scored
         # a serie with no |y| to scale by has no defined sEV
-        return nw.when(scored & (scale > 0)).then(nw.col(model) / scale).alias(model)
+        return safe_div(g["ev"], scale, None)
 
-    res = res.select(cutoff_col, id_col, *[scaled(m) for m in models.keys()])
-    return _with_all_cutoffs(res, cutoffs, id_col, cutoff_col)
+    return Spec(
+        rows={"ev": ev, "abs_y": lambda y, _: y.abs()},
+        agg="sum",
+        combine=combine,
+    )
 
 
+@loss.volatility(uses_target=False)
 def forecast_percentage_change(
     df: IntoDataFrameT,
     models: List[str],
@@ -1488,7 +1116,10 @@ def forecast_percentage_change(
     time_col: str = "ds",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
-) -> IntoDataFrameT:
+    *,
+    skipna: bool = True,
+    zero_division: Optional[float] = 0.0,  # 0/0: prediction equals target
+) -> Spec:
     """Symmetric Forecast Percentage Change (sFPC)
 
     Measures the relative change of the forecasts across consecutive cutoffs. When
@@ -1522,31 +1153,10 @@ def forecast_percentage_change(
     References:
         [1] https://openreview.net/forum?id=dXdycy7WCX
     """
-    pairs, cutoffs = _consecutive_forecast_pairs(
-        df=df,
-        models=models,
-        id_col=id_col,
-        time_col=time_col,
-        target_col=target_col,
-        cutoff_col=cutoff_col,
-    )
 
-    def gen_expr(model):
-        before = nw.col(model)
-        update = nw.col(f"{model}_update")
-        denominator = update.abs() + before.abs()
-        change = (
-            nw.when(denominator == 0)
-            .then(0.0)
-            .otherwise(200 * (update - before).abs() / denominator)
-        )
-        return nw.when(_valid(change)).then(change).alias(model)
+    def change(y, pred):
+        before, update = pred
+        den = update.abs() + before.abs()
+        return safe_div(200 * (update - before).abs(), den, zero_division)
 
-    res = _nw_agg_expr(
-        df=pairs,
-        models=models,
-        id_col=id_col,
-        gen_expr=gen_expr,
-        cutoff_col=cutoff_col,
-    )
-    return _with_all_cutoffs(nw.from_native(res), cutoffs, id_col, cutoff_col)
+    return Spec(rows=change)

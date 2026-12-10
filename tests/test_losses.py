@@ -11,7 +11,6 @@ import pytest
 import utilsforecast.losses as ufl
 from utilsforecast.data import generate_series
 
-
 warnings.filterwarnings("ignore", message="Unknown section References")
 
 
@@ -19,8 +18,16 @@ def pd_vs_pl(pd_df, pl_df, models):
     """Compare pandas and polars results for narwhals-based loss functions."""
     pd.testing.assert_frame_equal(
         pd_df[models].reset_index(drop=True),
-        pl_df[models].to_pandas().reset_index(drop=True)
+        pl_df[models].to_pandas().reset_index(drop=True),
     )
+
+
+def _assert_null(value, engine):
+    """A missing loss value: NaN on pandas, null on polars."""
+    if engine == "polars":
+        assert value is None
+    else:
+        assert np.isnan(value)
 
 
 # @pytest.fixture(scope="module")
@@ -255,7 +262,11 @@ def test_loss(engine, utils_fn, single_fn):
         kwargs["level"] = level
     if "a" in loss_params:
         # Get the default value or use 1.0
-        kwargs["a"] = loss_params["a"].default if loss_params["a"].default != inspect.Parameter.empty else 1.0
+        kwargs["a"] = (
+            loss_params["a"].default
+            if loss_params["a"].default != inspect.Parameter.empty
+            else 1.0
+        )
     actual = utils_fn(series, models, **kwargs)
 
     df = nw.from_native(series)
@@ -295,7 +306,7 @@ def test_wape_equals_nd(engine):
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_smape_handles_zero_and_missing_forecasts(engine):
-    """SMAPE treats 0/0 as zero but excludes missing forecasts."""
+    """SMAPE scores 0/0 rows as 0 and skips missing forecasts."""
     data = {
         "unique_id": ["partial"] * 4 + ["zero"] * 2 + ["missing"] * 2,
         "y": [10.0, 20.0, 30.0, 40.0, 0.0, 10.0, 10.0, 20.0],
@@ -322,7 +333,7 @@ def test_smape_handles_zero_and_missing_forecasts(engine):
 
     np.testing.assert_allclose(values["partial"], expected_partial)
     np.testing.assert_allclose(values["zero"], 1 / 42)
-    assert values["missing"] is None or np.isnan(values["missing"])
+    _assert_null(values["missing"], engine)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -341,6 +352,7 @@ def test_linex_loss_numerical(engine):
         df = pd.DataFrame(data)
     else:
         import polars as pl
+
         df = pl.DataFrame(data)
 
     # Calculate expected value
@@ -522,7 +534,9 @@ class TestMultiQuantileLoss:
         df_nw = nw.from_native(series)
         df_test = df_nw.with_columns(nw.col("unique_id").cast(nw.String))
 
-        mql_df = ufl.mqloss(df_test.to_native(), multi_quantile_models, quantiles=quantiles)
+        mql_df = ufl.mqloss(
+            df_test.to_native(), multi_quantile_models, quantiles=quantiles
+        )
 
         # Check shape
         expected_shape = (df_nw["unique_id"].n_unique(), 1 + len(models))
@@ -878,9 +892,7 @@ def test_volatility_engines(engine):
 
         pl_df = pl.from_pandas(df)
         pd_vs_pl(pd_ev, ufl.excess_volatility(pl_df, models, quantiles), ["model0"])
-        pd_vs_pl(
-            pd_fpc, ufl.forecast_percentage_change(pl_df, ["model0"]), ["model0"]
-        )
+        pd_vs_pl(pd_fpc, ufl.forecast_percentage_change(pl_df, ["model0"]), ["model0"])
     assert pd_ev.shape[0] == pd_fpc.shape[0] == 9
     revised(pd_ev, "pandas", "model0")
     revised(pd_fpc, "pandas", "model0")
@@ -936,9 +948,10 @@ def test_excess_volatility_cutoffs_average_to_pooled(engine):
         0.5 * (pairs["y"] - pairs["q50"]).abs()
         - 0.5 * (pairs["y"] - pairs["q50_up"]).abs()
     )
-    pooled = ev.groupby(pairs["unique_id"]).sum() / pairs["y"].abs().groupby(
-        pairs["unique_id"]
-    ).sum()
+    pooled = (
+        ev.groupby(pairs["unique_id"]).sum()
+        / pairs["y"].abs().groupby(pairs["unique_id"]).sum()
+    )
     np.testing.assert_allclose(res.groupby("unique_id")["model"].mean(), pooled)
 
 
@@ -1044,7 +1057,9 @@ def test_volatility_month_end_cutoffs_do_not_warn(engine):
             pd.DataFrame(
                 {
                     "unique_id": "id0",
-                    "ds": pd.date_range(c + pd.offsets.MonthEnd(1), periods=3, freq="ME"),
+                    "ds": pd.date_range(
+                        c + pd.offsets.MonthEnd(1), periods=3, freq="ME"
+                    ),
                     "cutoff": c,
                     "y": 10.0,
                     "model": 10.0 + i,
@@ -1103,3 +1118,119 @@ def test_volatility_requires_cutoff_column():
     df = volatility_df("pandas", [[1.0, 2.0], [3.0, 4.0]], h=2).drop(columns="cutoff")
     with pytest.raises(ValueError, match="cutoff"):
         ufl.forecast_percentage_change(df, ["model"])
+
+
+def test_volatility_warning_points_at_caller():
+    from utilsforecast.evaluation import evaluate
+
+    df = volatility_df("pandas", [[10.0, 10.0]] * 4, h=2, y=10.0)
+    df = df[df["cutoff"] != 2]
+    df = df.assign(**{"model-lo-80": df["model"], "model-hi-80": df["model"]})
+    with pytest.warns(UserWarning, match="not evenly spaced") as record:
+        ufl.forecast_percentage_change(df, ["model"])
+        ufl.excess_volatility(df, {"model": ["model"]}, quantiles=np.array([0.5]))
+        evaluate(df, [ufl.forecast_percentage_change])
+        evaluate(df, [ufl.excess_volatility], level=[80])
+    uneven = [w for w in record if "not evenly spaced" in str(w.message)]
+    assert len(uneven) == 4
+    assert {w.filename for w in uneven} == {__file__}
+
+
+def _frame(data, engine):
+    """None is null on both engines, np.nan stays NaN on polars."""
+    import polars as pl
+
+    return pl.DataFrame(data) if engine == "polars" else pd.DataFrame(data)
+
+
+# fmt: off
+NULL, A3, A4 = None, {"unique_id": ["a"] * 3}, {"unique_id": ["a"] * 4}
+CFE = {"unique_id": ["a", "a", "b"], "y": [1.0, 2.0, 3.0], "m": [None, None, 4.0]}
+BOUNDS = {**A4, "y": [1.0, np.nan, 3.0, 1.0], "m-lo-80": [0.0, 0.0, 0.0, np.nan], "m-hi-80": [2.0] * 4}
+SPIS = {"unique_id": ["a", "a", "b", "b"], "ds": [4, 5, 4, 5], "y": [1.0, 2.0, 3.0, 4.0], "m": [None, None, 2.0, 2.0]}
+SPIS_TRAIN = {"unique_id": ["a"] * 4 + ["b"] * 4, "ds": list(range(4)) * 2, "y": [1.0, 2.0, 4.0, 7.0] * 2}
+# cutoff 1 revises d2 from 0 to 0 (0/0) and d3 from 0 to 10 (200)
+FPC = {"unique_id": ["id0"] * 6, "ds": [1, 2, 3, 2, 3, 4], "cutoff": [0, 0, 0, 1, 1, 1],
+       "y": [1.0, 2.0, 3.0, 2.0, 3.0, 4.0], "m": [5.0, 0.0, 0.0, 0.0, 10.0, 0.0]}
+# y at d4 is missing: only cutoff 2 revises a forecast of d4
+EV = {"unique_id": ["id0"] * 9, "ds": [1, 2, 3, 2, 3, 4, 3, 4, 5], "cutoff": [0, 0, 0, 1, 1, 1, 2, 2, 2],
+      "y": [10.0] * 5 + [None, 10.0, None, 10.0], "m": [10.0, 12.0, 9.0, 11.0, 8.0, 10.0, 9.0, 13.0, 10.0]}
+FPC_ARGS = ("forecast_percentage_change", FPC, ["m"])
+EV_ARGS = ("excess_volatility", EV, {"m": ["m"]})
+
+# case -> (loss, input, models, kwargs, expected): one value per output row, NULL
+# being null on polars and NaN on pandas, or an (exception, match) pair
+LOSS_CASES = {
+    # min-count 1: a group with no valid rows is null, not 0.0
+    "cfe_all_missing": ("cfe", CFE, ["m"], {}, [NULL, 1.0]),
+    "pis_all_missing": ("pis", CFE, ["m"], {}, [NULL, 1.0]),
+    # b: (1 + 2) / mean(1, 2, 4, 7)
+    "spis_all_missing": ("spis", SPIS, ["m"], {"train_df": SPIS_TRAIN}, [NULL, 3 / 3.5]),
+    # #342: a zero target is a missing row on both engines, then skipped
+    "mape_zero_target": ("mape", {**A3, "y": [0.0, 2.0, 4.0], "m": [1.0] * 3}, ["m"], {}, [(1 / 2 + 3 / 4) / 2]),
+    # sum|y| skips the row where the model is missing: 1 / (1 + 1)
+    **{f"{name}_denominator": (name, {**A3, "y": [1.0, 1.0, 2.0], "m": [2.0, 1.0, None]}, ["m"], {}, [0.5])
+       for name in ("nd", "wape")},
+    # #333: a missing y or bound is not a miss. Rows 1 and 3 excluded: [in, out]
+    "coverage_missing": ("coverage", BOUNDS, ["m"], {"level": 80}, [0.5]),
+    # widths 2 and 2 + (2 / 0.2) * (3 - 2)
+    "winkler_missing": ("winkler_score", BOUNDS, ["m"], {"level": 80}, [7.0]),
+    # only row 1 (y missing) is excluded: [1 <= 2, 3 <= 2, 1 <= 2]
+    "calibration_missing": ("calibration", BOUNDS, {"m": "m-hi-80"}, {}, [2 / 3]),
+    # q=0.1 over its one valid row: 0.9; q=0.9 over both rows: (0.9 + 0) / 2
+    "mqloss_per_quantile_mean": ("mqloss", {"unique_id": ["a", "a"], "y": [1.0, 1.0], "lo": [2.0, np.nan], "hi": [0.0, 1.0]},
+                                 {"m": ["lo", "hi"]}, {"quantiles": [0.1, 0.9]}, [(0.9 + 0.45) / 2]),
+    # rows 1 (q90 missing) and 2 (y missing) are excluded from both sums.
+    # row 0: q10 loss 0.1 * 1, q90 loss 0.1 * 1 -> mean 0.1
+    # row 3: q10 loss 0.9 * 1, q90 loss 0.1 * 1 -> mean 0.5
+    "scaled_crps_missing": ("scaled_crps", {**A4, "y": [1.0, 2.0, np.nan, 4.0], "q10": [0.0, 1.0, 1.0, 5.0], "q90": [2.0, np.nan, 3.0, 5.0]},
+                            {"m": ["q10", "q90"]}, {"quantiles": [0.1, 0.9]}, [2 * (0.1 + 0.5) / (1.0 + 4.0)]),
+    # #348: polars keeps NaN as a value; the check must still see it
+    "rmae_nan_baseline": ("rmae", {"unique_id": ["a", "a"], "y": [1.0, 2.0], "m": [1.0, 2.0], "b": [1.0, np.nan]},
+                          ["m"], {"baseline": "b"}, (ValueError, "contains NaNs")),
+    # the first cutoff has no revision; 0/0 is skipped, filled or propagated
+    "fpc_0/0_zero": (*FPC_ARGS, {}, [NULL, 100.0]),
+    "fpc_0/0_skipped": (*FPC_ARGS, {"zero_division": None}, [NULL, 200.0]),
+    "fpc_0/0_filled": (*FPC_ARGS, {"zero_division": 7.0}, [NULL, 103.5]),
+    "fpc_skipna_false": (*FPC_ARGS, {"skipna": False, "zero_division": None}, [NULL, NULL]),
+    "ev_skipna": (*EV_ARGS, {"quantiles": [0.5]}, [NULL, 1 / 15, 0.0]),
+    "ev_skipna_false": (*EV_ARGS, {"quantiles": [0.5], "skipna": False}, [NULL, 1 / 15, NULL]),
+    **{f"{name}_quantiles_mismatch": (name, EV, {"m1": ["m"] * 3}, {"quantiles": np.array([0.1, 0.9])},
+                                      (ValueError, "Got 2 quantiles, but model 'm1' has 3"))
+       for name in ("scaled_crps", "excess_volatility", "mqloss")},
+}
+# fmt: on
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("case", LOSS_CASES)
+def test_loss_cases(case, engine):
+    name, data, models, kwargs, expected = LOSS_CASES[case]
+    df = _frame(data, engine)
+    kwargs = {k: _frame(v, engine) if k == "train_df" else v for k, v in kwargs.items()}
+    loss = getattr(ufl, name)
+    if isinstance(expected, tuple):
+        with pytest.raises(expected[0], match=expected[1]):
+            loss(df, models, **kwargs)
+        return
+    res = nw.from_native(loss(df, models, **kwargs))
+    keys = [c for c in ("cutoff", "unique_id") if c in data]
+    assert res[keys].rows() == nw.from_native(df)[keys].unique().sort(keys).rows()
+    for value, exp in zip(res["m"].to_list(), expected, strict=True):
+        if exp is NULL:
+            _assert_null(value, engine)
+        else:
+            np.testing.assert_allclose(value, exp)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_excess_volatility_models_sharing_columns(engine):
+    # the old code raised DuplicateError when two models shared a column
+    m = EV["m"]
+    data = {**EV, "y": [10.0] * 9, "lo": [v - 1 for v in m], "hi": [v + 2 for v in m]}
+    df, quantiles = _frame(data, engine), np.array([0.25, 0.75])
+    models = {"a": ["lo", "m"], "b": ["m", "hi"]}
+    together = nw.from_native(ufl.excess_volatility(df, models, quantiles))
+    for name, cols in models.items():
+        alone = nw.from_native(ufl.excess_volatility(df, {name: cols}, quantiles))
+        np.testing.assert_allclose(together[name], alone[name], equal_nan=True)
