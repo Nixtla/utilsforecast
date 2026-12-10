@@ -44,31 +44,43 @@ def _get_grid_tz(times: pd.DatetimeIndex, freq: str):
     """Timezone where the times align with the frequency, 'UTC' if they don't in their own."""
     if str(times.tz) == "UTC":
         return times.tz
-    if freq in ("D", "W", "M", "Y"):
-        unit = "D"
-        local_tz = times.tz
-    else:
+    if freq not in ("D", "W", "M", "Y", "h"):
         # sub-daily steps are absolute, a fixed offset isn't affected by DST
-        utc_offset = times[0].utcoffset()
-        local_tz = timezone(utc_offset)
-        if freq != "h" or not utc_offset % timedelta(hours=1):
-            return local_tz
-        unit = "h"
+        return timezone(times[0].utcoffset())
 
-    # converting is slow with DST and the series share most of their times
+    if freq == "h":
+        unit = "h"
+        # converting is slow with DST and the series share most of their times
+        unique = times.unique()
+        offsets = unique.tz_localize(None) - unique.tz_convert(None)
+        # only the offset within the hour changes the hourly grid
+        phases, idxs = np.unique(offsets % timedelta(hours=1), return_index=True)
+        candidates: list = [timezone(o) for o in offsets[idxs]]
+        if phases[0]:
+            candidates.append("UTC")
+        if len(candidates) == 1:
+            return candidates[0]
+    else:
+        unit = "D"
+        candidates = [times.tz, "UTC"]
+
     counts = times.value_counts(sort=False)
 
     def n_aligned(tz):
         wall_times = _to_wall_time(counts.index, tz)
         return counts.to_numpy()[wall_times == wall_times.floor(unit)].sum()
 
-    return "UTC" if n_aligned("UTC") > n_aligned(local_tz) else local_tz
+    # max keeps the first candidate on ties
+    return max(candidates, key=n_aligned)
 
 
-def _align_start_to_utc(start, freq) -> pd.Timestamp:
+def _align_start_to_utc(start, freq, delta, first_time) -> pd.Timestamp:
     utc_start = start.tz_convert("UTC")
     if freq == "h":
-        return utc_start.ceil("h")
+        # the times aren't aligned in their timezone, follow the data's phase
+        step = pd.Timedelta(delta)
+        first_time = first_time.tz_convert("UTC").floor("h")
+        return first_time - (first_time - utc_start) // step * step
     if utc_start == utc_start.normalize():
         return utc_start
     # the local date is the intended period, the UTC one can be the previous or next
@@ -273,7 +285,11 @@ def id_time_grid(
         delta = freq
     times_by_id = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
     explicit_utc_start = grid_tz == "UTC" and isinstance(start, pd.Timestamp)
-    grid_start = _align_start_to_utc(start, freq) if explicit_utc_start else start
+    grid_start = (
+        _align_start_to_utc(start, freq, delta, times_by_id["min"].min())
+        if explicit_utc_start
+        else start
+    )
     starts = _determine_bound(grid_start, freq, times_by_id, "min", grid_tz)
     ends = _determine_bound(end, freq, times_by_id, "max", grid_tz)
     if (starts > ends).any():
