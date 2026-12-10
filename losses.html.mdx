@@ -1091,160 +1091,6 @@ Type | Description
 
 
 
-### Mean Absolute Scaled Change
-
-```math
-\mathrm{MASC} = \frac{\frac{1}{N} \sum_{i} |\hat{y}_{i,2}-\hat{y}_{i,1}|}{\frac{1}{T-m} \sum_{j=m+1}^{T} |y_j - y_{j-m}|}
-```
-
-Each row averages the $N$ pairs revised at one cutoff. The scale is the in-sample MAE of the seasonal naive forecast with lag $m$
-(`seasonality`) on the history $y_1, \dots, y_T$ of the series. `scale_origin`
-picks where that history ends: `"previous"` (the default) stops at the cutoff
-of the forecast being revised, `"current"` at the cutoff of the revision.
-
-#### `masc`
-
-```python
-masc(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, scale_origin='previous', skipna=True, zero_division=None)
-```
-
-Mean Absolute Scaled Change (MASC)
-
-Compares the forecasts for the same dates from consecutive cutoffs: for a
-forecast $\hat{y}_{t+i|t-1}$ and its revision $\hat{y}_{t+i|t}$ from the
-next cutoff, over the dates both forecast ($h-1$ with a step size of one),
-
-$MASC = \frac{\frac{1}{h-1} \sum_{i=1}^{h-1} |\hat{y}_{t+i|t} - \hat{y}_{t+i|t-1}|}{\frac{1}{T-m} \sum_{j=m+1}^{T} |y_j - y_{j-m}|}$,
-
-where the denominator is the in-sample mean absolute error of the seasonal naive forecast
-on the history up to the cutoff picked by `scale_origin`, with $T$ its last
-time and $m$ = `seasonality`. The two papers that define it differ in the scale:
-
-- Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
-  (history up to $t-1$, the cutoff of the forecast being revised).
-- The same with `scale_origin="current"` scales by the history up to
-  $t$, the convention of the RMSSC of Van Belle et al. (see `rmssc`).
-
-Each row scores the revisions made at one cutoff, so the first cutoff of each
-serie is null and averaging a serie's rows gives the mean over its pairs of
-origins, as in [1]. A zero scale or a serie missing from `train_df` gives null.
-A missing cutoff is skipped, comparing with the next one on the same dates,
-with a warning.
-
-**Parameters:**
-
-Name | Type | Description | Default
----- | ---- | ----------- | -------
-`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
-`seasonality` | <code>[int](#int)</code> | Lag of the naive forecast in the scale; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id, times and actual values, holding the history up to every cutoff: the whole series, or one window per cutoff with a `cutoff_col` column. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
-`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
-`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
-`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
-`scale_origin` | <code>[str](#str)</code> | Which history defines the scale: "previous" (up to the cutoff of the forecast being revised) or "current" (up to the cutoff of the revision). Defaults to "previous". | <code>'previous'</code>
-`zero_division` | <code>[float](#float)</code> | Value for a zero scale. Defaults to None (null). | <code>None</code>
-
-**Returns:**
-
-Type | Description
----- | -----------
-<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
-
-<details class="references" open markdown="1">
-<summary>References</summary>
-
-[1] Godahewa et al. (2025), "On forecast stability", International Journal of
-Forecasting 41(4), eqs. 10-11. https://doi.org/10.1016/j.ijforecast.2025.01.006
-
-</details>
-
-
-### Root Mean Squared Scaled Change
-
-```math
-\mathrm{RMSSC} = \sqrt{\frac{\frac{1}{N} \sum_{i} (\hat{y}_{i,2}-\hat{y}_{i,1})^2}{\frac{1}{T-m} \sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}
-```
-
-The two papers that define these metrics use different scales:
-
-| Convention | `seasonality` | `scale_origin` | Scale history ends at |
-|---|---|---|---|
-| Godahewa et al. (2025), MASC and RMSSC, eqs. 10-11 | $m$ | `"previous"` | the older cutoff, $t-1$ |
-| Van Belle et al. (2023), RMSSC | `1` | `"current"` | the newer cutoff, $t$ |
-
-- Godahewa et al. (2025), "On forecast stability",
-  *International Journal of Forecasting* 41(4), 1539-1558,
-  [doi:10.1016/j.ijforecast.2025.01.006](https://doi.org/10.1016/j.ijforecast.2025.01.006).
-- Van Belle, Crevits & Verbeke (2023), "Improving forecast stability using
-  deep learning", *International Journal of Forecasting* 39(3), 1333-1350,
-  [doi:10.1016/j.ijforecast.2022.06.007](https://doi.org/10.1016/j.ijforecast.2022.06.007),
-  as restated with $T=t$ by Caljon et al., [arXiv:2409.18267](https://arxiv.org/abs/2409.18267).
-
-#### `rmssc`
-
-```python
-rmssc(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, scale_origin='previous', skipna=True, zero_division=None)
-```
-
-Root Mean Squared Scaled Change (RMSSC)
-
-Compares the forecasts for the same dates from consecutive cutoffs: for a
-forecast $\hat{y}_{t+i|t-1}$ and its revision $\hat{y}_{t+i|t}$ from the
-next cutoff, over the dates both forecast ($h-1$ with a step size of one),
-
-$RMSSC = \sqrt{\frac{\frac{1}{h-1} \sum_{i=1}^{h-1} (\hat{y}_{t+i|t} - \hat{y}_{t+i|t-1})^2}{\frac{1}{T-m} \sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}$,
-
-where the denominator is the in-sample mean squared error of the seasonal naive forecast
-on the history up to the cutoff picked by `scale_origin`, with $T$ its last
-time and $m$ = `seasonality`. The two papers that define it differ in the scale:
-
-- Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
-  (history up to $t-1$, the cutoff of the forecast being revised).
-- Van Belle et al. [2], as restated by Caljon et al. [3]: `seasonality=1` and
-  `scale_origin="current"` (history up to $t$, the cutoff of the revision).
-
-Each row scores the revisions made at one cutoff, so the first cutoff of each
-serie is null and averaging a serie's rows gives the mean over its pairs of
-origins, as in [1]. A zero scale or a serie missing from `train_df` gives null.
-A missing cutoff is skipped, comparing with the next one on the same dates,
-with a warning.
-
-**Parameters:**
-
-Name | Type | Description | Default
----- | ---- | ----------- | -------
-`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
-`seasonality` | <code>[int](#int)</code> | Lag of the naive forecast in the scale; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
-`train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id, times and actual values, holding the history up to every cutoff: the whole series, or one window per cutoff with a `cutoff_col` column. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
-`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
-`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
-`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
-`scale_origin` | <code>[str](#str)</code> | Which history defines the scale: "previous" (up to the cutoff of the forecast being revised) or "current" (up to the cutoff of the revision). Defaults to "previous". | <code>'previous'</code>
-`zero_division` | <code>[float](#float)</code> | Value for a zero scale. Defaults to None (null). | <code>None</code>
-
-**Returns:**
-
-Type | Description
----- | -----------
-<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
-
-<details class="references" open markdown="1">
-<summary>References</summary>
-
-[1] Godahewa et al. (2025), "On forecast stability", International Journal of
-Forecasting 41(4), eqs. 10-11. https://doi.org/10.1016/j.ijforecast.2025.01.006
-[2] Van Belle, Crevits & Verbeke (2023), "Improving forecast stability using
-deep learning", International Journal of Forecasting 39(3).
-https://doi.org/10.1016/j.ijforecast.2022.06.007
-[3] Caljon et al. (2025), eq. RMSSC with $T=t$. https://arxiv.org/abs/2409.18267
-
-</details>
-
-
 ## 6. Writing a custom loss
 
 A loss is a function that returns a `Spec`, decorated with its kind: `@loss.point`,
@@ -1509,7 +1355,7 @@ train_df: Any
 #### `seasonal_naive`
 
 ```python
-seasonal_naive(row, seasonality, *, origin='current')
+seasonal_naive(row, seasonality)
 ```
 
 Scale: mean of `row(y, seasonal naive)` over each training window.
@@ -1524,7 +1370,6 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `row` | <code>[RowFn](#utilsforecast._loss_spec.RowFn)</code> | `(y, naive) -> expr` computed per training row, e.g. `lambda y, naive: (y - naive).abs()`. | *required*
 `seasonality` | <code>[int](#int)</code> | lag of the naive forecast, e.g. the loss's own `seasonality` argument. | *required*
-`origin` | <code>[str](#str)</code> | which training window scales a revision loss: `"current"` (history up to the revision's cutoff) or `"previous"` (history up to the cutoff of the forecast it revises). Non-revision losses only support `"current"`. | <code>'current'</code>
 
 
 #### `in_sample_mean`
