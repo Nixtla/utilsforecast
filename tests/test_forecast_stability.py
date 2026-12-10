@@ -16,7 +16,7 @@ import utilsforecast.forecast_stability as fs
 import utilsforecast.losses as ufl
 from utilsforecast.data import generate_series
 from utilsforecast.evaluation import evaluate
-from utilsforecast.forecast_stability._spec import (
+from utilsforecast.forecast_stability import (
     StabilityMeta,
     StabilitySpec,
     stability,
@@ -25,7 +25,7 @@ from utilsforecast.forecast_stability._spec import (
 
 warnings.filterwarnings("ignore", message="Unknown section References")
 
-NAMES = list(fs.__all__)
+NAMES = [n for n in fs.__all__ if stability_meta(getattr(fs, n)) is not None]
 
 
 def pd_vs_pl(pd_df, pl_df, models):
@@ -617,6 +617,27 @@ def test_scaled_change_zero_division(engine):
         ].to_list() == [7.0]
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("origin", ["previous", "current"])
+def test_truncated_train_warns(engine, origin):
+    # train ends at t=20, cutoffs 20/21/22 need history up to t=21 or 22
+    train = _frame({"unique_id": ["a"] * 20, "ds": list(range(1, 21)),
+                    "y": [float(t % 3) for t in range(20)]}, engine)  # fmt: skip
+    df = _frame({"unique_id": ["a"] * 6, "ds": [21, 22, 22, 23, 23, 24],
+                 "cutoff": [20, 20, 21, 21, 22, 22], "m": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]},
+                engine)  # fmt: skip
+    with pytest.warns(UserWarning, match=r"ends before a cutoff .* 1 series") as rec:
+        fs.masc(df, ["m"], 1, train, scale_origin=origin)
+    assert rec[0].filename == __file__
+    # a lazy frame is never read, and a per-cutoff `train_df` has explicit windows
+    per_cutoff = nw.from_native(train).with_columns(cutoff=nw.lit(20)).to_native()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fs.rmssc(df, ["m"], 1, per_cutoff, scale_origin=origin)
+        if engine == "polars":
+            fs.masc(df.lazy(), ["m"], 1, train.lazy(), scale_origin=origin).collect()
+
+
 def test_scaled_change_scale_origin_is_validated():
     df, train = pd.DataFrame(SC_DF), pd.DataFrame(SC_TRAIN)
     with pytest.raises(ValueError, match="origin must be"):
@@ -809,6 +830,19 @@ def _change(df, models, id_col="unique_id", time_col="ds", cutoff_col="cutoff"):
     return StabilitySpec(rows=lambda p: (p.current - p.previous).abs())
 
 
+@stability.point()
+def _changed(df, models, id_col="unique_id", time_col="ds", cutoff_col="cutoff"):
+    return StabilitySpec(rows=lambda p: p.current != p.previous)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_boolean_rows(engine):
+    # cutoff 1 keeps date 2 at 2 and moves date 3 from 3 to 5
+    df = volatility_df(engine, [[1.0, 2.0, 3.0], [2.0, 5.0, 9.0]], h=3)
+    res = volatility_to_pandas(_changed(df, ["model"]), engine)
+    np.testing.assert_allclose(res["model"], [np.nan, 0.5])
+
+
 def test_custom_metric_and_meta():
     df = volatility_df("pandas", [[10.0, 10.0], [20.0, 20.0]], h=2)
     res = _change(df, ["model"])
@@ -837,6 +871,7 @@ _BASE = "df, models, id_col, time_col, cutoff_col"
         (lambda: stability(input_kind="interval"), ValueError, "input_kind"),
         (lambda: StabilitySpec(rows=lambda p: p.y, agg="median"), ValueError, "agg"),
         (lambda: StabilitySpec(rows={}), ValueError, "empty"),
+        (lambda: StabilitySpec(rows={"_n": abs}), ValueError, "reserved"),
         (lambda: StabilitySpec(rows={"a": abs, "b": abs}), ValueError, "combine"),
     ],
 )
@@ -908,6 +943,7 @@ def test_evaluate_names_stability_metrics(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.filterwarnings("ignore:`train_df` ends before")
 def test_evaluate_mixes_accuracy_and_stability_metrics(engine):
     df, series = _cv()
     train = series[series["ds"] <= pd.Timestamp("2000-02-01")][["unique_id", "ds", "y"]]

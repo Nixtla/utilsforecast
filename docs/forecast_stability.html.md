@@ -155,3 +155,95 @@ The two papers that define these metrics use different scales:
       heading_level: 4
       show_root_heading: true
       show_source: true
+
+## 4. Writing a custom stability metric
+
+A stability metric is a function that returns a `StabilitySpec`, decorated with
+its kind: `@stability.point()`, `@stability.quantile()` or
+`@stability.quantiles()`. The body only says *what* to compute per pair of
+forecasts; the engine pairs each forecast with the one from the serie's
+previous cutoff for the same date, aggregates by `(cutoff, id)`, and returns a
+DataFrame of the same type as `df`, one row per `(cutoff, id)` and one column
+per model. The first cutoff of each serie is null.
+
+The engine handles the following the same way on every backend:
+
+- **Missing values.** NaN counts as null. `point` and `quantile` metrics drop
+  a pair from every component when any input or component is missing;
+  `quantiles` metrics drop it only from the missing components. A cutoff with
+  no valid pair gives null. Non-finite results give null.
+- **Integer and boolean** inputs and row values are cast to float.
+- **Output order.** Rows are sorted by `(cutoff, id)` with a fresh index.
+- **Lazy input.** A polars `LazyFrame` returns a lazy frame and is never
+  collected, so the checks that read the data are skipped.
+
+The parameter names are checked when the function is decorated. Every metric
+takes `df`, `models`, `id_col`, `time_col` and `cutoff_col`; add `target_col`
+with `uses_target=True` (the rows read `Pair.y`) or when it takes a
+`train_df` for a `scale`. A `scale` from `utilsforecast.losses`
+(`seasonal_naive`, `in_sample_mean`) is computed on `train_df` up to the
+cutoff `scale_origin` picks; an eager `train_df` without a cutoff column that
+ends before that cutoff gives a warning.
+
+### Share of changed forecasts
+
+```python
+from utilsforecast.forecast_stability import StabilitySpec, stability
+```
+
+```python
+@stability.point()
+def changed_share(
+    df,
+    models,
+    id_col="unique_id",
+    time_col="ds",
+    cutoff_col="cutoff",
+):
+    return StabilitySpec(rows=lambda p: p.current != p.previous)
+```
+
+### Reference
+
+#### stability
+
+```python
+@stability(*, input_kind="point", uses_target=False)
+```
+
+Turns a function returning a `StabilitySpec` into a stability metric with the
+same signature. `stability.point()`, `stability.quantile()` and
+`stability.quantiles()` fix `input_kind`: one column per model, `models`
+mapping a name to one quantile column, or to a list of quantile columns.
+
+::: utilsforecast.forecast_stability.StabilitySpec
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.forecast_stability.Pair
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.forecast_stability.stability_meta
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false
+
+::: utilsforecast.forecast_stability.StabilityMeta
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: false

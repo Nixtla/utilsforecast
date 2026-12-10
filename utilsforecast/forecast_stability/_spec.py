@@ -14,21 +14,32 @@ from typing import Any, Callable, Dict, NamedTuple, Optional, ParamSpec, Union
 import narwhals.stable.v2 as nw
 from narwhals.stable.v2.typing import IntoDataFrameT
 
-from ..losses._spec import ScaleContext, _clean
+from ..losses._spec import (
+    _RESERVED,
+    _SCALE,
+    ScaleContext,
+    _aggregate,
+    _clean,
+    _Groups,
+    _outputs,
+)
 
 P = ParamSpec("P")
 
 _INPUT_KINDS = ("point", "quantile", "quantiles")
 _PREV = "__ufs_prev_"  # `__ufs_prev_{col}`: the older forecast of column `col`
 _ORIGIN_PREV = "__ufs_origin_prev"  # cutoff of the older forecast
-_SCALE = "__ufs_scale"
 
 
 class Pair(NamedTuple):
-    """A forecast and the one it revises, for the same id and date.
+    """What `rows` receives: a forecast and the one it revises, same id and date.
 
-    `previous` and `current` are a column (point, quantile) or a list of columns
-    (quantiles); `y` is the target, or None unless the metric uses it.
+    Args:
+        previous: the older forecast, from the serie's previous cutoff: a column
+            expression (point, quantile) or a list of them (quantiles).
+        current: the newer forecast, shaped like `previous`.
+        y: the target, or `None` unless the metric is declared with
+            `uses_target=True`.
     """
 
     previous: Any
@@ -44,18 +55,22 @@ class StabilitySpec:
     """What a stability metric computes per `(cutoff, id)`.
 
     Args:
-        rows: `pair -> expr` per pair, or a dict of named components.
+        rows: `pair -> expr` per `Pair`, or a dict of named components. Integer
+            and boolean results are cast to float.
         agg: `"mean"` or `"sum"` of every component over the cutoff's valid pairs.
-        combine: `g -> expr` over the aggregates: `g["name"]`, `g.scale` and
-            `g.n` (valid pairs). Defaults to the single component.
-        scale: per-cutoff denominator, e.g. `seasonal_naive(...)` from the loss
-            engine, computed on the history up to the cutoff `scale_origin` picks.
-        scale_origin: `"previous"` (the older forecast's cutoff) or `"current"`.
+        combine: `g -> expr` over the aggregated components: `g["name"]`,
+            `g.scale` and, for sums, `g.n` (valid pairs). Defaults to the single
+            component (a single callable `rows` has one component named `"value"`).
+        scale: per-cutoff denominator, e.g. `seasonal_naive(...)` from
+            `utilsforecast.losses`, computed on `train_df` up to the cutoff
+            `scale_origin` picks.
+        scale_origin: `"previous"` (the older forecast's cutoff) or `"current"`
+            (the newer one).
     """
 
     rows: Union[RowFn, Dict[str, RowFn]]
     agg: str = "mean"
-    combine: Optional[Callable[[_Agg], nw.Expr]] = None
+    combine: Optional[Callable[[_Groups], nw.Expr]] = None
     scale: Optional[Callable[[ScaleContext], Any]] = None
     scale_origin: str = "previous"
 
@@ -69,6 +84,12 @@ class StabilitySpec:
         if isinstance(self.rows, dict):
             if not self.rows:
                 raise ValueError("StabilitySpec rows must not be an empty dict")
+            bad = set(self.rows) & set(_RESERVED)
+            if bad:
+                raise ValueError(
+                    f"StabilitySpec component names {sorted(bad)} are reserved by "
+                    "the engine"
+                )
             if len(self.rows) > 1 and self.combine is None:
                 raise ValueError(
                     f"StabilitySpec with components {list(self.rows)} needs a "
@@ -169,46 +190,6 @@ class _Stability:
 stability = _Stability()
 
 
-class _Agg:
-    """What `combine` sees: the aggregated components of one model."""
-
-    def __init__(self, i: int):
-        self._i = i
-
-    def _name(self, part: str) -> str:
-        return f"__ufs_{self._i}_{part}"
-
-    def __getitem__(self, component: str) -> nw.Expr:
-        return nw.col(self._name(f"c_{component}"))
-
-    @property
-    def scale(self) -> nw.Expr:
-        return nw.col(_SCALE)
-
-    @property
-    def n(self) -> nw.Expr:
-        return nw.col(self._name("n"))
-
-
-def _outputs(kind: str, args: Dict[str, Any]) -> Dict[str, list]:
-    """Prediction columns each model reads (validates quantile counts)."""
-    models = args["models"]
-    if kind == "point":
-        return {m: [m] for m in models}
-    if kind == "quantile":
-        return {k: [v] for k, v in models.items()}
-    cols = {k: list(v) for k, v in models.items()}
-    if "quantiles" in args:
-        n = len(args["quantiles"])
-        for model, pred_cols in cols.items():
-            if len(pred_cols) != n:
-                raise ValueError(
-                    f"Got {n} quantiles, but model {model!r} has "
-                    f"{len(pred_cols)} columns: {pred_cols}."
-                )
-    return cols
-
-
 def _run(spec: StabilitySpec, meta: StabilityMeta, args: Dict[str, Any]) -> Any:
     id_col, time_col, cutoff_col = args["id_col"], args["time_col"], args["cutoff_col"]
     target = [args["target_col"]] if meta.uses_target else []
@@ -223,61 +204,33 @@ def _run(spec: StabilitySpec, meta: StabilityMeta, args: Dict[str, Any]) -> Any:
     by_component = meta.input_kind == "quantiles"
     rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
     y = nw.col(target[0]) if target else None
-    aggs = [_Agg(i) for i in range(len(outputs))]
 
     def shape(cs):
         exprs = [nw.col(c) for c in cs]
         return exprs if meta.input_kind == "quantiles" else exprs[0]
 
     raw = []
-    for g, cols in zip(aggs, outputs.values()):
+    for i, cols in enumerate(outputs.values()):
+        g = _Groups(i)
         pair = Pair(shape([_PREV + c for c in cols]), shape(cols), y)
-        raw += [f(pair).alias(g._name(f"c_{c}")) for c, f in rows.items()]
+        raw += [f(pair).alias(g._name(c)) for c, f in rows.items()]
         checked = (
             target if by_component else [*target, *cols, *(_PREV + c for c in cols)]
         )
         ok = nw.all_horizontal(
             *[~nw.col(c).is_null() for c in checked], nw.lit(True), ignore_nulls=False
         )
-        raw.append(ok.alias(g._name("ok")))
-    scored = pairs.lazy().select(*group_cols, *raw)
-
-    masked: list[nw.Expr] = []
-    comps, counts = [], []
-    for g in aggs:
-        names = [g._name(f"c_{c}") for c in rows]
-        oks = [
-            (nw.col(c).is_finite() & nw.col(g._name("ok"))).fill_null(False)
-            for c in names
-        ]
-        if not by_component:
-            oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
-        masked += [nw.when(ok).then(nw.col(c)).alias(c) for c, ok in zip(names, oks)]
-        comps += names
-        if spec.agg == "sum":  # a sum of no pairs is 0, so it needs the count
-            n = nw.any_horizontal(*oks, ignore_nulls=False).cast(nw.Int64)
-            masked.append(n.alias(g._name("n")))
-            counts.append(nw.col(g._name("n")).sum())
-    grouped = (
-        scored.select(*group_cols, *masked)
-        .group_by(*group_cols)
-        .agg(getattr(nw.col(*comps), spec.agg)(), *counts)
+        raw.append(ok.alias(g._name("_ok")))
+    result = _aggregate(
+        pairs.lazy().select(*group_cols, *raw),
+        group_cols,
+        list(outputs),
+        list(rows),
+        agg=spec.agg,
+        by_component=by_component,
+        combine=spec.combine,
+        scale=None if spec.scale is None else _scale(spec, args, origins, lazy),
     )
-    if spec.scale is not None:
-        grouped = grouped.join(_scale(spec, args, origins), on=group_cols, how="left")
-
-    combine = spec.combine
-    if combine is None:
-        (only,) = rows  # `StabilitySpec` requires a `combine` for several components
-        combine = lambda g_: g_[only]  # noqa: E731
-    out = []
-    for g, name in zip(aggs, outputs):
-        value = combine(g)
-        valid = value.is_finite()
-        if spec.agg == "sum":
-            valid = valid & (nw.col(g._name("n")) > 0)
-        out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
-    result = grouped.select(*group_cols, *out)
     # the first cutoff of each serie has nothing to compare with: a null row
     result = (
         frame.lazy()
@@ -291,13 +244,17 @@ def _run(spec: StabilitySpec, meta: StabilityMeta, args: Dict[str, Any]) -> Any:
     return nw.maybe_reset_index(result.collect()).to_native()
 
 
-def _scale(spec: StabilitySpec, args: Dict[str, Any], origins: Any) -> Any:
+def _scale(spec: StabilitySpec, args: Dict[str, Any], origins: Any, lazy: bool) -> Any:
     """`spec.scale` per `(cutoff, id)`, on the history up to `scale_origin`'s cutoff."""
     assert spec.scale is not None
     id_col, cutoff_col = args["id_col"], args["cutoff_col"]
     key = cutoff_col if spec.scale_origin == "current" else _ORIGIN_PREV
     train = args.get("train_df")
     windows = origins.select(id_col, nw.col(key).alias(cutoff_col)).unique()
+    if train is not None and not lazy:
+        _warn_truncated_train(
+            nw.from_native(train), windows, id_col, args["time_col"], cutoff_col
+        )
     ctx = ScaleContext(
         df=windows,
         train_df=None if train is None else nw.from_native(train).lazy(),
@@ -311,6 +268,36 @@ def _scale(spec: StabilitySpec, args: Dict[str, Any], origins: Any) -> Any:
         nw.col(cutoff_col).alias(key), id_col, nw.col("scale").alias(_SCALE)
     )
     return origins.join(scale, on=[id_col, key]).select(cutoff_col, id_col, _SCALE)
+
+
+def _warn_truncated_train(
+    train: Any, windows: Any, id_col: str, time_col: str, cutoff_col: str
+) -> None:
+    """Warn about series whose `train_df` ends before a cutoff they are scaled at.
+
+    Skipped for a lazy `train_df`, and when it has a cutoff column (explicit windows).
+    """
+    if cutoff_col in train.columns or not isinstance(train, nw.DataFrame):
+        return
+    last = train.group_by(id_col).agg(nw.col(time_col).max().alias("_last"))
+    short = (
+        windows.join(last.lazy(), on=id_col)
+        .filter(nw.col("_last") < nw.col(cutoff_col))
+        .select(id_col)
+        .unique()
+        .sort(id_col)
+        .collect()
+    )
+    if short.shape[0] > 0:
+        ids = short[id_col].to_list()
+        warnings.warn(
+            f"`train_df` ends before a cutoff the scale needs for {len(ids)} series "
+            f"(e.g. {ids[:3]}), so their scale only uses the history `train_df` has. "
+            "Pass the training data up to the last cutoff, or one window per cutoff "
+            "with a cutoff column.",
+            UserWarning,
+            stacklevel=_external_stacklevel(),
+        )
 
 
 def _pair_consecutive(
