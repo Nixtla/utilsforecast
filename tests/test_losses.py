@@ -806,6 +806,64 @@ def test_forecast_percentage_change_hand_computed(engine):
     assert revised(res, engine).item() == pytest.approx(200 / 3)
 
 
+def quantile_volatility_df(engine):
+    """Cutoffs 0 and 1 revise d2 and d3: lo goes 10 -> 20 and d3's revision is
+    missing, hi stays at 30 on d2 and goes 10 -> 30 on d3, zero stays at 0."""
+    df = volatility_df("pandas", [[5.0, 5.0, 5.0], [5.0, 5.0, 5.0]], h=3)
+    df["lo"] = [5.0, 10.0, 10.0, 20.0, np.nan, 5.0]
+    df["hi"] = [5.0, 30.0, 10.0, 30.0, 30.0, 5.0]
+    df["zero"] = 0.0
+    if engine == "polars":
+        import polars as pl
+
+        df = pl.from_pandas(df)
+    return df
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_sqpc_hand_computed(engine):
+    df = quantile_volatility_df(engine)
+    lo = ufl.sqpc(df, {"model": "lo"}, q=0.1)
+    hi = ufl.sqpc(df, {"model": "hi"}, q=0.9)
+    # the missing revision of lo on d3 is skipped
+    assert revised(lo, engine).item() == pytest.approx(200 * 10 / 30)
+    assert revised(hi, engine).item() == pytest.approx((0 + 200 * 20 / 40) / 2)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_smqpc_is_mean_of_per_quantile_sqpc(engine):
+    df = quantile_volatility_df(engine)
+    res = ufl.smqpc(df, {"model": ["lo", "hi"]}, quantiles=np.array([0.1, 0.9]))
+    # mean of the per-quantile means, not of the 3 valid pairs (55.6)
+    expected = (200 * 10 / 30 + 50) / 2
+    assert revised(res, engine).item() == pytest.approx(expected)
+    strict = ufl.smqpc(
+        df, {"model": ["lo", "hi"]}, quantiles=np.array([0.1, 0.9]), skipna=False
+    )
+    assert revised(strict, engine).isna().all()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_quantile_percentage_change_zero_over_zero(engine):
+    df = quantile_volatility_df(engine)
+    quantiles = np.array([0.1, 0.9])
+    assert revised(ufl.sqpc(df, {"model": "zero"}), engine).item() == 0.0
+    res = ufl.smqpc(df, {"model": ["zero", "zero"]}, quantiles)
+    assert revised(res, engine).item() == 0.0
+    res = ufl.sqpc(df, {"model": "zero"}, zero_division=None)
+    assert revised(res, engine).isna().all()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_smapc_equals_forecast_percentage_change(engine):
+    df = quantile_volatility_df(engine)
+    models = ["model", "lo", "hi"]
+    smapc = volatility_to_pandas(ufl.smapc(df, models), engine)
+    fpc = volatility_to_pandas(ufl.forecast_percentage_change(df, models), engine)
+    pd.testing.assert_frame_equal(smapc, fpc)
+    assert ufl.smapc.__name__ == "smapc"
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize(
     "y, expected",

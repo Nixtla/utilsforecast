@@ -14,7 +14,7 @@ import utilsforecast.losses as ufl
 NAMES = [n for n in ufl.__all__ if ufl.loss_meta(getattr(ufl, n)) is not None]
 RATIO_NAMES = (
     "spis mape wape smape mase rmae nd msse rmsse scaled_quantile_loss scaled_mqloss "
-    "scaled_crps forecast_percentage_change"
+    "scaled_crps forecast_percentage_change smapc sqpc smqpc"
 ).split()
 
 # positional parameters of each loss on `main`, before the migration to `@loss`,
@@ -37,7 +37,9 @@ MAIN_SIGNATURES = {
     "tweedie_deviance": ("power", *_T),
     "linex": (*_T, "a"),
     "excess_volatility": ("quantiles", *_ITC),
-    "forecast_percentage_change": _ITC,
+    **dict.fromkeys(["forecast_percentage_change", "smapc"], _ITC),
+    "sqpc": ("q", *_ITC),
+    "smqpc": ("quantiles", *_ITC),
 }  # fmt: skip
 
 
@@ -122,7 +124,7 @@ def test_engines_sorting_and_skipna(name):
     strict = _call(name, *_missing_cutoff("pandas"), skipna=False).to_native()
     models = [c for c in pd_res.columns if c not in ("unique_id", "cutoff")]
     assert strict[models].isna().sum().sum() > pd_res[models].isna().sum().sum()
-    if name == "forecast_percentage_change":  # the only loss that ignores y
+    if not ufl.loss_meta(getattr(ufl, name)).uses_target:
         for engine, out in res.items():
             df = nw.from_native(_missing_cutoff(engine)[0]).drop("y").to_native()
             assert _call(name, df, None).to_pandas().equals(out.to_pandas())

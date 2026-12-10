@@ -43,8 +43,11 @@ from utilsforecast.losses import (
     scaled_crps,
     scaled_mqloss,
     scaled_quantile_loss,
+    smapc,
     smape,
+    smqpc,
     spis,
+    sqpc,
     tweedie_deviance,
 )
 
@@ -241,6 +244,30 @@ def test_evaluate_forwards_time_and_cutoff_cols_to_volatility_metrics(engine, me
         pd.testing.assert_frame_equal(result, expected)
     else:
         pl.testing.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_names_stability_metrics(engine):
+    series = generate_series(2, n_models=1, level=[80, 90], engine="pandas")
+    folds = []
+    for cutoff in pd.to_datetime(["2000-02-01", "2000-02-02"]):
+        fold = series[series["ds"] > cutoff].groupby("unique_id", observed=True).head(3)
+        folds.append(fold.assign(cutoff=cutoff))
+    df = pd.concat(folds, ignore_index=True)
+    if engine == "polars":
+        df = pl.from_pandas(df)
+    metrics = [smapc, forecast_percentage_change, sqpc, smqpc]
+    res = evaluate(df, metrics, level=[80, 90], agg_fn="mean")
+    names = nw.from_native(res)["metric"].unique().sort().to_list()
+    assert names == [
+        "forecast_percentage_change",
+        "smapc",
+        "smqpc",
+        "sqpc_q0.05",
+        "sqpc_q0.1",
+        "sqpc_q0.9",
+        "sqpc_q0.95",
+    ]
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

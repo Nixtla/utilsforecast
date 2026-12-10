@@ -469,7 +469,58 @@ next cutoff, over the $N$ pairs of a series.
 \mathrm{sFPC} = \frac{200}{N} \sum_{i} \frac{|\hat{y}_{i,2}-\hat{y}_{i,1}|}{|\hat{y}_{i,2}| + |\hat{y}_{i,1}|}
 ```
 
+Also known as the Symmetric Mean Absolute Percentage Change (sMAPC) of
+[Van Belle et al. (2023)](https://doi.org/10.1016/j.ijforecast.2022.06.007),
+and available under that name as `smapc`.
+
 ::: utilsforecast.losses.forecast_percentage_change
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: true
+
+### Symmetric Mean Absolute Percentage Change
+
+`smapc` is `forecast_percentage_change` under the name sMAPC; `evaluate`
+reports it as `smapc`.
+
+::: utilsforecast.losses.smapc
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: true
+
+### Symmetric Quantile Percentage Change
+
+sFPC applied to the forecasts $\hat{q}^{(\alpha)}$ of one quantile level
+$\alpha$, e.g. an interval bound, as in
+[Zanotti (2025)](https://arxiv.org/abs/2506.05776):
+
+```math
+\mathrm{sQPC}(\alpha) = \frac{200}{N} \sum_{i} \frac{|\hat{q}^{(\alpha)}_{i,2}-\hat{q}^{(\alpha)}_{i,1}|}{|\hat{q}^{(\alpha)}_{i,2}| + |\hat{q}^{(\alpha)}_{i,1}|}
+```
+
+::: utilsforecast.losses.sqpc
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: true
+
+### Symmetric Multi-Quantile Percentage Change
+
+The mean of sQPC over the set of quantile levels $Q$:
+
+```math
+\mathrm{sMQPC} = \frac{1}{|Q|} \sum_{\alpha \in Q} \mathrm{sQPC}(\alpha)
+```
+
+::: utilsforecast.losses.smqpc
     handler: python
     options:
       docstring_style: google

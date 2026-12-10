@@ -394,8 +394,11 @@ class _Call:
             pred, cols = meta._pred(cols)
             raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
             checked = target if by_component else [*target, *cols]
+            # `checked` is empty for a by-component loss that ignores the target
             inputs_ok = nw.all_horizontal(
-                *[~nw.col(c).is_null() for c in checked], ignore_nulls=False
+                nw.lit(True),
+                *[~nw.col(c).is_null() for c in checked],
+                ignore_nulls=False,
             )
             raw.append(inputs_ok.alias(grp._name("_ok")))
         frame = frame.select(*group_cols, *raw)
