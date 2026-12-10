@@ -1027,3 +1027,11 @@ def test_fill_gaps_pandas_explicit_start_keeps_series_phase(freq, dates, start, 
 def test_fill_gaps_pandas_custom_business_day():
     # the helper turns warnings into errors, catching pandas' PerformanceWarning
     _assert_fills_gaps({"a": pd.bdate_range("2024-01-01", periods=6)}, "C")
+
+
+@pytest.mark.parametrize("tz", [None, "America/New_York"])
+def test_fill_gaps_pandas_global_end_does_not_exceed_data(tz):
+    a = pd.date_range("2024-01-01 09:00", periods=2, freq="D", tz=tz)
+    b = pd.date_range("2024-01-01", periods=3, freq="D", tz=tz)
+    df = pd.DataFrame({"unique_id": ["a"] * 2 + ["b"] * 3, "ds": a.append(b), "y": 1.0})
+    pd.testing.assert_frame_equal(fill_gaps(df, freq="D"), df)

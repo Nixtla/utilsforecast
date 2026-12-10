@@ -209,6 +209,11 @@ def _calendar_grid(times_by_id, all_times, start, end, offset, unit, n):
             times = times[keep]
             if pd.unique(uids).size < times_by_id.shape[0]:
                 raise ValueError(_EMPTY_SERIES_MSG)
+    if end == "global":
+        # a serie with a later time of day can't go past the last time in the data
+        keep = times <= all_times.max()
+        uids = uids[keep]
+        times = times[keep]
     return uids, times
 
 
