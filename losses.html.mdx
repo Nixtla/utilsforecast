@@ -978,10 +978,6 @@ next cutoff, over the $N$ pairs of a series.
 \mathrm{sFPC} = \frac{200}{N} \sum_{i} \frac{|\hat{y}_{i,2}-\hat{y}_{i,1}|}{|\hat{y}_{i,2}| + |\hat{y}_{i,1}|}
 ```
 
-Also known as the Symmetric Mean Absolute Percentage Change (sMAPC) of
-[Van Belle et al. (2023)](https://doi.org/10.1016/j.ijforecast.2022.06.007),
-and available under that name as `smapc`.
-
 #### `forecast_percentage_change`
 
 ```python
@@ -997,14 +993,14 @@ cutoff, sFPC averages $200 |\hat{y}_2 - \hat{y}_1| / (|\hat{y}_1| + |\hat{y}_2|)
 over the pairs revised at each cutoff. Unlike `excess_volatility`, every revision
 is penalized, even the ones that improve accuracy, so the two are best read
 together. A missing cutoff is skipped, comparing with the next one on the same
-dates, with a warning. Also known as sMAPC [2], and available as `smapc`.
+dates, with a warning.
 
 Each row is the mean over that cutoff's valid pairs, so averaging a serie's rows
 matches the paper's per-serie sFPC only when every cutoff has the same number of
 valid pairs, not when NaNs or missing cutoffs drop some.
 
-Pass the median column to measure the stability of a probabilistic forecast's
-center. To measure the stability of its quantiles use `sqpc` or `smqpc`.
+To evaluate a probabilistic forecast pass the median column, since the outer
+quantiles are expected to shift inward as the uncertainty shrinks.
 
 **Parameters:**
 
@@ -1027,144 +1023,6 @@ Type | Description
 <summary>References</summary>
 
 [1] https://openreview.net/forum?id=dXdycy7WCX
-[2] https://doi.org/10.1016/j.ijforecast.2022.06.007
-
-</details>
-
-
-### Symmetric Mean Absolute Percentage Change
-
-`smapc` is `forecast_percentage_change` under the name sMAPC; `evaluate`
-reports it as `smapc`.
-
-#### `smapc`
-
-```python
-smapc(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
-```
-
-Symmetric Mean Absolute Percentage Change (sMAPC)
-
-The name [1] gives to `forecast_percentage_change`, which it equals; see it
-for the details. Declared separately so `evaluate` reports it as `smapc`.
-
-**Parameters:**
-
-Name | Type | Description | Default
----- | ---- | ----------- | -------
-`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
-`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
-`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
-`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
-
-**Returns:**
-
-Type | Description
----- | -----------
-<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
-
-<details class="references" open markdown="1">
-<summary>References</summary>
-
-[1] https://doi.org/10.1016/j.ijforecast.2022.06.007
-
-</details>
-
-
-### Symmetric Quantile Percentage Change
-
-sFPC applied to the forecasts $\hat{q}^{(\alpha)}$ of one quantile level
-$\alpha$, e.g. an interval bound, as in
-[Zanotti (2025)](https://arxiv.org/abs/2506.05776):
-
-```math
-\mathrm{sQPC}(\alpha) = \frac{200}{N} \sum_{i} \frac{|\hat{q}^{(\alpha)}_{i,2}-\hat{q}^{(\alpha)}_{i,1}|}{|\hat{q}^{(\alpha)}_{i,2}| + |\hat{q}^{(\alpha)}_{i,1}|}
-```
-
-#### `sqpc`
-
-```python
-sqpc(df, models, q=0.5, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
-```
-
-Symmetric Quantile Percentage Change (sQPC)
-
-`forecast_percentage_change` applied to the forecasts of quantile `q`: for a
-quantile forecast $\hat{q}_1$ and its revision $\hat{q}_2$ from the next cutoff,
-sQPC averages $200 |\hat{q}_2 - \hat{q}_1| / (|\hat{q}_1| + |\hat{q}_2|)$ over
-the pairs revised at each cutoff. Use it to see how much a quantile, e.g. an
-interval bound, moves between cutoffs. A missing cutoff is skipped, comparing
-with the next one on the same dates, with a warning.
-
-**Parameters:**
-
-Name | Type | Description | Default
----- | ---- | ----------- | -------
-`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs, actuals and predictions. | *required*
-`models` | <code>dict from str to str</code> | Mapping from model name to the model predictions for the specified quantile. | *required*
-`q` | <code>[float](#float)</code> | Quantile of the predictions. Defaults to 0.5. | <code>0.5</code>
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
-`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
-`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
-`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
-
-**Returns:**
-
-Type | Description
----- | -----------
-<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
-
-<details class="references" open markdown="1">
-<summary>References</summary>
-
-[1] https://arxiv.org/abs/2506.05776
-
-</details>
-
-
-### Symmetric Multi-Quantile Percentage Change
-
-The mean of sQPC over the set of quantile levels $Q$:
-
-```math
-\mathrm{sMQPC} = \frac{1}{|Q|} \sum_{\alpha \in Q} \mathrm{sQPC}(\alpha)
-```
-
-#### `smqpc`
-
-```python
-smqpc(df, models, quantiles, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
-```
-
-Symmetric Multi-Quantile Percentage Change (sMQPC)
-
-The mean of `sqpc` over `quantiles`: each quantile's sQPC is the mean over its
-own valid pairs at each cutoff, and those are averaged with equal weight.
-
-**Parameters:**
-
-Name | Type | Description | Default
----- | ---- | ----------- | -------
-`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs, actuals and predictions. | *required*
-`models` | <code>dict from str to list of str</code> | Mapping from model name to the model predictions for each quantile. | *required*
-`quantiles` | <code>numpy array</code> | Quantiles of the predictions. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
-`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
-`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
-`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
-
-**Returns:**
-
-Type | Description
----- | -----------
-<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
-
-<details class="references" open markdown="1">
-<summary>References</summary>
-
-[1] https://arxiv.org/abs/2506.05776
 
 </details>
 
