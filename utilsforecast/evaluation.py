@@ -16,6 +16,7 @@ import pandas as pd
 import utilsforecast.processing as ufp
 
 from .compat import AnyDFType, DFType, DistributedDFType, pl, pl_DataFrame
+from .forecast_stability._spec import StabilityMeta, stability_meta
 from .losses._spec import LossMeta, _get_group_cols, loss_meta
 
 _WEIGHT_COL = "__utilsforecast_weight"
@@ -44,11 +45,13 @@ def _infer_meta(sig: Any) -> LossMeta:
     return LossMeta(kind, needs_train="train_df" in sig)
 
 
-def _as_loss(metric: Callable) -> Tuple[Callable, LossMeta, Dict[str, Any], str]:
+def _as_loss(
+    metric: Callable,
+) -> Tuple[Callable, Union[LossMeta, StabilityMeta], Dict[str, Any], str]:
     """The function behind `metric` (unwrapping partials), its meta, params and name.
 
     A function without `@loss` has its meta read from its signature."""
-    meta = loss_meta(metric)
+    meta: Any = loss_meta(metric) or stability_meta(metric)
     has_args = False
     params: Dict[str, Any] = {}
     while isinstance(metric, partial):
@@ -401,6 +404,11 @@ def _distributed_evaluate(
 ) -> DistributedDFType:
     import fugue.api as fa
 
+    if any(stability_meta(m) is not None for m in metrics):
+        # partitions by (cutoff, id) would split the cutoffs a metric compares
+        raise NotImplementedError(
+            "Forecast stability metrics are not supported in distributed evaluation."
+        )
     if agg_fn == "weighted_mean":
         raise NotImplementedError(
             "`agg_fn='weighted_mean'` is not supported in distributed evaluation."
@@ -614,7 +622,12 @@ def evaluate(
             kwargs = {
                 k: v
                 for k, v in {**kwargs, **cols}.items()
-                if k in accepted or k in params or k in ("id_col", "target_col")
+                if k in accepted
+                or k in params
+                or (
+                    k in ("id_col", "target_col")
+                    and not isinstance(meta, StabilityMeta)
+                )
             }
             result = fn(df=df, **kwargs)
             results_per_metric.append(ufp.assign_columns(result, "metric", out_name))
