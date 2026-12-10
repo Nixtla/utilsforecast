@@ -964,10 +964,137 @@ Type | Description
 </details>
 
 
-## 5. Writing a custom loss
+## 5. Forecast Volatility
+
+Volatility metrics compare the forecasts that consecutive
+cross-validation cutoffs make for the same target date, so they need
+overlapping windows (`step_size` smaller than the horizon). Below,
+$\hat{y}_{i,1}$ is a forecast and $\hat{y}_{i,2}$ its revision from the
+next cutoff, over the $N$ pairs of a series.
+
+### Symmetric Forecast Percentage Change
+
+```math
+\mathrm{sFPC} = \frac{200}{N} \sum_{i} \frac{|\hat{y}_{i,2}-\hat{y}_{i,1}|}{|\hat{y}_{i,2}| + |\hat{y}_{i,1}|}
+```
+
+#### `forecast_percentage_change`
+
+```python
+forecast_percentage_change(df, models, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=0.0)
+```
+
+Symmetric Forecast Percentage Change (sFPC)
+
+Measures the relative change of the forecasts across consecutive cutoffs. When
+forecast windows overlap, the same target date is forecasted from several
+cutoffs. For a forecast $\hat{y}_1$ and its revision $\hat{y}_2$ from the next
+cutoff, sFPC averages $200 |\hat{y}_2 - \hat{y}_1| / (|\hat{y}_1| + |\hat{y}_2|)$
+over the pairs revised at each cutoff. Unlike `excess_volatility`, every revision
+is penalized, even the ones that improve accuracy, so the two are best read
+together. A missing cutoff is skipped, comparing with the next one on the same
+dates, with a warning.
+
+Each row is the mean over that cutoff's valid pairs, so averaging a serie's rows
+matches the paper's per-serie sFPC only when every cutoff has the same number of
+valid pairs, not when NaNs or missing cutoffs drop some.
+
+To evaluate a probabilistic forecast pass the median column, since the outer
+quantiles are expected to shift inward as the uncertainty shrinks.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs, actuals and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+
+<details class="references" open markdown="1">
+<summary>References</summary>
+
+[1] https://openreview.net/forum?id=dXdycy7WCX
+
+</details>
+
+
+### Scaled Excess Volatility
+
+```math
+\mathrm{sEV} = \frac{\sum_{i} \mathrm{QL}(\hat{y}_{i,2},\hat{y}_{i,1}) - \big(\mathrm{QL}(y_i,\hat{y}_{i,1})-\mathrm{QL}(y_i,\hat{y}_{i,2})\big)}{\sum_{i} |y_i|}
+```
+
+Where $\mathrm{QL}$ is the quantile loss averaged over the forecast
+quantiles. A revision is penalized only by the part of its cost that it
+does not buy back in accuracy.
+
+#### `excess_volatility`
+
+```python
+excess_volatility(df, models, quantiles, id_col='unique_id', time_col='ds', target_col='y', cutoff_col='cutoff', *, skipna=True)
+```
+
+Scaled Excess Volatility (sEV)
+
+Measures harmful forecast volatility across consecutive cutoffs. When forecast
+windows overlap, the same target date is forecasted from several cutoffs. Each
+revision is charged for how far it moves the forecast (revision cost) and credited
+for the accuracy it buys, so only revisions that move away from the truth, or
+overshoot it, are penalized.
+
+For a forecast $\hat{y}_1$ and its revision $\hat{y}_2$ from the next cutoff:
+$EV = QL(\hat{y}_2, \hat{y}_1) - (QL(y, \hat{y}_1) - QL(y, \hat{y}_2))$,
+averaged over `quantiles`. Values above 0 mean the revisions cost more than the
+accuracy they bought.
+
+Each row sums the EV of the revisions made at one cutoff and divides it by a
+per-serie scale, $\sum |y|$ over the serie's pairs over its number of scored
+cutoffs, so a serie's rows average to its sEV, $\sum EV / \sum |y|$. The scale
+uses $|y|$ from all of the serie's scored cutoffs, later ones included, so a single
+row is not a standalone score. A serie whose $\sum |y|$ is 0 is null. Averaging
+across series weights them equally, unlike the pooled sEV of [1]. A missing
+cutoff is skipped, comparing with the next one on the same dates, with a warning.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Cross-validation output with id, times, cutoffs, actuals and predictions. | *required*
+`models` | <code>dict from str to list of str</code> | Mapping from model name to the model predictions for each quantile. | *required*
+`quantiles` | <code>numpy array</code> | Quantiles to compare against. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>[Spec](#utilsforecast._loss_spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model. A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+
+<details class="references" open markdown="1">
+<summary>References</summary>
+
+[1] https://openreview.net/forum?id=dXdycy7WCX
+
+</details>
+
+
+
+## 6. Writing a custom loss
 
 A loss is a function that returns a `Spec`, decorated with its kind: `@loss.point`,
-`@loss.quantile`, `@loss.quantiles` or `@loss.interval`
+`@loss.quantile`, `@loss.quantiles`, `@loss.interval` or `@loss.volatility`
 (parentheses are optional: `@loss.point` is `@loss.point()`). The
 function body only says *what* to compute (per-row values, how to aggregate
 them, an optional scale); the engine does the grouping by `(cutoff, id)`. The
@@ -988,13 +1115,15 @@ The engine handles the following the same way on every backend:
   `LazyFrame` returns a lazy frame and is never collected. A series missing
   from `train_df` gets a null `seasonal_naive` / `in_sample_mean` scale.
   `train_df` can be lazy too, and `df` and `train_df` should come from the same backend. Other
-  lazy backends (e.g. dask) are not supported.
+  lazy backends (e.g. dask) are not supported. Volatility losses (`@loss.volatility`) skip, on lazy
+  input, the "no consecutive cutoffs" error and the uneven-cutoff warning, as
+  they would need to read the data.
 
 The parameter names are checked when the function is decorated. Every loss
 takes `df`, `models`, `id_col`, `target_col` and a keyword-only `skipna`
 (`cutoff_col` is optional); `zero_division`, if present, must be keyword-only
-too. Add `time_col` and `train_df` for `needs_train=True`, and `level` for
-`@loss.interval`. `q` and `quantiles`
+too. Add `time_col` and `train_df` for `needs_train=True`, `time_col` for
+`@loss.volatility`, and `level` for `@loss.interval`. `q` and `quantiles`
 are not checked; if a quantiles loss has a `quantiles` parameter, its length
 is checked against the model columns.
 Plain functions without `@loss` still work in
@@ -1075,7 +1204,7 @@ def scaled_error(
 #### loss
 
 ```python
-@loss(*, input_kind="point", needs_train=False)
+@loss(*, input_kind="point", needs_train=False, revision=False, uses_target=True)
 ```
 
 Turns a function returning a `Spec` into a loss with the same signature. The
@@ -1088,14 +1217,18 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `input_kind` | `str` | What each model's predictions are: `"point"` (one column per model), `"quantile"` (`models` maps a name to one column), `"quantiles"` (`models` maps a name to a list of columns) or `"interval"` (`{model}-lo-{level}` / `{model}-hi-{level}` columns). | `"point"`
 `needs_train` | `bool` | The loss reads `train_df` (and `time_col`), e.g. for a `seasonal_naive` scale. | `False`
+`revision` | `bool` | Pair each forecast with its revision from the next cutoff. | `False`
+`uses_target` | `bool` | `False` keeps rows whose target is missing. | `True`
 
-#### loss.point, loss.quantile, loss.quantiles, loss.interval
+#### loss.point, loss.quantile, loss.quantiles, loss.interval, loss.volatility
 
 ```python
-@loss.point(*, needs_train=False)
+@loss.point(*, needs_train=False, uses_target=True)
 ```
 
-`@loss(...)` with the input kind fixed.
+`@loss(...)` with the input kind fixed. `loss.volatility` is a point loss
+with `revision=True`: `pred` is the `(before, update)` pair of a forecast and
+its revision from the next cutoff.
 
 #### `Spec`
 
@@ -1109,7 +1242,7 @@ What a loss computes.
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
-`rows` | <code>[Union](#typing.Union)[[RowFn](#utilsforecast._loss_spec.RowFn), [Dict](#typing.Dict)[[str](#str), [RowFn](#utilsforecast._loss_spec.RowFn)]]</code> | `(y, pred) -> expr` per row, or a dict of named components. `pred` is a column (point, quantile), a `(lo, hi)` pair (interval) or a list of columns (quantiles). | *required*
+`rows` | <code>[Union](#typing.Union)[[RowFn](#utilsforecast._loss_spec.RowFn), [Dict](#typing.Dict)[[str](#str), [RowFn](#utilsforecast._loss_spec.RowFn)]]</code> | `(y, pred) -> expr` per row, or a dict of named components. `pred` is a column (point, quantile), a `(lo, hi)` pair (interval) or a list of columns (quantiles); for revision losses it is a `(before, update)` pair of those. | *required*
 `agg` | <code>[str](#str)</code> | `"mean"` or `"sum"`, applied to every component per group. | <code>'mean'</code>
 `combine` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[[[_Groups](#utilsforecast._loss_spec._Groups)], [Expr](#narwhals.stable.v2.Expr)]]</code> | `g -> expr` over the aggregated components: `g["name"]`, `g.scale` and, for sums, `g.n` (valid rows in the group). Defaults to the single component (a single callable `rows` has one component named `"value"`). | <code>None</code>
 `scale` | <code>[Optional](#typing.Optional)[[Callable](#typing.Callable)[['ScaleContext'], [Any](#typing.Any)]]</code> | per-group denominator, e.g. `seasonal_naive(...)`: a `ScaleContext -> frame` returning one row per group with the group columns and a `"scale"` column, on the same backend as `df`. | <code>None</code>
@@ -1263,7 +1396,7 @@ The `LossMeta` of a loss (unwrapping partials), or None for a plain function.
 #### `LossMeta`
 
 ```python
-LossMeta(input_kind='point', needs_train=False)
+LossMeta(input_kind='point', needs_train=False, revision=False, uses_target=True)
 ```
 
 What `@loss` records about a loss; read it with `loss_meta`.
@@ -1274,6 +1407,8 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `input_kind` | <code>[str](#str)</code> | `"point"`, `"quantile"`, `"quantiles"` or `"interval"`. | <code>'point'</code>
 `needs_train` | <code>[bool](#bool)</code> | the loss reads `train_df`. | <code>False</code>
+`revision` | <code>[bool](#bool)</code> | the loss compares each forecast with its revision. | <code>False</code>
+`uses_target` | <code>[bool](#bool)</code> | `False` if the loss ignores the target. | <code>True</code>
 
 ##### `LossMeta.input_kind`
 
@@ -1285,5 +1420,17 @@ input_kind: str = 'point'
 
 ```python
 needs_train: bool = False
+```
+
+##### `LossMeta.revision`
+
+```python
+revision: bool = False
+```
+
+##### `LossMeta.uses_target`
+
+```python
+uses_target: bool = True
 ```
 
