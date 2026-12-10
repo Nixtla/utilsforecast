@@ -13,6 +13,7 @@ import utilsforecast.losses as ufl
 
 NAMES = [n for n in ufl.__all__ if ufl.loss_meta(getattr(ufl, n)) is not None]
 RATIO_NAMES = (
+    "masc rmssc "
     "spis mape wape smape mase rmae nd msse rmsse scaled_quantile_loss scaled_mqloss "
     "scaled_crps forecast_percentage_change"
 ).split()
@@ -28,6 +29,7 @@ MAIN_SIGNATURES = {
     **dict.fromkeys(["mae", "mse", "rmse", "bias", "cfe", "pis", "mape", "wape", "smape", "nd", "calibration"], _T),
     "spis": ("train_df", *_T, "time_col"),
     **dict.fromkeys(["mase", "msse", "rmsse"], (*_S, *_T, "time_col")),
+    **dict.fromkeys(["masc", "rmssc"], (*_S, *_T, "time_col")),
     "rmae": ("baseline", *_T),
     "quantile_loss": ("q", *_T),
     "scaled_quantile_loss": (*_S, "q", *_T, "time_col"),
@@ -78,6 +80,9 @@ def _call(name, df, train, **kwargs):
         models = {m: f"{m}-lo-80" for m in models}
     elif kind == "quantiles":
         models = {m: [f"{m}-lo-80", m, f"{m}-hi-80"] for m in models}
+    if train is None and "train_df" in params:  # a loss that ignores y still scales
+        engine = "polars" if isinstance(df, pl.DataFrame) else "pandas"
+        train = _missing_cutoff(engine)[1]
     extra = {"train_df": train, "seasonality": 2, "baseline": "m2", "q": 0.1}
     extra.update(quantiles=np.array([0.1, 0.5, 0.9]), level=80)
     kwargs.update({k: v for k, v in extra.items() if k in params})
@@ -122,7 +127,7 @@ def test_engines_sorting_and_skipna(name):
     strict = _call(name, *_missing_cutoff("pandas"), skipna=False).to_native()
     models = [c for c in pd_res.columns if c not in ("unique_id", "cutoff")]
     assert strict[models].isna().sum().sum() > pd_res[models].isna().sum().sum()
-    if name == "forecast_percentage_change":  # the only loss that ignores y
+    if not ufl.loss_meta(getattr(ufl, name)).uses_target:
         for engine, out in res.items():
             df = nw.from_native(_missing_cutoff(engine)[0]).drop("y").to_native()
             assert _call(name, df, None).to_pandas().equals(out.to_pandas())

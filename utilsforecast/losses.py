@@ -25,6 +25,8 @@ __all__ = [
     "nd",
     "msse",
     "rmsse",
+    "masc",
+    "rmssc",
     "quantile_loss",
     "scaled_quantile_loss",
     "mqloss",
@@ -39,7 +41,7 @@ __all__ = [
     "forecast_percentage_change",
 ]
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 import narwhals.stable.v2 as nw
 import numpy as np
@@ -569,6 +571,150 @@ def rmsse(
         rows=_squared_error,
         scale=seasonal_naive(_squared_error, seasonality),
         # sqrt the ratio, not the zero_division fill: that is used as-is
+        combine=lambda g: safe_div(g["value"].sqrt(), g.scale.sqrt(), zero_division),
+    )
+
+
+@loss.volatility(needs_train=True, uses_target=False)
+def masc(
+    df: IntoDataFrameT,
+    models: List[str],
+    seasonality: int,
+    train_df: IntoDataFrameT,
+    id_col: str = "unique_id",
+    target_col: str = "y",
+    cutoff_col: str = "cutoff",
+    time_col: str = "ds",
+    *,
+    scale_origin: Literal["previous", "current"] = "previous",
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
+    """Mean Absolute Scaled Change (MASC)
+
+    Compares the forecasts for the same dates from consecutive cutoffs: for a
+    forecast $\\hat{y}_{t+i|t-1}$ and its revision $\\hat{y}_{t+i|t}$ from the
+    next cutoff, over the dates both forecast ($h-1$ with a step size of one),
+
+    $MASC = \\frac{\\frac{1}{h-1} \\sum_{i=1}^{h-1} |\\hat{y}_{t+i|t} - \\hat{y}_{t+i|t-1}|}{\\frac{1}{T-m} \\sum_{j=m+1}^{T} |y_j - y_{j-m}|}$,
+
+    where the denominator is the in-sample mean absolute error of the seasonal naive forecast
+    on the history up to the cutoff picked by `scale_origin`, with $T$ its last
+    time and $m$ = `seasonality`. The two papers that define it differ in the scale:
+
+    - Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
+      (history up to $t-1$, the cutoff of the forecast being revised).
+    - The same with `scale_origin="current"` scales by the history up to
+      $t$, the convention of the RMSSC of Van Belle et al. (see `rmssc`).
+
+    Each row scores the revisions made at one cutoff, so the first cutoff of each
+    serie is null and averaging a serie's rows gives the mean over its pairs of
+    origins, as in [1]. A zero scale or a serie missing from `train_df` gives null.
+    A missing cutoff is skipped, comparing with the next one on the same dates,
+    with a warning.
+
+    Args:
+        df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
+        models (list of str): Columns that identify the models predictions.
+        seasonality (int): Lag of the naive forecast in the scale;
+            Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
+        train_df (pandas or polars DataFrame): Training dataframe with id, times and actual values,
+            holding the history up to every cutoff: the whole series, or one window per cutoff
+            with a `cutoff_col` column.
+        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+        time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+        scale_origin (str, optional): Which history defines the scale: "previous" (up to the
+            cutoff of the forecast being revised) or "current" (up to the cutoff of the revision).
+            Defaults to "previous".
+        zero_division (float, optional): Value for a zero scale. Defaults to None (null).
+
+    Returns:
+        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+
+    References:
+        [1] Godahewa et al. (2025), "On forecast stability", International Journal of
+        Forecasting 41(4), eqs. 10-11. https://doi.org/10.1016/j.ijforecast.2025.01.006
+    """
+    return Spec(
+        rows=lambda _, pred: _abs_error(*pred),
+        scale=seasonal_naive(_abs_error, seasonality, origin=scale_origin),
+        combine=_scaled(zero_division),
+    )
+
+
+@loss.volatility(needs_train=True, uses_target=False)
+def rmssc(
+    df: IntoDataFrameT,
+    models: List[str],
+    seasonality: int,
+    train_df: IntoDataFrameT,
+    id_col: str = "unique_id",
+    target_col: str = "y",
+    cutoff_col: str = "cutoff",
+    time_col: str = "ds",
+    *,
+    scale_origin: Literal["previous", "current"] = "previous",
+    skipna: bool = True,
+    zero_division: Optional[float] = None,
+) -> Spec:
+    """Root Mean Squared Scaled Change (RMSSC)
+
+    Compares the forecasts for the same dates from consecutive cutoffs: for a
+    forecast $\\hat{y}_{t+i|t-1}$ and its revision $\\hat{y}_{t+i|t}$ from the
+    next cutoff, over the dates both forecast ($h-1$ with a step size of one),
+
+    $RMSSC = \\sqrt{\\frac{\\frac{1}{h-1} \\sum_{i=1}^{h-1} (\\hat{y}_{t+i|t} - \\hat{y}_{t+i|t-1})^2}{\\frac{1}{T-m} \\sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}$,
+
+    where the denominator is the in-sample mean squared error of the seasonal naive forecast
+    on the history up to the cutoff picked by `scale_origin`, with $T$ its last
+    time and $m$ = `seasonality`. The two papers that define it differ in the scale:
+
+    - Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
+      (history up to $t-1$, the cutoff of the forecast being revised).
+    - Van Belle et al. [2], as restated by Caljon et al. [3]: `seasonality=1` and
+      `scale_origin="current"` (history up to $t$, the cutoff of the revision).
+
+    Each row scores the revisions made at one cutoff, so the first cutoff of each
+    serie is null and averaging a serie's rows gives the mean over its pairs of
+    origins, as in [1]. A zero scale or a serie missing from `train_df` gives null.
+    A missing cutoff is skipped, comparing with the next one on the same dates,
+    with a warning.
+
+    Args:
+        df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
+        models (list of str): Columns that identify the models predictions.
+        seasonality (int): Lag of the naive forecast in the scale;
+            Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
+        train_df (pandas or polars DataFrame): Training dataframe with id, times and actual values,
+            holding the history up to every cutoff: the whole series, or one window per cutoff
+            with a `cutoff_col` column.
+        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+        time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+        scale_origin (str, optional): Which history defines the scale: "previous" (up to the
+            cutoff of the forecast being revised) or "current" (up to the cutoff of the revision).
+            Defaults to "previous".
+        zero_division (float, optional): Value for a zero scale. Defaults to None (null).
+
+    Returns:
+        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+
+    References:
+        [1] Godahewa et al. (2025), "On forecast stability", International Journal of
+        Forecasting 41(4), eqs. 10-11. https://doi.org/10.1016/j.ijforecast.2025.01.006
+        [2] Van Belle, Crevits & Verbeke (2023), "Improving forecast stability using
+        deep learning", International Journal of Forecasting 39(3).
+        https://doi.org/10.1016/j.ijforecast.2022.06.007
+        [3] Caljon et al. (2025), eq. RMSSC with $T=t$. https://arxiv.org/abs/2409.18267
+    """
+    return Spec(
+        rows=lambda _, pred: _squared_error(*pred),
+        scale=seasonal_naive(_squared_error, seasonality, origin=scale_origin),
         combine=lambda g: safe_div(g["value"].sqrt(), g.scale.sqrt(), zero_division),
     )
 

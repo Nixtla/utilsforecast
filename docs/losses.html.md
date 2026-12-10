@@ -496,6 +496,54 @@ does not buy back in accuracy.
       show_source: true
 
 
+### Mean Absolute Scaled Change
+
+```math
+\mathrm{MASC} = \frac{\frac{1}{N} \sum_{i} |\hat{y}_{i,2}-\hat{y}_{i,1}|}{\frac{1}{T-m} \sum_{j=m+1}^{T} |y_j - y_{j-m}|}
+```
+
+Each row averages the $N$ pairs revised at one cutoff. The scale is the in-sample MAE of the seasonal naive forecast with lag $m$
+(`seasonality`) on the history $y_1, \dots, y_T$ of the series. `scale_origin`
+picks where that history ends: `"previous"` (the default) stops at the cutoff
+of the forecast being revised, `"current"` at the cutoff of the revision.
+
+::: utilsforecast.losses.masc
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: true
+
+### Root Mean Squared Scaled Change
+
+```math
+\mathrm{RMSSC} = \sqrt{\frac{\frac{1}{N} \sum_{i} (\hat{y}_{i,2}-\hat{y}_{i,1})^2}{\frac{1}{T-m} \sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}
+```
+
+The two papers that define these metrics use different scales:
+
+| Convention | `seasonality` | `scale_origin` | Scale history ends at |
+|---|---|---|---|
+| Godahewa et al. (2025), MASC and RMSSC, eqs. 10-11 | $m$ | `"previous"` | the older cutoff, $t-1$ |
+| Van Belle et al. (2023), RMSSC | `1` | `"current"` | the newer cutoff, $t$ |
+
+- Godahewa et al. (2025), "On forecast stability",
+  *International Journal of Forecasting* 41(4), 1539-1558,
+  [doi:10.1016/j.ijforecast.2025.01.006](https://doi.org/10.1016/j.ijforecast.2025.01.006).
+- Van Belle, Crevits & Verbeke (2023), "Improving forecast stability using
+  deep learning", *International Journal of Forecasting* 39(3), 1333-1350,
+  [doi:10.1016/j.ijforecast.2022.06.007](https://doi.org/10.1016/j.ijforecast.2022.06.007),
+  as restated with $T=t$ by Caljon et al., [arXiv:2409.18267](https://arxiv.org/abs/2409.18267).
+
+::: utilsforecast.losses.rmssc
+    handler: python
+    options:
+      docstring_style: google
+      heading_level: 4
+      show_root_heading: true
+      show_source: true
+
 ## 6. Writing a custom loss
 
 A loss is a function that returns a `Spec`, decorated with its kind: `@loss.point`,

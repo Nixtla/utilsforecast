@@ -1234,3 +1234,78 @@ def test_excess_volatility_models_sharing_columns(engine):
     for name, cols in models.items():
         alone = nw.from_native(ufl.excess_volatility(df, {name: cols}, quantiles))
         np.testing.assert_allclose(together[name], alone[name], equal_nan=True)
+
+
+# MASC / RMSSC. Serie "a" has cutoffs 3 and 4 (h=3): cutoff 4 revises d5 from 1 to 3
+# and d6 from 2 to 6, so the mean |change| is 3 and the mean squared change is 10.
+# Serie "b" is constant (zero scale) and serie "c" is missing from the training set.
+SC_TRAIN = {"unique_id": ["a"] * 6 + ["b"] * 6, "ds": list(range(6)) * 2,
+            "y": [1.0, 3.0, 2.0, 6.0, 4.0, 9.0] + [5.0] * 6}  # fmt: skip
+SC_DF = {
+    "unique_id": [u for u in "abc" for _ in range(6)],
+    "ds": [4, 5, 6, 5, 6, 7] * 3,
+    "cutoff": [3, 3, 3, 4, 4, 4] * 3,
+    "m": [0.0, 1.0, 2.0, 3.0, 6.0, 0.0] * 3,
+}
+# (seasonality, scale_origin) -> (MASC, RMSSC) of serie "a". "previous" scales by
+# y[0..3] = 1, 3, 2, 6 and "current" by y[0..4] = 1, 3, 2, 6, 4
+SC_EXPECTED = {
+    (1, "previous"): (3 / (7 / 3), math.sqrt(10 / 7)),  # |diffs| 2, 1, 4
+    (2, "previous"): (3 / 2, math.sqrt(10 / 5)),  # |diffs| 1, 3
+    (1, "current"): (3 / (9 / 4), math.sqrt(10 / (25 / 4))),  # |diffs| 2, 1, 4, 2
+    (2, "current"): (3 / 2, math.sqrt(10 / (14 / 3))),  # |diffs| 1, 3, 2
+}
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("per_cutoff_train", [False, True])
+@pytest.mark.parametrize("seasonality, origin", list(SC_EXPECTED))
+def test_scaled_change_hand_computed(engine, per_cutoff_train, seasonality, origin):
+    train = pd.DataFrame(SC_TRAIN)
+    if per_cutoff_train:
+        # one training window per cutoff, as cross-validation would give
+        train = pd.concat(
+            [train[train["ds"] <= c].assign(cutoff=c) for c in (3, 4)]
+        ).reset_index(drop=True)
+    train, df = _frame(train.to_dict("list"), engine), _frame(SC_DF, engine)
+    for name, expected in zip(["masc", "rmssc"], SC_EXPECTED[seasonality, origin]):
+        loss = getattr(ufl, name)
+        res = nw.from_native(loss(df, ["m"], seasonality, train, scale_origin=origin))
+        assert res.select("unique_id", "cutoff").rows() == [
+            ("a", 3), ("b", 3), ("c", 3), ("a", 4), ("b", 4), ("c", 4)
+        ]  # fmt: skip
+        values = res["m"].to_list()
+        np.testing.assert_allclose(values[3], expected)
+        # first cutoffs have no revision, "b" has a zero scale, "c" no training data
+        for value in [*values[:3], *values[4:]]:
+            _assert_null(value, engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_scaled_change_zero_division(engine):
+    train, df = _frame(SC_TRAIN, engine), _frame(SC_DF, engine)
+    for loss in (ufl.masc, ufl.rmssc):
+        res = nw.from_native(loss(df, ["m"], 1, train, zero_division=7.0))
+        assert res.filter(nw.col("unique_id") == "b", nw.col("cutoff") == 4)[
+            "m"
+        ].to_list() == [7.0]
+
+
+def test_scaled_change_scale_origin_is_validated():
+    df, train = pd.DataFrame(SC_DF), pd.DataFrame(SC_TRAIN)
+    with pytest.raises(ValueError, match="origin must be"):
+        ufl.masc(df, ["m"], 1, train, scale_origin="older")
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_scaled_change(engine):
+    from utilsforecast.evaluation import evaluate
+
+    df = _frame({**SC_DF, "y": [1.0] * 18}, engine)
+    train = _frame({**SC_TRAIN, "unique_id": ["a"] * 6 + ["c"] * 6}, engine)
+    df = nw.from_native(df).filter(nw.col("unique_id") != "b").to_native()
+    metrics = [partial(ufl.masc, seasonality=2), partial(ufl.rmssc, seasonality=1)]
+    res = nw.from_native(evaluate(df, metrics, train_df=train))
+    assert sorted(set(res["metric"].to_list())) == ["masc", "rmssc"]
+    masc = res.filter(nw.col("metric") == "masc", nw.col("unique_id") == "a")
+    np.testing.assert_allclose(masc["m"].to_list()[1], SC_EXPECTED[2, "previous"][0])

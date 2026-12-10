@@ -777,6 +777,31 @@ def test_train_scale_without_needs_train_raises():
         bad(df, MODELS)
 
 
+def test_previous_origin_scale_needs_a_revision_loss():
+    @loss.point(needs_train=True)
+    def bad(
+        df,
+        models,
+        train_df,
+        id_col="unique_id",
+        target_col="y",
+        time_col="ds",
+        *,
+        skipna=True,
+    ):
+        return Spec(
+            rows=lambda y, p: (y - p).abs(),
+            scale=seasonal_naive(lambda y, n: (y - n).abs(), 1, origin="previous"),
+            combine=lambda g: g["value"] / g.scale,
+        )
+
+    df, train = _scale_data()
+    with pytest.raises(TypeError, match="revision=True"):
+        bad(df, MODELS, train)
+    with pytest.raises(ValueError, match="origin must be"):
+        seasonal_naive(lambda y, n: y, 1, origin="older")
+
+
 @loss.point()
 def _pred_only(df, models, id_col="unique_id", target_col="y", *, skipna=True):
     return Spec(rows=lambda y, p: p.abs())

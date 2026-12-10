@@ -8,7 +8,7 @@ import operator
 import os
 import sys
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Callable,
@@ -31,6 +31,7 @@ _INPUT_KINDS = ("point", "quantile", "quantiles", "interval")
 _RESERVED = ("_n", "_ok", "_complete")  # engine columns, see _Groups._name
 _SCALE = "__ufl_scale"
 _N_ROWS = "__ufl_rows"
+_PREV_CUTOFF = "__ufl_prev_cutoff"  # revision pairs: cutoff of the older forecast
 
 
 @dataclass(frozen=True)
@@ -471,8 +472,14 @@ class _Call:
         return nw.maybe_reset_index(result.collect()).to_native()
 
 
-def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
-    """Scale: mean of `value(y, ctx, lag_over)` over each training window."""
+def _train_scale(
+    value: Callable[[nw.Expr, ScaleContext, list], nw.Expr], origin: str = "current"
+):
+    """Scale: mean of `value(y, ctx, lag_over)` over each training window.
+
+    `origin="previous"` uses, for each revision, the window of the older forecast's
+    cutoff instead of the revision's own.
+    """
 
     def scale(ctx: ScaleContext):
         id_col, time_col, target_col = ctx.id_col, ctx.time_col, ctx.target_col
@@ -502,10 +509,26 @@ def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
             nw.when(finite).then(nw.col(_SCALE)).mean().alias("scale")
         )
 
-    return scale
+    if origin == "current":
+        return scale
+
+    def previous_scale(ctx: ScaleContext):
+        if _PREV_CUTOFF not in ctx.df.columns:
+            raise TypeError(
+                'origin="previous" needs a loss declared with revision=True'
+            )
+        id_col, cutoff_col = ctx.id_col, ctx.group_cols[0]
+        prev = ctx.df.select(id_col, cutoff_col, _PREV_CUTOFF).unique()
+        windows = prev.select(id_col, nw.col(_PREV_CUTOFF).alias(cutoff_col))
+        out = scale(replace(ctx, df=windows)).rename({cutoff_col: _PREV_CUTOFF})
+        return prev.join(out, on=[id_col, _PREV_CUTOFF]).select(
+            cutoff_col, id_col, "scale"
+        )
+
+    return previous_scale
 
 
-def seasonal_naive(row: RowFn, seasonality: int):
+def seasonal_naive(row: RowFn, seasonality: int, *, origin: str = "current"):
     """Scale: mean of `row(y, seasonal naive)` over each training window.
 
     Use as `Spec(scale=...)` in a loss with `needs_train=True`. The naive
@@ -517,7 +540,13 @@ def seasonal_naive(row: RowFn, seasonality: int):
             `lambda y, naive: (y - naive).abs()`.
         seasonality: lag of the naive forecast, e.g. the loss's own
             `seasonality` argument.
+        origin: which training window scales a revision loss: `"current"`
+            (history up to the revision's cutoff) or `"previous"` (history up
+            to the cutoff of the forecast it revises). Non-revision losses
+            only support `"current"`.
     """
+    if origin not in ("current", "previous"):
+        raise ValueError(f'origin must be "current" or "previous", got {origin!r}')
     try:
         seasonality = operator.index(seasonality)  # ints, numpy ints included
     except TypeError:
@@ -527,7 +556,8 @@ def seasonal_naive(row: RowFn, seasonality: int):
     return _train_scale(
         lambda y, ctx, over: row(
             y, y.shift(seasonality).over(*over, order_by=ctx.time_col)
-        )
+        ),
+        origin,
     )
 
 
@@ -552,7 +582,8 @@ def _consecutive_forecast_pairs(
 
     For every model column `m`, the pairs hold `m` (the forecast issued at one cutoff)
     and `m_update` (the forecast issued at the next cutoff of the same serie), joined on
-    `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision. Dates
+    `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision and
+    `_PREV_CUTOFF` to the cutoff of the forecast it revises. Dates
     covered by only one cutoff are dropped. Also returns every (id, cutoff) in `df`.
 
     A lazy `df` gives lazy frames and skips the checks that need its data: the error
@@ -575,7 +606,14 @@ def _consecutive_forecast_pairs(
     frame = frame.join(cutoffs, on=[id_col, cutoff_col])
     if not lazy:
         _warn_uneven_cutoffs(frame, cutoffs, id_col, time_col, cutoff_col)
-    before = frame.select(id_col, time_col, "_fcd", *target_cols, *models)
+    before = frame.select(
+        id_col,
+        time_col,
+        "_fcd",
+        nw.col(cutoff_col).alias(_PREV_CUTOFF),
+        *target_cols,
+        *models,
+    )
     update = frame.select(
         id_col,
         time_col,
