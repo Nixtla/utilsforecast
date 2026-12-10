@@ -138,9 +138,7 @@ def id_time_grid(
         grid = pl_DataFrame({id_col: times_by_id[id_col]})
         if _is_int_dtype(starts):
             grid = grid.with_columns(
-                pl.int_ranges(starts, ends + freq, step=freq, eager=True).alias(
-                    time_col
-                )
+                pl.int_ranges(starts, ends + 1, step=freq, eager=True).alias(time_col)
             )
         else:
             if starts.dtype == pl.Date:
@@ -205,10 +203,11 @@ def id_time_grid(
         delta = freq
     times_by_id = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
     starts = _determine_bound(start, freq, times_by_id, "min")
-    ends = _determine_bound(end, freq, times_by_id, "max") + delta
-    sizes = ((ends - starts) / delta).astype(np.int64)
+    ends = _determine_bound(end, freq, times_by_id, "max")
+    # number of steps from each start that don't go past its end
+    sizes = np.maximum((ends - starts) // delta + 1, 0).astype(np.int64)
     times = np.hstack(
-        [np.arange(start, end, delta) for start, end in zip(starts, ends)]
+        [start + np.arange(size) * delta for start, size in zip(starts, sizes)]
     )
     uids = np.repeat(times_by_id.index, sizes)
     if isinstance(freq, str):
