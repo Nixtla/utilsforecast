@@ -103,25 +103,9 @@ def warning_df():
 # --- Helper functions ---
 
 
-try:
-    pd.tseries.frequencies.to_offset("YE")
-    _NEW_FREQ_ALIASES = True
-except ValueError:
-    _NEW_FREQ_ALIASES = False
-
-
-def compat_freq(freq):
-    """Older pandas versions use the old aliases."""
-    if _NEW_FREQ_ALIASES:
-        return freq
-    return (
-        freq.replace("YE", "Y").replace("ME", "M").replace("h", "H").replace("QE", "Q")
-    )
-
-
 def get_pandas_freqs():
-    """Get list of pandas frequency aliases with version compatibility."""
-    freqs = [
+    """Get list of pandas frequency aliases."""
+    return [
         "YE",
         "YS",
         "ME",
@@ -143,9 +127,6 @@ def get_pandas_freqs():
         "QS-NOV",
         "QE",
     ]
-    if not _NEW_FREQ_ALIASES:
-        freqs = [compat_freq(f) for f in freqs if isinstance(f, str)]
-    return freqs
 
 
 def get_polars_freqs():
@@ -418,12 +399,10 @@ class TestFillGapsIncompatibleFrequency:
     @pytest.fixture
     def pandas_freq_data(self):
         """Generate date data for pandas frequency tests."""
-        freqs_pd = [
+        return [
             "YE", "YS", "ME", "MS", "W", "W-TUE", "D", "s", "ms",
             "20D", "30s", "2YE", "3YS", "30min", "B", "1h", "QS-NOV", "QE",
         ]
-        # Handle version compatibility
-        return [compat_freq(f) for f in freqs_pd]
 
     @pytest.fixture
     def polars_freq_data(self):
@@ -630,10 +609,7 @@ def assert_times_equal(actual, expected):
 @pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo", "Asia/Kolkata"])
 @pytest.mark.parametrize(
     "freq",
-    [
-        compat_freq(f)
-        for f in ["D", "1D", "2D", "B", "W-SUN", "MS", "ME", "QE", "YS", "h"]
-    ],
+    ["D", "1D", "2D", "B", "W-SUN", "MS", "ME", "QE", "YS", "h"],
 )
 def test_fill_gaps_pandas_tz_aware(tz, freq):
     n_periods = 8 if freq.startswith(("Q", "Y")) else 400
@@ -900,7 +876,7 @@ def test_fill_gaps_pandas_utc_grid_start_keeps_multi_step_phase(start, first):
     "dates, freq, start, end",
     [
         (["2024-01-01", "2024-01-03"], "D", "2024-01-03 12:00", "global"),
-        (["2024-10-31", "2024-12-31"], compat_freq("ME"), "per_serie", "2024-12"),
+        (["2024-10-31", "2024-12-31"], "ME", "per_serie", "2024-12"),
     ],
 )
 def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
