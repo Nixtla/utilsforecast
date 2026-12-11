@@ -85,7 +85,9 @@ def polars_int_df():
 @pytest.fixture
 def polars_ms_df(polars_datetime_df):
     """DataFrame with millisecond precision datetime for polars."""
-    return polars_datetime_df.with_columns(pl.col("ds").cast(pl.Datetime(time_unit="ms")))
+    return polars_datetime_df.with_columns(
+        pl.col("ds").cast(pl.Datetime(time_unit="ms"))
+    )
 
 
 @pytest.fixture
@@ -94,7 +96,9 @@ def warning_df():
     return pd.DataFrame(
         {
             "unique_id": [0, 0, 0, 1, 1],
-            "ds": pd.to_datetime(["2020-01", "2021-01", "2023-01", "2021-01", "2022-02"]),
+            "ds": pd.to_datetime(
+                ["2020-01", "2021-01", "2023-01", "2021-01", "2022-02"]
+            ),
             "y": np.arange(5),
         }
     )
@@ -207,9 +211,7 @@ class TestFillGapsBasic:
         assert isinstance(result, pl.DataFrame)
 
 
-@pytest.mark.parametrize(
-    "freq", ["2QE", "2QS", "3QE", "3QS", "2QE-FEB", "2QS-FEB"]
-)
+@pytest.mark.parametrize("freq", ["2QE", "2QS", "3QE", "3QS", "2QE-FEB", "2QS-FEB"])
 def test_fill_gaps_preserves_multiple_quarter_frequency(freq):
     """Test fill_gaps uses the multiplier in quarterly frequencies."""
     dates = pd.date_range("2020-01-01", periods=6, freq=freq)
@@ -283,10 +285,14 @@ def create_test_data(dates, n_periods, include_start, include_end):
 
 def verify_fill_results(data, filled, freq, start, end):
     """Verify fill_gaps results are correct."""
-    data_starts_ends = data.groupby("unique_id", observed=True)["ds"].agg(["min", "max"])
+    data_starts_ends = data.groupby("unique_id", observed=True)["ds"].agg(
+        ["min", "max"]
+    )
     global_start = data_starts_ends["min"].min()
     global_end = data_starts_ends["max"].max()
-    filled_starts_ends = filled.groupby("unique_id", observed=True)["ds"].agg(["min", "max"])
+    filled_starts_ends = filled.groupby("unique_id", observed=True)["ds"].agg(
+        ["min", "max"]
+    )
 
     # Inferred frequency is the expected
     first_serie = filled[filled["unique_id"] == 1]
@@ -335,7 +341,9 @@ class TestFillGapsComprehensive:
     @pytest.mark.parametrize("include_start", [True, False])
     @pytest.mark.parametrize("include_end", [True, False])
     @pytest.mark.parametrize("tz", [None, "Europe/Berlin"])
-    def test_fill_gaps_comprehensive(self, freq, start_type, end_type, include_start, include_end, tz):
+    def test_fill_gaps_comprehensive(
+        self, freq, start_type, end_type, include_start, include_end, tz
+    ):
         """Test fill_gaps with various frequency, start, and end combinations."""
         dates = generate_test_dates(freq, N_PERIODS, tz)
 
@@ -417,8 +425,24 @@ class TestFillGapsIncompatibleFrequency:
     def pandas_freq_data(self):
         """Generate date data for pandas frequency tests."""
         return [
-            "YE", "YS", "ME", "MS", "W", "W-TUE", "D", "s", "ms",
-            "20D", "30s", "2YE", "3YS", "30min", "B", "1h", "QS-NOV", "QE",
+            "YE",
+            "YS",
+            "ME",
+            "MS",
+            "W",
+            "W-TUE",
+            "D",
+            "s",
+            "ms",
+            "20D",
+            "30s",
+            "2YE",
+            "3YS",
+            "30min",
+            "B",
+            "1h",
+            "QS-NOV",
+            "QE",
         ]
 
     @pytest.fixture
@@ -429,7 +453,9 @@ class TestFillGapsIncompatibleFrequency:
     @pytest.mark.parametrize("freq_int", list(range(1, 11)))
     @pytest.mark.parametrize("include_start", [True, False])
     @pytest.mark.parametrize("include_end", [True, False])
-    def test_pandas_int_freq_with_datetime_data(self, pandas_freq_data, freq_int, include_start, include_end):
+    def test_pandas_int_freq_with_datetime_data(
+        self, pandas_freq_data, freq_int, include_start, include_end
+    ):
         """Test that integer freq with datetime data raises ValueError for pandas."""
         for freq_str in pandas_freq_data:
             dates_str = pd.date_range("1950-01-01", periods=N_PERIODS, freq=freq_str)
@@ -441,14 +467,18 @@ class TestFillGapsIncompatibleFrequency:
             ends = ["global", "per_serie", last_date]
 
             for start, end in product(starts, ends):
-                data = create_error_test_data(dates_str, N_PERIODS, include_start, include_end, "pandas")
+                data = create_error_test_data(
+                    dates_str, N_PERIODS, include_start, include_end, "pandas"
+                )
                 with pytest.raises(ValueError):
                     fill_gaps(data, freq_int, start=start, end=end)
 
     @pytest.mark.parametrize("freq_int", list(range(1, 11)))
     @pytest.mark.parametrize("include_start", [True, False])
     @pytest.mark.parametrize("include_end", [True, False])
-    def test_pandas_str_freq_with_int_data(self, pandas_freq_data, freq_int, include_start, include_end):
+    def test_pandas_str_freq_with_int_data(
+        self, pandas_freq_data, freq_int, include_start, include_end
+    ):
         """Test that string freq with int data raises ValueError for pandas."""
         dates_int = np.arange(1, (N_PERIODS * freq_int) + 1, freq_int)
 
@@ -461,14 +491,18 @@ class TestFillGapsIncompatibleFrequency:
             ends = ["global", "per_serie", last_int]
 
             for start, end in product(starts, ends):
-                data = create_error_test_data(dates_int, N_PERIODS, include_start, include_end, "pandas")
+                data = create_error_test_data(
+                    dates_int, N_PERIODS, include_start, include_end, "pandas"
+                )
                 with pytest.raises(ValueError):
                     fill_gaps(data, freq_str, start=start, end=end)
 
     @pytest.mark.parametrize("freq_int", list(range(1, 11)))
     @pytest.mark.parametrize("include_start", [True, False])
     @pytest.mark.parametrize("include_end", [True, False])
-    def test_polars_int_freq_with_datetime_data(self, polars_freq_data, freq_int, include_start, include_end):
+    def test_polars_int_freq_with_datetime_data(
+        self, polars_freq_data, freq_int, include_start, include_end
+    ):
         """Test that integer freq with datetime data raises ValueError for polars."""
         for freq_str in polars_freq_data:
             pl_dt = pl.date(1950, 1, 1)
@@ -485,14 +519,18 @@ class TestFillGapsIncompatibleFrequency:
             ends = ["global", "per_serie", last_date]
 
             for start, end in product(starts, ends):
-                data = create_error_test_data(dates_str, N_PERIODS, include_start, include_end, "polars")
+                data = create_error_test_data(
+                    dates_str, N_PERIODS, include_start, include_end, "polars"
+                )
                 with pytest.raises(ValueError):
                     fill_gaps(data, freq_int, start=start, end=end)
 
     @pytest.mark.parametrize("freq_int", list(range(1, 11)))
     @pytest.mark.parametrize("include_start", [True, False])
     @pytest.mark.parametrize("include_end", [True, False])
-    def test_polars_str_freq_with_int_data(self, polars_freq_data, freq_int, include_start, include_end):
+    def test_polars_str_freq_with_int_data(
+        self, polars_freq_data, freq_int, include_start, include_end
+    ):
         """Test that string freq with int data raises ValueError for polars."""
         dates_int = np.arange(1, (N_PERIODS * freq_int) + 1, freq_int)
 
@@ -505,7 +543,9 @@ class TestFillGapsIncompatibleFrequency:
             ends = ["global", "per_serie", last_int]
 
             for start, end in product(starts, ends):
-                data = create_error_test_data(dates_int, N_PERIODS, include_start, include_end, "polars")
+                data = create_error_test_data(
+                    dates_int, N_PERIODS, include_start, include_end, "polars"
+                )
                 with pytest.raises(ValueError):
                     fill_gaps(data, freq_str, start=start, end=end)
 
@@ -900,3 +940,94 @@ def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
     df = pd.DataFrame({"unique_id": "a", "ds": pd.to_datetime(dates)})
     res = fill_gaps(df, freq=freq, start=start, end=end)
     assert res["ds"].iloc[-1] == pd.Timestamp(dates[-1])
+
+
+_NY = "America/New_York"
+
+
+def _hourly_ny(times):
+    return pd.to_datetime(times, utc=True).tz_convert(_NY)
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "data, bound_name, bound, expected",
+    [
+        # 02:30 doesn't exist on 2024-03-10, it moves forward to 03:00
+        (
+            ["2024-03-10 03:00-04:00", "2024-03-10 05:00-04:00"],
+            "start",
+            "2024-03-10T02:30",
+            [
+                "2024-03-10 03:00-04:00",
+                "2024-03-10 04:00-04:00",
+                "2024-03-10 05:00-04:00",
+            ],
+        ),
+        (
+            ["2024-03-10 00:00-05:00", "2024-03-10 01:00-05:00"],
+            "end",
+            "2024-03-10T02:30",
+            [
+                "2024-03-10 00:00-05:00",
+                "2024-03-10 01:00-05:00",
+                "2024-03-10 03:00-04:00",
+            ],
+        ),
+        # 01:00 happens twice on 2024-11-03, a string is the first one
+        (
+            ["2024-11-03 02:00-05:00", "2024-11-03 03:00-05:00"],
+            "start",
+            "2024-11-03T01:00",
+            [
+                "2024-11-03 01:00-04:00",
+                "2024-11-03 01:00-05:00",
+                "2024-11-03 02:00-05:00",
+                "2024-11-03 03:00-05:00",
+            ],
+        ),
+        (
+            ["2024-11-02 23:00-04:00", "2024-11-03 00:00-04:00"],
+            "end",
+            "2024-11-03T01:00",
+            [
+                "2024-11-02 23:00-04:00",
+                "2024-11-03 00:00-04:00",
+                "2024-11-03 01:00-04:00",
+            ],
+        ),
+        # fold=1 is the second one
+        (
+            ["2024-11-03 02:00-05:00", "2024-11-03 03:00-05:00"],
+            "start",
+            datetime(2024, 11, 3, 1, fold=1),
+            [
+                "2024-11-03 01:00-05:00",
+                "2024-11-03 02:00-05:00",
+                "2024-11-03 03:00-05:00",
+            ],
+        ),
+        (
+            ["2024-11-02 23:00-04:00", "2024-11-03 00:00-04:00"],
+            "end",
+            datetime(2024, 11, 3, 1, fold=1),
+            [
+                "2024-11-02 23:00-04:00",
+                "2024-11-03 00:00-04:00",
+                "2024-11-03 01:00-04:00",
+                "2024-11-03 01:00-05:00",
+            ],
+        ),
+    ],
+)
+def test_fill_gaps_naive_bound_at_dst_transition(
+    backend, data, bound_name, bound, expected
+):
+    df = pd.DataFrame({"unique_id": "a", "ds": _hourly_ny(data), "y": 1.0})
+    if backend == "pandas":
+        res = fill_gaps(df, freq="h", **{bound_name: bound})["ds"]
+    else:
+        res = fill_gaps(pl.from_pandas(df), freq="1h", **{bound_name: bound})["ds"]
+        res = res.to_pandas()
+    assert str(pd.DatetimeIndex(res).tz) == _NY
+    assert_times_equal(res, _hourly_ny(expected))

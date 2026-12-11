@@ -32,7 +32,10 @@ def _parse_bound(bound, tz):
     if tz is None:
         return bound
     if bound.tz is None:
-        return bound.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+        # a repeated wall time is the first occurrence unless the bound has fold=1
+        return bound.tz_localize(
+            tz, ambiguous=not bound.fold, nonexistent="shift_forward"
+        )
     return bound.tz_convert(tz)
 
 
@@ -131,6 +134,27 @@ def _validate_bound_pl(
         )
 
 
+def _bound_to_pl(bound: Union[str, date, datetime], target_dtype) -> pl_Series:
+    target_tz = getattr(target_dtype, "time_zone", None)
+    # parse like pandas, polars can't move a nonexistent wall time forward
+    ts = _parse_bound(bound, target_tz)
+    if ts.tz is not None and target_tz is None:
+        raise ValueError(
+            f"Bound {bound!r} is timezone-aware but the time column "
+            f"has type {target_dtype}, which has no timezone."
+        )
+    if target_dtype == pl.Date:
+        return pl_Series([ts.date()], dtype=pl.Date)
+    if ts.tz is not None:
+        ts = ts.tz_convert(None)
+    # polars doesn't take seconds from numpy
+    unit = "ms" if ts.unit == "s" else ts.unit
+    val_s = pl_Series(np.array([ts.as_unit(unit).to_datetime64()]))
+    if target_tz is not None:
+        val_s = val_s.dt.replace_time_zone("UTC").dt.convert_time_zone(target_tz)
+    return val_s
+
+
 def _determine_bound_pl(
     bound: Union[str, int, date, datetime],
     times_by_id: pl_DataFrame,
@@ -144,21 +168,10 @@ def _determine_bound_pl(
             val = getattr(times_by_id[agg], agg)()
             val_s = pl_Series([val], dtype=target_dtype)
         else:
-            val_s = pl_Series([bound])
-            if isinstance(bound, str):
-                val_s = val_s.str.to_datetime()
-            target_tz = getattr(target_dtype, "time_zone", None)
-            bound_tz = getattr(val_s.dtype, "time_zone", None)
-            if bound_tz is not None and target_tz is None:
-                raise ValueError(
-                    f"Bound {bound!r} is timezone-aware but the time column "
-                    f"has type {target_dtype}, which has no timezone."
-                )
-            if target_tz is not None and bound_tz is None:
-                # naive bounds are wall times in the column's timezone
-                if val_s.dtype == pl.Date:
-                    val_s = val_s.cast(pl.Datetime(target_dtype.time_unit))
-                val_s = val_s.dt.replace_time_zone(target_tz)
+            if isinstance(bound, (str, date)):
+                val_s = _bound_to_pl(bound, target_dtype)
+            else:
+                val_s = pl_Series([bound])
             val_s = val_s.cast(target_dtype)
         out = repeat(val_s, times_by_id.shape[0])
     return out
