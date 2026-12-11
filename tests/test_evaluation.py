@@ -746,6 +746,42 @@ def test_distributed_evaluate(setup_series):
         )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or Version(pd.__version__) >= Version("3.0"),
+    reason="Dask evaluation is unsupported on Windows or pandas >= 3.0",
+)
+def test_distributed_evaluate_aligns_training_columns():
+    forecasts = pd.DataFrame(
+        {
+            "model": [11.0, 24.0],
+            "unique_id": ["a", "b"],
+            "ds": [3, 3],
+            "y": [10.0, 20.0],
+        }
+    )
+    train = pd.DataFrame(
+        {
+            "unique_id": ["a", "a", "b", "b"],
+            "ds": [1, 2, 1, 2],
+            "y": [6.0, 8.0, 14.0, 17.0],
+        }
+    )
+    metrics = [partial(mase, seasonality=1)]
+    expected = evaluate(forecasts, metrics, train_df=train)
+    with Client(processes=False, n_workers=2, threads_per_worker=1):
+        distributed = evaluate(
+            dd.from_pandas(forecasts, npartitions=2),
+            metrics,
+            train_df=dd.from_pandas(train, npartitions=2),
+        )
+        result = fa.as_fugue_df(distributed).as_pandas()
+    pd.testing.assert_frame_equal(
+        result.sort_values("unique_id").reset_index(drop=True),
+        expected,
+        check_dtype=False,
+    )
+
+
 # ========================================
 # Cross-Validation Tests with Cutoff Column
 # ========================================
