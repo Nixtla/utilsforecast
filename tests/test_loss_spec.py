@@ -11,6 +11,7 @@ import polars as pl
 import polars.testing
 import pytest
 
+from utilsforecast.losses import mae
 from utilsforecast.losses._spec import (
     LossMeta,
     ScaleContext,
@@ -141,6 +142,16 @@ def test_engine_casts_integers(engine):
     assert _to_pd(_sq_error(df, ["m1"]))["m1"].iloc[0] == 65025.0
     res = _sq_error(f32, ["m1"])
     assert str(res["m1"].dtype).lower() == "float32"
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("dtype", ["int64", "float64"])
+def test_loss_can_use_target_column_as_prediction(engine, dtype):
+    df = pd.DataFrame({"unique_id": ["a", "a"], "y": np.array([1, 2], dtype=dtype)})
+    if engine == "polars":
+        df = _pl(df)
+    result = _to_pd(mae(df, ["y"]))
+    assert result["y"].tolist() == [0.0]
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
