@@ -139,8 +139,19 @@ def _validate_bound_pl(
         )
 
 
+def _is_calendar_freq_pl(freq: Union[str, int]) -> bool:
+    """Whether a polars interval has a day, week, month, quarter or year unit.
+
+    Polars steps these in wall time, so the grid keeps the start's time of day.
+    """
+    return isinstance(freq, str) and re.search(r"\d+(d|w|mo|q|y)", freq) is not None
+
+
 def _bound_to_pl(
-    bound: Union[str, date, datetime], target_dtype, freq: Union[str, int]
+    bound: Union[str, date, datetime],
+    target_dtype,
+    freq: Union[str, int],
+    is_start: bool,
 ) -> pl_Series:
     target_tz = getattr(target_dtype, "time_zone", None)
     # parse like pandas, polars can't move a nonexistent wall time forward
@@ -150,12 +161,14 @@ def _bound_to_pl(
             f"Bound {bound!r} is timezone-aware but the time column "
             f"has type {target_dtype}, which has no timezone."
         )
-    wall_time = pd.Timestamp(bound)
-    shifted = (
-        wall_time.tz is None and ts.tz is not None and ts.tz_localize(None) != wall_time
-    )
-    if shifted and isinstance(freq, str) and re.search(r"\d+(d|w|mo|q|y)", freq):
-        # pandas keeps later periods at the usual wall time, polars would repeat the shifted one
+    # pandas keeps later periods at the usual wall time, polars would repeat a
+    # shifted start in every period. The end only caps the range.
+    if is_start and target_tz is not None and _is_calendar_freq_pl(freq):
+        wall_time = pd.Timestamp(bound)
+        shifted = wall_time.tz is None and ts.tz_localize(None) != wall_time
+    else:
+        shifted = False
+    if shifted:
         raise ValueError(
             f"Bound {bound!r} doesn't exist in time zone {target_tz!r}, the clock "
             f"skips it. With polars and frequency {freq!r} the grid would use the next "
@@ -188,7 +201,7 @@ def _determine_bound_pl(
             val_s = pl_Series([val], dtype=target_dtype)
         else:
             if isinstance(bound, (str, date)):
-                val_s = _bound_to_pl(bound, target_dtype, freq)
+                val_s = _bound_to_pl(bound, target_dtype, freq, is_start=agg == "min")
             else:
                 val_s = pl_Series([bound])
             val_s = val_s.cast(target_dtype)
@@ -216,6 +229,7 @@ def id_time_grid(
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
               A wall time the clock skips moves forward to the next valid time, and a repeated
               one is the first occurrence, or the second for a datetime with fold=1.
+              With polars and a frequency of a day or longer, a skipped start raises instead.
             Defaults to "per_serie".
         end (str, int, date or datetime, optional): Final timestamp for the series.
             * 'per_serie' uses each serie's last timestamp
@@ -396,6 +410,7 @@ def fill_gaps(
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
               A wall time the clock skips moves forward to the next valid time, and a repeated
               one is the first occurrence, or the second for a datetime with fold=1.
+              With polars and a frequency of a day or longer, a skipped start raises instead.
             Defaults to "per_serie".
         end (str, int, date or datetime, optional): Final timestamp for the series.
             * 'per_serie' uses each serie's last timestamp

@@ -1149,3 +1149,31 @@ def test_fill_gaps_non_iso_bound(backend, tz, bound_name, bound):
     )
     with pytest.raises(ValueError, match="isn't a valid ISO date"):
         _fill_gaps_backend(df, backend, "D", **{bound_name: bound})
+
+
+def test_fill_gaps_polars_daily_end_at_nonexistent_midnight():
+    # the grid's time of day comes from the data, end only caps the range
+    dates = (
+        pd.date_range("2024-09-01", periods=12, freq="D") + pd.Timedelta("12h")
+    ).tz_localize("America/Santiago")
+    df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
+    res = fill_gaps(df, freq="1d", end="2024-09-08")
+    assert_times_equal(res["ds"].to_pandas(), dates[:7])
+    assert res["y"].null_count() == 0
+
+
+def test_fill_gaps_polars_hourly_start_at_nonexistent_midnight():
+    dates = pd.date_range(
+        "2024-09-08 01:00", periods=3, freq="h", tz="America/Santiago"
+    )
+    df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
+    res = fill_gaps(df, freq="1h", start="2024-09-08")
+    assert_times_equal(res["ds"].to_pandas(), dates)
+
+
+def test_fill_gaps_polars_daily_start_on_dst_day_with_midnight():
+    # New York changes at 02:00, its midnight exists
+    dates = pd.date_range("2024-03-08", periods=5, freq="D", tz=_NY)
+    df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
+    res = fill_gaps(df, freq="1d", start="2024-03-10")
+    assert_times_equal(res["ds"].to_pandas(), dates[2:])
