@@ -900,3 +900,359 @@ def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
     df = pd.DataFrame({"unique_id": "a", "ds": pd.to_datetime(dates)})
     res = fill_gaps(df, freq=freq, start=start, end=end)
     assert res["ds"].iloc[-1] == pd.Timestamp(dates[-1])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "dates, pd_freq, pl_freq, start, expected_dates, expected_y",
+    [
+        # daily midnight, start at 23:00 selects Dec 31
+        (
+            ["2024-01-01", "2024-01-02", "2024-01-04"],
+            "D",
+            "1d",
+            "2023-12-31T23:00",
+            ["2023-12-31", "2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"],
+            [np.nan, 1.0, 2.0, np.nan, 3.0],
+        ),
+        # monthly, mid-month start selects Jan
+        (
+            ["2024-02-01", "2024-03-01", "2024-04-01"],
+            "MS",
+            "1mo",
+            "2024-01-15",
+            ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"],
+            [np.nan, 1.0, 2.0, 3.0],
+        ),
+        # yearly, mid-year start selects 2020
+        (
+            ["2021-01-01", "2022-01-01", "2024-01-01"],
+            "YS",
+            "1y",
+            "2020-06-15",
+            ["2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01"],
+            [np.nan, 1.0, 2.0, np.nan, 3.0],
+        ),
+    ],
+)
+def test_fill_gaps_off_phase_explicit_start_parity(
+    engine, dates, pd_freq, pl_freq, start, expected_dates, expected_y
+):
+    df = pd.DataFrame(
+        {"unique_id": "a", "ds": pd.to_datetime(dates), "y": [1.0, 2.0, 3.0]}
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        if engine == "polars":
+            res = fill_gaps(pl.from_pandas(df), freq=pl_freq, start=start).to_pandas()
+        else:
+            res = fill_gaps(df, freq=pd_freq, start=start)
+    expected = pd.DataFrame(
+        {"unique_id": "a", "ds": pd.to_datetime(expected_dates), "y": expected_y}
+    )
+    pd.testing.assert_frame_equal(res, expected, check_dtype=False)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_fill_gaps_tz_aware_off_phase_start_parity(engine):
+    dates = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-04"]).tz_localize(
+        "America/New_York"
+    )
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": [1.0, 2.0, 3.0]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        if engine == "polars":
+            res = fill_gaps(
+                pl.from_pandas(df), freq="1d", start="2023-12-31T23:00"
+            ).to_pandas()
+        else:
+            res = fill_gaps(df, freq="D", start="2023-12-31T23:00")
+    expected_dates = pd.date_range(
+        "2023-12-31", "2024-01-04", freq="D", tz="America/New_York"
+    )
+    assert_times_equal(res["ds"], expected_dates)
+    assert pd.isna(res["y"].iloc[0])
+    assert pd.isna(res["y"].iloc[3])
+    assert res["y"].dropna().to_list() == [1.0, 2.0, 3.0]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_fill_gaps_warns_on_lost_values_parity(engine, warning_df):
+    freq = "1y" if engine == "polars" else "YS"
+    df = pl.from_pandas(warning_df) if engine == "polars" else warning_df
+    with pytest.warns(UserWarning, match="Some values were lost during filling"):
+        fill_gaps(df, freq=freq)
+
+
+@pytest.mark.parametrize(
+    "dates, freq, start, end, expected_dates, expected_y, warns",
+    [
+        # daily at 09:00, start at midnight keeps 09:00
+        (
+            [datetime(2024, 1, d, 9) for d in (2, 3, 4)],
+            "1d",
+            "2024-01-01",
+            "global",
+            [datetime(2024, 1, d, 9) for d in (1, 2, 3, 4)],
+            [None, 1.0, 2.0, 3.0],
+            False,
+        ),
+        # daily at 09:00, start later same day still selects Jan 1
+        (
+            [datetime(2024, 1, 1, 9), datetime(2024, 1, 2, 9)],
+            "1d",
+            "2024-01-01T12:00",
+            "global",
+            [datetime(2024, 1, 1, 9), datetime(2024, 1, 2, 9)],
+            [1.0, 2.0],
+            False,
+        ),
+        # hourly, exact bound snaps forward to first on-the-hour time >= 00:30
+        (
+            [datetime(2024, 1, 1, h) for h in (1, 2, 3)],
+            "1h",
+            "2024-01-01T00:30",
+            "global",
+            [datetime(2024, 1, 1, h) for h in (1, 2, 3)],
+            [1.0, 2.0, 3.0],
+            False,
+        ),
+        # hourly, exact bound past first time drops it and warns
+        (
+            [datetime(2024, 1, 1, h) for h in (1, 2, 3)],
+            "1h",
+            "2024-01-01T01:30",
+            "global",
+            [datetime(2024, 1, 1, h) for h in (2, 3)],
+            [2.0, 3.0],
+            True,
+        ),
+        # 2d multi-step, off-phase start snaps forward onto series phase
+        (
+            [datetime(2024, 1, 1), datetime(2024, 1, 3), datetime(2024, 1, 5)],
+            "2d",
+            "2023-12-31",
+            "global",
+            [datetime(2024, 1, 1), datetime(2024, 1, 3), datetime(2024, 1, 5)],
+            [1.0, 2.0, 3.0],
+            False,
+        ),
+        # 2mo multi-step, start selects period then snaps onto series phase
+        (
+            [datetime(2024, 3, 1), datetime(2024, 5, 1)],
+            "2mo",
+            "2024-01-15",
+            "global",
+            [datetime(2024, 1, 1), datetime(2024, 3, 1), datetime(2024, 5, 1)],
+            [None, 1.0, 2.0],
+            False,
+        ),
+        (
+            [datetime(2024, 3, 1), datetime(2024, 5, 1)],
+            "2mo",
+            "2024-02-15",
+            "global",
+            [datetime(2024, 3, 1), datetime(2024, 5, 1)],
+            [1.0, 2.0],
+            False,
+        ),
+        # quarterly (3mo), start in Jan vs Feb
+        (
+            [datetime(2024, 4, 1), datetime(2024, 7, 1)],
+            "1q",
+            "2024-01-15",
+            "global",
+            [datetime(2024, 1, 1), datetime(2024, 4, 1), datetime(2024, 7, 1)],
+            [None, 1.0, 2.0],
+            False,
+        ),
+        (
+            [datetime(2024, 4, 1), datetime(2024, 7, 1)],
+            "1q",
+            "2024-02-15",
+            "global",
+            [datetime(2024, 4, 1), datetime(2024, 7, 1)],
+            [1.0, 2.0],
+            False,
+        ),
+        # monthly end mid-month selects March and warns on dropped April value
+        (
+            [datetime(2024, 1, 1), datetime(2024, 2, 1), datetime(2024, 4, 1)],
+            "1mo",
+            "per_serie",
+            "2024-03-15",
+            [datetime(2024, 1, 1), datetime(2024, 2, 1), datetime(2024, 3, 1)],
+            [1.0, 2.0, None],
+            True,
+        ),
+        # weekly keeps series weekday
+        (
+            [datetime(2024, 1, 9, 9), datetime(2024, 1, 16, 9)],
+            "1w",
+            "2024-01-01",
+            "global",
+            [
+                datetime(2024, 1, 2, 9),
+                datetime(2024, 1, 9, 9),
+                datetime(2024, 1, 16, 9),
+            ],
+            [None, 1.0, 2.0],
+            False,
+        ),
+    ],
+)
+def test_fill_gaps_polars_explicit_bounds_keep_series_phase(
+    dates, freq, start, end, expected_dates, expected_y, warns
+):
+    df = pl.DataFrame(
+        {
+            "unique_id": "a",
+            "ds": dates,
+            "y": [float(i + 1) for i in range(len(dates))],
+        }
+    )
+    if warns:
+        with pytest.warns(UserWarning, match="Some values were lost during filling"):
+            res = fill_gaps(df, freq=freq, start=start, end=end)
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            res = fill_gaps(df, freq=freq, start=start, end=end)
+    assert res["ds"].to_list() == expected_dates
+    assert res["y"].to_list() == expected_y
+
+
+def test_fill_gaps_polars_date_monthly_and_month_end_keep_phase():
+    monthly_date = pl.DataFrame(
+        {
+            "unique_id": "a",
+            "ds": [date(2024, 2, 1), date(2024, 3, 1), date(2024, 4, 1)],
+            "y": [1.0, 2.0, 3.0],
+        }
+    )
+    res = fill_gaps(monthly_date, freq="1mo", start="2024-01-15")
+    assert res["ds"].to_list() == [date(2024, m, 1) for m in (1, 2, 3, 4)]
+    assert res["y"].to_list() == [None, 1.0, 2.0, 3.0]
+
+    # month-end preserves day 31 even when snapped start lands in Feb
+    month_end = pl.DataFrame(
+        {
+            "unique_id": "a",
+            "ds": [date(2024, 1, 31), date(2024, 3, 31), date(2024, 4, 30)],
+            "y": [1.0, 2.0, 3.0],
+        }
+    )
+    with pytest.warns(UserWarning, match="Some values were lost during filling"):
+        res_me = fill_gaps(month_end, freq="1mo", start="2024-02-15")
+    assert res_me["ds"].to_list() == [
+        date(2024, 2, 29),
+        date(2024, 3, 31),
+        date(2024, 4, 30),
+    ]
+    assert res_me["y"].to_list() == [None, 2.0, 3.0]
+
+
+@pytest.mark.parametrize(
+    "freq, a, b, expected_a, expected_b",
+    [
+        # hourly mixed phases (on the hour vs half past)
+        (
+            "1h",
+            [datetime(2024, 1, 1, h) for h in (0, 1, 3, 4)],
+            [datetime(2024, 1, 1, h, 30) for h in (0, 1, 3, 4)],
+            [datetime(2024, 1, 1, h) for h in range(5)],
+            [datetime(2024, 1, 1, h, 30) for h in range(5)],
+        ),
+        # 2h mixed phases (even vs odd hours)
+        (
+            "2h",
+            [datetime(2024, 1, 1, h) for h in (0, 2, 6, 8)],
+            [datetime(2024, 1, 1, h) for h in (1, 3, 7, 9)],
+            [datetime(2024, 1, 1, h) for h in (0, 2, 4, 6, 8)],
+            [datetime(2024, 1, 1, h) for h in (1, 3, 5, 7, 9)],
+        ),
+        # 2d mixed phases (odd vs even days)
+        (
+            "2d",
+            [datetime(2024, 1, 1), datetime(2024, 1, 3), datetime(2024, 1, 7)],
+            [datetime(2024, 1, 2), datetime(2024, 1, 6)],
+            [datetime(2024, 1, d) for d in (1, 3, 5, 7)],
+            [datetime(2024, 1, d) for d in (2, 4, 6)],
+        ),
+        # integer mixed phases (even vs odd)
+        (
+            2,
+            [0, 2, 6, 8],
+            [1, 3, 7, 9],
+            [0, 2, 4, 6, 8],
+            [1, 3, 5, 7, 9],
+        ),
+    ],
+)
+def test_fill_gaps_polars_global_start_keeps_series_phase(
+    freq, a, b, expected_a, expected_b
+):
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a"] * len(a) + ["b"] * len(b),
+            "ds": a + b,
+            "y": [float(i + 1) for i in range(len(a) + len(b))],
+        }
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = fill_gaps(df, freq=freq, start="global")
+    assert res.filter(pl.col("unique_id") == "a")["ds"].to_list() == expected_a
+    assert res.filter(pl.col("unique_id") == "b")["ds"].to_list() == expected_b
+    assert res["y"].count() == len(a) + len(b)
+
+
+@pytest.mark.parametrize("tz", [None, "America/New_York"])
+def test_fill_gaps_polars_global_end_does_not_exceed_data(tz):
+    a = [datetime(2024, 1, 1, 9), datetime(2024, 1, 2, 9)]
+    b = [datetime(2024, 1, 1), datetime(2024, 1, 2), datetime(2024, 1, 3)]
+    df = pl.DataFrame({"unique_id": ["a"] * 2 + ["b"] * 3, "ds": a + b, "y": [1.0] * 5})
+    if tz is not None:
+        df = df.with_columns(pl.col("ds").dt.replace_time_zone(tz))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = fill_gaps(df, freq="1d")
+    assert res.equals(df)
+
+
+def test_fill_gaps_polars_int_explicit_start_and_dtype_limits():
+    ints = pl.DataFrame({"unique_id": "a", "ds": [0, 2, 4], "y": [1.0, 2.0, 3.0]})
+    with pytest.warns(UserWarning, match="Some values were lost during filling"):
+        res = fill_gaps(ints, freq=2, start=1)
+    assert res["ds"].to_list() == [2, 4]
+    assert res["y"].to_list() == [2.0, 3.0]
+
+    # preserves small int dtype without overflow
+    df_i8 = pl.DataFrame(
+        {"unique_id": "a", "ds": pl.Series([125, 127], dtype=pl.Int8), "y": [1.0, 2.0]}
+    )
+    res_i8 = fill_gaps(df_i8, freq=1)
+    assert res_i8["ds"].dtype == pl.Int8
+    assert res_i8["ds"].to_list() == [125, 126, 127]
+
+
+@pytest.mark.parametrize(
+    "ds, freq, start, end",
+    [
+        ([0, 2], 2, 1, 1),
+        ([1, 2, 4], 1, 5, "global"),
+        (
+            [datetime(2024, 1, 1, 1), datetime(2024, 1, 1, 2)],
+            "1h",
+            "2024-01-01T03:00",
+            "global",
+        ),
+        ([datetime(2024, 1, 1), datetime(2024, 1, 3)], "1d", "2024-01-04", "global"),
+        ([date(2024, 1, 1), date(2024, 3, 1)], "1mo", "2024-04-01", "global"),
+        ([date(2020, 1, 1), date(2022, 1, 1)], "1y", "2023-01-01", "global"),
+    ],
+)
+def test_fill_gaps_polars_start_after_end(ds, freq, start, end):
+    df = pl.DataFrame({"unique_id": "a", "ds": ds})
+    with pytest.raises(ValueError, match="don't have any times"):
+        fill_gaps(df, freq=freq, start=start, end=end)
