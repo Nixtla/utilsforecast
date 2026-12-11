@@ -15,8 +15,8 @@ import pandas as pd
 
 import utilsforecast.processing as ufp
 
-from ._loss_spec import LossMeta, _get_group_cols, loss_meta
 from .compat import AnyDFType, DFType, DistributedDFType, pl, pl_DataFrame
+from .losses._spec import LossMeta, _get_group_cols, loss_meta
 
 _WEIGHT_COL = "__utilsforecast_weight"
 _N_ROWS = "__utilsforecast_n_rows"

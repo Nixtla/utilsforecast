@@ -5,9 +5,6 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
-import os
-import sys
-import warnings
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -40,8 +37,7 @@ class Spec:
     Args:
         rows: `(y, pred) -> expr` per row, or a dict of named components.
             `pred` is a column (point, quantile), a `(lo, hi)` pair (interval)
-            or a list of columns (quantiles); for revision losses it is a
-            `(before, update)` pair of those.
+            or a list of columns (quantiles).
         agg: `"mean"` or `"sum"`, applied to every component per group.
         combine: `g -> expr` over the aggregated components: `g["name"]`,
             `g.scale` and, for sums, `g.n` (valid rows in the group).
@@ -104,40 +100,16 @@ class LossMeta:
     Args:
         input_kind: `"point"`, `"quantile"`, `"quantiles"` or `"interval"`.
         needs_train: the loss reads `train_df`.
-        revision: the loss compares each forecast with its revision.
-        uses_target: `False` if the loss ignores the target.
     """
 
     input_kind: str = "point"
     needs_train: bool = False
-    revision: bool = False
-    uses_target: bool = True
 
     def __post_init__(self):
         if self.input_kind not in _INPUT_KINDS:
             raise ValueError(
                 f"input_kind must be one of {_INPUT_KINDS}, got {self.input_kind!r}"
             )
-
-    def _pred(self, cols: list) -> tuple[Any, list]:
-        """`pred` as `rows` sees it, plus every column it reads.
-
-        For a revision loss `pred` is `(forecast, revision)` and the columns include
-        the `{col}_update` revision columns.
-        """
-
-        def shape(cs):
-            exprs = [nw.col(c) for c in cs]
-            if self.input_kind == "quantiles":
-                return exprs
-            if self.input_kind == "interval":
-                return tuple(exprs)
-            return exprs[0]
-
-        if not self.revision:
-            return shape(cols), cols
-        updates = [f"{c}_update" for c in cols]
-        return (shape(cols), shape(updates)), [*cols, *updates]
 
 
 def loss_meta(fn: Callable) -> Optional[LossMeta]:
@@ -151,7 +123,7 @@ class _Loss:
     """Turn a function returning a `Spec` into a loss with the same signature.
 
     Use as `@loss.point(...)`, `@loss.quantile(...)`, `@loss.quantiles(...)` or
-    `@loss.interval(...)` or `@loss.volatility(...)` (or `@loss(input_kind=...)`),
+    `@loss.interval(...)` (or `@loss(input_kind=...)`),
     with or without the parentheses, on
     `define(df, models, id_col, target_col, ..., *, skipna)`,
     which must return a `Spec`; the decorated loss returns a DataFrame of the same
@@ -164,8 +136,6 @@ class _Loss:
             `"interval"` (`{model}-lo-{level}` / `{model}-hi-{level}` columns).
         needs_train: the loss reads `train_df` (and `time_col`), e.g. for a
             `seasonal_naive` scale.
-        revision: pair each forecast with its revision from the next cutoff.
-        uses_target: `False` keeps rows whose target is missing.
     """
 
     __name__ = "loss"
@@ -178,8 +148,6 @@ class _Loss:
         *,
         input_kind: str = ...,
         needs_train: bool = ...,
-        revision: bool = ...,
-        uses_target: bool = ...,
     ) -> Callable[P, Any]: ...
 
     @overload
@@ -190,8 +158,6 @@ class _Loss:
         *,
         input_kind: str = ...,
         needs_train: bool = ...,
-        revision: bool = ...,
-        uses_target: bool = ...,
     ) -> Callable[[Callable[P, Spec]], Callable[P, Any]]: ...
 
     def __call__(
@@ -201,20 +167,16 @@ class _Loss:
         *,
         input_kind: str = "point",
         needs_train: bool = False,
-        revision: bool = False,
-        uses_target: bool = True,
     ) -> Any:
-        meta = LossMeta(input_kind, needs_train, revision, uses_target)
+        meta = LossMeta(input_kind, needs_train)
 
         def deco(define: Callable[P, Spec]) -> Callable[P, Any]:
             name = getattr(define, "__name__", repr(define))
             sig = inspect.signature(define)
             body: Callable[..., Spec] = define  # called with bound arguments
             required = ["df", "models", "id_col", "target_col", "skipna"]
-            if needs_train or revision:
-                required.append("time_col")
             if needs_train:
-                required.append("train_df")
+                required += ["time_col", "train_df"]
             if input_kind == "interval":
                 required.append("level")
             for param_name in required:
@@ -249,7 +211,7 @@ class _Loss:
         return deco if define is None else deco(define)
 
     # Layer 1, by name: what each model's predictions are. Every kind takes
-    # `needs_train` and `uses_target`; the `Spec` the body returns is layer 2.
+    # `needs_train`; the `Spec` the body returns is layer 2.
     point = functools.partialmethod(__call__, input_kind="point")
     """`@loss.point(...)`: one prediction column per model."""
     quantile = functools.partialmethod(__call__, input_kind="quantile")
@@ -258,9 +220,6 @@ class _Loss:
     """`@loss.quantiles(...)`: `models` maps a name to a list of quantile columns."""
     interval = functools.partialmethod(__call__, input_kind="interval")
     """`@loss.interval(...)`: `{model}-lo-{level}` / `{model}-hi-{level}` columns."""
-    volatility = functools.partialmethod(__call__, input_kind="point", revision=True)
-    """`@loss.volatility(...)`: point forecasts paired with their revision from
-    the next cutoff; `pred` is `(before, update)`. Needs `time_col`."""
 
 
 loss = _Loss()
@@ -339,23 +298,8 @@ class _Call:
         self.cutoff_col = args.get("cutoff_col", "cutoff")
         self.outputs = self._outputs()
         pred_cols = list(dict.fromkeys(c for cs in self.outputs.values() for c in cs))
-        self.target = [self.target_col] if meta.uses_target else []
-        frame = _clean(nw.from_native(args["df"]), self.target + pred_cols)
+        frame = _clean(nw.from_native(args["df"]), [self.target_col, *pred_cols])
         self.lazy = isinstance(frame, nw.LazyFrame)
-
-        self.all_cutoffs = None
-        if meta.revision:
-            if self.time_col is None:
-                raise TypeError("revision losses require a `time_col`")
-            frame, self.all_cutoffs = _consecutive_forecast_pairs(
-                frame,
-                pred_cols,
-                id_col=self.id_col,
-                time_col=self.time_col,
-                target_cols=self.target,
-                cutoff_col=self.cutoff_col,
-            )
-            _, pred_cols = meta._pred(pred_cols)
         self.frame = frame
         self.group_cols = _get_group_cols(frame, self.id_col, self.cutoff_col)
 
@@ -380,10 +324,19 @@ class _Call:
         lv = self.args["level"]
         return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
 
+    def _pred(self, cols: list) -> Any:
+        """`pred` as `rows` sees it."""
+        exprs = [nw.col(c) for c in cols]
+        if self.meta.input_kind == "quantiles":
+            return exprs
+        if self.meta.input_kind == "interval":
+            return tuple(exprs)
+        return exprs[0]
+
     def run(self) -> Any:
-        spec, meta, skipna = self.spec, self.meta, self.skipna
+        spec, skipna = self.spec, self.skipna
         by_component = spec.mask == "component"
-        target, group_cols = self.target, self.group_cols
+        target, group_cols = [self.target_col], self.group_cols
         groups = [_Groups(i) for i in range(len(self.outputs))]
         frame = self.frame.lazy()
         rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}
@@ -391,7 +344,7 @@ class _Call:
 
         raw = []
         for grp, cols in zip(groups, self.outputs.values()):
-            pred, cols = meta._pred(cols)
+            pred = self._pred(cols)
             raw += [f(y, pred).alias(grp._name(c)) for c, f in rows.items()]
             checked = target if by_component else [*target, *cols]
             inputs_ok = nw.all_horizontal(
@@ -461,11 +414,7 @@ class _Call:
             if not skipna:
                 valid = valid & (nw.col(grp._name("_complete")) == nw.col(_N_ROWS))
             out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
-        result = g.select(*group_cols, *out)
-        if self.all_cutoffs is not None:
-            # the first cutoff of each serie has no revision: bring it back as null
-            result = self.all_cutoffs.lazy().join(result, on=group_cols, how="left")
-        result = result.sort(*group_cols)
+        result = g.select(*group_cols, *out).sort(*group_cols)
         if self.lazy:
             return result.to_native()
         return nw.maybe_reset_index(result.collect()).to_native()
@@ -538,106 +487,3 @@ def in_sample_mean():
     a zero scale or a series missing from `train_df` gives null.
     """
     return _train_scale(lambda y, ctx, over: y)  # noqa: ARG005
-
-
-def _consecutive_forecast_pairs(
-    df: Any,
-    models: List[str],
-    id_col: str,
-    time_col: str,
-    target_cols: List[str],
-    cutoff_col: str,
-) -> tuple[Any, Any]:
-    """Pair each forecast with its revision from the next cutoff, for the same date.
-
-    For every model column `m`, the pairs hold `m` (the forecast issued at one cutoff)
-    and `m_update` (the forecast issued at the next cutoff of the same serie), joined on
-    `id_col` and `time_col`, with `cutoff_col` set to the cutoff of the revision. Dates
-    covered by only one cutoff are dropped. Also returns every (id, cutoff) in `df`.
-
-    A lazy `df` gives lazy frames and skips the checks that need its data: the error
-    when no date has a revision and the warning about uneven cutoffs.
-    """
-    frame = nw.from_native(df)
-    lazy = isinstance(frame, nw.LazyFrame)
-    if cutoff_col not in frame.columns:
-        raise ValueError(
-            f"Revision losses compare forecasts across cutoffs, but `df` has no "
-            f"'{cutoff_col}' column. Pass cross-validation output."
-        )
-    cutoffs = (
-        frame.select(id_col, cutoff_col)
-        .unique()
-        .with_columns(
-            _fcd=nw.col(cutoff_col).rank(method="dense").over(id_col).cast(nw.Int64)
-        )
-    )
-    frame = frame.join(cutoffs, on=[id_col, cutoff_col])
-    if not lazy:
-        _warn_uneven_cutoffs(frame, cutoffs, id_col, time_col, cutoff_col)
-    before = frame.select(id_col, time_col, "_fcd", *target_cols, *models)
-    update = frame.select(
-        id_col,
-        time_col,
-        cutoff_col,
-        (nw.col("_fcd") - 1).alias("_fcd"),
-        *[nw.col(m).alias(f"{m}_update") for m in models],
-    )
-    pairs = before.join(update, on=[id_col, time_col, "_fcd"])
-    if not lazy and pairs.shape[0] == 0:
-        raise ValueError(
-            "No target date is forecasted from two consecutive cutoffs, so forecast "
-            "volatility is undefined. Run cross-validation with more than one window "
-            "and a `step_size` smaller than the horizon."
-        )
-    return pairs, cutoffs.select(cutoff_col, id_col)
-
-
-def _warn_uneven_cutoffs(
-    df: nw.DataFrame, cutoffs: nw.DataFrame, id_col: str, time_col: str, cutoff_col: str
-) -> None:
-    """Warn about series with a revision spanning more steps than the usual one in `df`.
-
-    A step is the number of forecast periods between consecutive cutoffs of a serie.
-    The usual step is the most common one (the smallest on ties), so a window that
-    lost a row is not mistaken for the spacing. A single gap in a run where every
-    serie shares it cannot be detected.
-    """
-    following = cutoffs.select(
-        id_col,
-        (nw.col("_fcd") - 1).alias("_fcd"),
-        nw.col(cutoff_col).alias("_next_cutoff"),
-    )
-    steps = (
-        cutoffs.join(following, on=[id_col, "_fcd"])
-        .join(df.select(id_col, time_col, cutoff_col), on=[id_col, cutoff_col])
-        .filter(nw.col(time_col) <= nw.col("_next_cutoff"))
-        .group_by(id_col, "_fcd")
-        .agg(nw.col(time_col).count().alias("_step"))
-    )
-    if steps.shape[0] == 0:
-        return
-    usual = (
-        steps["_step"].value_counts().sort("count", "_step", descending=[True, False])
-    )["_step"][0]
-    gaps = steps.filter(nw.col("_step") > usual).select(id_col).unique().sort(id_col)
-    if gaps.shape[0] > 0:
-        uneven = gaps[id_col].to_list()
-        warnings.warn(
-            f"Cutoffs are not evenly spaced for {len(uneven)} series (e.g. "
-            f"{uneven[:3]}), so some revisions span more than one step. Each forecast "
-            "is compared with the next available cutoff on the dates both forecast.",
-            UserWarning,
-            stacklevel=_external_stacklevel(),
-        )
-
-
-def _external_stacklevel() -> int:
-    """`stacklevel` that points a warning at the first frame outside this package."""
-    package = os.path.dirname(__file__) + os.sep
-    frame = sys._getframe(1)  # the function calling `warnings.warn`
-    level = 1
-    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
-        frame = frame.f_back
-        level += 1
-    return level

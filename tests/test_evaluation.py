@@ -25,8 +25,6 @@ from utilsforecast.losses import (
     calibration,
     cfe,
     coverage,
-    excess_volatility,
-    forecast_percentage_change,
     linex,
     mae,
     mape,
@@ -220,27 +218,6 @@ def test_evaluate(setup_series, setup_models, setup_metrics):
         ).sort("metric"),
         pl_summary.sort("metric"),
     )
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("metric", [forecast_percentage_change, excess_volatility])
-def test_evaluate_forwards_time_and_cutoff_cols_to_volatility_metrics(engine, metric):
-    series = generate_series(3, n_models=1, level=[80], engine="pandas")
-    folds = []
-    for cutoff in pd.to_datetime(["2000-02-01", "2000-02-02", "2000-02-03"]):
-        fold = series[series["ds"] > cutoff].groupby("unique_id", observed=True).head(4)
-        folds.append(fold.assign(cutoff=cutoff))
-    df = pd.concat(folds, ignore_index=True)
-    renamed = df.rename(columns={"ds": "date", "cutoff": "fold"})
-    if engine == "polars":
-        df, renamed = pl.from_pandas(df), pl.from_pandas(renamed)
-    expected = evaluate(df, [metric], level=[80])
-    result = evaluate(renamed, [metric], level=[80], time_col="date", cutoff_col="fold")
-    result = nw.from_native(result).rename({"fold": "cutoff"}).to_native()
-    if engine == "pandas":
-        pd.testing.assert_frame_equal(result, expected)
-    else:
-        pl.testing.assert_frame_equal(result, expected)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

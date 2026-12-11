@@ -2,7 +2,6 @@
 import inspect
 import pickle
 import typing
-import warnings
 from functools import partial
 
 import narwhals.stable.v2 as nw
@@ -12,8 +11,8 @@ import polars as pl
 import polars.testing
 import pytest
 
-import utilsforecast.losses as ufl
-from utilsforecast._loss_spec import (
+from utilsforecast.losses import mae
+from utilsforecast.losses._spec import (
     LossMeta,
     ScaleContext,
     Spec,
@@ -151,7 +150,7 @@ def test_loss_can_use_target_column_as_prediction(engine, dtype):
     df = pd.DataFrame({"unique_id": ["a", "a"], "y": np.array([1, 2], dtype=dtype)})
     if engine == "polars":
         df = _pl(df)
-    result = _to_pd(ufl.mae(df, ["y"]))
+    result = _to_pd(mae(df, ["y"]))
     assert result["y"].tolist() == [0.0]
 
 
@@ -197,9 +196,7 @@ def test_name_and_pickle():
     assert pickle.loads(pickle.dumps(_abs_error)) is _abs_error
 
 
-@pytest.mark.parametrize(
-    "kind", ["point", "quantile", "quantiles", "interval", "volatility"]
-)
+@pytest.mark.parametrize("kind", ["point", "quantile", "quantiles", "interval"])
 def test_bare_decorator(kind):
     def define(
         df,
@@ -437,68 +434,6 @@ def test_seasonal_naive_rejects_bad_seasonality(seasonality):
         seasonal_naive(lambda y, naive: (y - naive).abs(), seasonality)
 
 
-@loss.volatility(uses_target=False)
-def _fpc(
-    df,
-    models,
-    id_col="unique_id",
-    time_col="ds",
-    target_col="y",
-    cutoff_col="cutoff",
-    *,
-    skipna=True,
-    zero_division=None,
-):
-    def row(y, p):
-        before, update = p
-        den = update.abs() + before.abs()
-        return safe_div(200 * (update - before).abs(), den, zero_division)
-
-    return Spec(rows=row)
-
-
-def _cv_frame(engine, drop_cutoff=None):
-    """Overlapping windows: cutoffs 0..3, horizon 3, one 0/0 pair and one NaN."""
-    rng = np.random.default_rng(2)
-    rows = [
-        {"unique_id": u, "cutoff": c, "ds": c + h}
-        for u in ["a", "b", "c"]
-        for c in range(4)
-        for h in range(1, 4)
-        if not (u == "b" and c == drop_cutoff)
-    ]
-    df = pd.DataFrame(rows)
-    df["y"] = rng.uniform(1, 10, len(df))
-    df["m1"] = df["y"] + rng.normal(0, 1, len(df))
-    df["m2"] = df["y"] * rng.uniform(0.8, 1.2, len(df))
-    zero = (df["unique_id"] == "a") & (df["ds"] == 3) & df["cutoff"].isin([1, 2])
-    df.loc[zero, "m2"] = 0.0
-    df.loc[(df["unique_id"] == "c") & (df["ds"] == 4), "m1"] = np.nan
-    return df if engine == "pandas" else _pl(df)
-
-
-@pytest.mark.parametrize("fn", [_fpc, ufl.forecast_percentage_change])
-def test_uneven_cutoff_warning_points_at_caller(fn):
-    df = _cv_frame("polars", drop_cutoff=2)
-    with pytest.warns(UserWarning, match="not evenly spaced") as record:
-        fn(df, MODELS)
-    assert record[0].filename == __file__
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_revision_without_target_column(engine):
-    # uses_target=False: the target column is not read, so it can be absent
-    df = _cv_frame(engine)
-    no_target = nw.from_native(df).drop("y").to_native()
-    _assert_eq(engine, _fpc(no_target, MODELS), _fpc(df, MODELS))
-
-
-def test_revision_requires_cutoff():
-    df = _frame("pandas", cutoff=False)
-    with pytest.raises(ValueError, match="Revision losses compare forecasts"):
-        _fpc(df, MODELS)
-
-
 def scored(df, models, id_col, target_col):
     """A whole-frame metric written the old way: returns rows in reverse order."""
     df = nw.from_native(df, eager_only=True)
@@ -523,7 +458,6 @@ def _lazy_cases():
         yield "abs_error", cutoff, _abs_error, (df, MODELS), {}
         yield "ratio", cutoff, _ratio, (df, MODELS), {}
         yield "mase", cutoff, _mase, (df, MODELS, 2, train), {}
-    yield "fpc", True, _fpc, (_cv_frame("polars"), MODELS), {"zero_division": 0.0}
 
 
 @pytest.mark.parametrize(
@@ -572,7 +506,6 @@ _INVALID = [
         TypeError,
         "f.*time_col",
     ),
-    (lambda: _decorate(_ALL, revision=True), TypeError, "f.*time_col"),
     (lambda: loss(input_kind="bogus"), ValueError, "input_kind"),
     (lambda: Spec(rows=_f, agg="median"), ValueError, "agg"),
     (lambda: Spec(rows=_f, mask="components"), ValueError, "mask"),
@@ -600,7 +533,6 @@ def test_valid_decorations_accepted():
     _decorate(_ALL, input_kind="quantile")
     _decorate(_ALL, input_kind="quantiles")
     _decorate(f"{_ALL}, train_df, time_col", needs_train=True)
-    _decorate(f"{_ALL}, time_col", revision=True)
 
 
 def test_loss_must_return_spec():
@@ -634,19 +566,6 @@ def test_spec_single_component_dict_needs_no_combine():
 
     df = _frame("pandas")
     pd.testing.assert_frame_equal(_one(df, MODELS), _abs_error(df, MODELS))
-
-
-def test_lazy_revision_without_consecutive_cutoffs_is_null():
-    df = _cv_frame("polars").filter(pl.col("cutoff") == 0)
-    res = _fpc(df.lazy(), MODELS).collect()
-    assert res.height == 3 and res.select(MODELS).null_count().sum_horizontal()[0] == 6
-
-
-def test_lazy_revision_uneven_cutoffs_does_not_warn():
-    df = _cv_frame("polars", drop_cutoff=2)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _fpc(df.lazy(), MODELS, zero_division=0.0).collect()
 
 
 def test_loss_meta_unwraps_partial():
@@ -763,7 +682,6 @@ def test_docs_examples_run():
         ("quantile", LossMeta("quantile")),
         ("quantiles", LossMeta("quantiles")),
         ("interval", LossMeta("interval")),
-        ("volatility", LossMeta("point", revision=True)),
     ],
 )
 def test_named_kinds_set_meta(kind, meta):
@@ -881,3 +799,82 @@ def test_empty_train_window_keeps_null_row(engine):
     df, train = _engine(engine, df, train)
     res = _to_pd(_mae_over_mean(df, ["m1"], train))
     assert res["cutoff"].tolist() == [-1, 5] and pd.isna(res["m1"].iloc[0])
+
+
+_GRID_MODELS = {
+    "point": ["m1", "m2"],
+    "quantile": {"m1": "m1-lo-80", "m2": "m2-lo-80"},
+    "quantiles": {"m1": ["m1-lo-80", "m1-hi-80"], "m2": ["m2-lo-80", "m2-hi-80"]},
+    "interval": ["m1", "m2"],
+}
+
+
+def _grid_loss(kind, mask, agg):
+    def flat(p):
+        return [p] if isinstance(p, nw.Expr) else [e for q in p for e in flat(q)]
+
+    def diff(i):
+        return lambda y, p: (flat(p)[i] - y).abs()
+
+    @loss(input_kind=kind)
+    def grid(
+        df,
+        models,
+        id_col="unique_id",
+        time_col="ds",
+        target_col="y",
+        cutoff_col="cutoff",
+        level=80,
+        *,
+        skipna=True,
+    ):
+        rows = {"first": diff(0), "last": diff(-1)}
+        return Spec(rows=rows, agg=agg, mask=mask, combine=lambda g: g["last"])
+
+    return grid
+
+
+def _grid_frame():
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame(
+        [
+            {"unique_id": u, "cutoff": c, "ds": c + h}
+            for u in ["a", "b"]
+            for c in range(3)
+            for h in range(1, 4)
+        ]
+    )
+    df["y"] = rng.uniform(1, 10, len(df))
+    for col in ["m1", "m1-lo-80", "m1-hi-80", "m2", "m2-lo-80", "m2-hi-80"]:
+        df[col] = df["y"] + rng.normal(0, 1, len(df))
+    return df
+
+
+@pytest.mark.parametrize("agg", ["mean", "sum"])
+@pytest.mark.parametrize("skipna", [True, False])
+@pytest.mark.parametrize("mask", ["row", "component"])
+@pytest.mark.parametrize("kind", ["point", "quantile", "quantiles", "interval"])
+def test_decorator_flag_grid(kind, mask, skipna, agg):
+    fn = _grid_loss(kind, mask, agg)
+    models = _GRID_MODELS[kind]
+    clean = _grid_frame()
+    # the first prediction input of m1
+    dirty = clean.copy()
+    at = (dirty["unique_id"] == "a") & (dirty["cutoff"] == 0) & (dirty["ds"] == 2)
+    dirty.loc[at, ["m1", "m1-lo-80"]] = np.nan
+    res = {}
+    for engine in ["pandas", "polars"]:
+        dfs = _engine(engine, clean, dirty)
+        res[engine] = [_to_pd(fn(df, models, skipna=skipna)) for df in dfs]
+    out, out_null = res["pandas"]
+    pd.testing.assert_frame_equal(res["polars"][1], out_null)
+
+    assert np.isfinite(out[["m1", "m2"]].to_numpy(float)).all()
+    hit = (out["unique_id"] == "a") & (out["cutoff"] == 0)
+    assert (out_null["m1"].isna() == (hit & (not skipna))).all()
+    assert not out_null["m2"].isna().any()
+
+    n_inputs = 1 if kind in ("point", "quantile") else 2
+    if mask == "component" and skipna and n_inputs > 1:
+        # only "first" read the null: "last" keeps every row
+        np.testing.assert_array_equal(out_null["m1"], out["m1"])
