@@ -1,7 +1,6 @@
 """Utilities to validate input data"""
 
 __all__ = [
-    "ensure_shallow_copy",
     "ensure_time_dtype",
     "validate_format",
     "validate_freq",
@@ -45,15 +44,6 @@ def _has_nulls(s: Series) -> bool:
     return s.null_count() > 0
 
 
-def ensure_shallow_copy(df: pd.DataFrame) -> pd.DataFrame:
-    from packaging.version import Version
-
-    if Version(pd.__version__) < Version("1.4"):
-        # https://github.com/pandas-dev/pandas/pull/43406
-        df = df.copy()
-    return df
-
-
 def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
     """Make sure that `time_col` contains timestamps or integers.
     If it contains strings, try to cast them as timestamps."""
@@ -69,7 +59,7 @@ def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
             times = pd.to_datetime(times)
         except ValueError:
             raise ValueError(parse_err_msg)
-        df = ensure_shallow_copy(df.copy(deep=False))
+        df = df.copy(deep=False)
         df[time_col] = times
     elif isinstance(times, pl_Series) and times.dtype == pl.Utf8:
         try:

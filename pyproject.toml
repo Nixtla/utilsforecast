@@ -24,7 +24,7 @@ keywords = ["time-series", "analysis", "forecasting"]
 dependencies = [
     "numpy",
     "packaging",
-    "pandas>=1.5",
+    "pandas>=2.2",
     "narwhals>=2.0",
 ]
 

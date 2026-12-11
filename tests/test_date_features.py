@@ -1,7 +1,7 @@
 import copy
 import dataclasses
 import pickle
-from datetime import datetime, time
+from datetime import time
 from pathlib import Path
 
 import numpy as np
@@ -82,8 +82,6 @@ def test_compute_matches_pandas_attributes(dates, container):
     is_date = dates.dt.tz is None and (dates.dt.time == time()).all()
     if container.endswith("date") and not is_date:
         pytest.skip("dates have a time or time zone")
-    if container.startswith("pandas_arrow") and not dtf._PANDAS_GE_2:
-        pytest.skip("pandas<2 doesn't support pyarrow dates")
     if container == "pandas_index":
         inp = pd.DatetimeIndex(dates)
     elif container == "numpy":
@@ -185,14 +183,3 @@ def test_empty_dates(dates):
         vals = feature.compute(dates)
         assert vals.shape == (0,)
         assert vals.dtype == feature.dtype
-
-
-@pytest.mark.skipif(dtf._PANDAS_GE_2, reason="pandas>=2 supports pyarrow dates")
-@pytest.mark.parametrize("tz", [None, "UTC"])
-def test_pyarrow_dates_require_pandas_2(tz):
-    dtype = pd.ArrowDtype(pa.timestamp("ns", tz=tz))
-    dates = pd.Series(
-        pa.array([datetime(2020, 1, 1)], dtype.pyarrow_dtype), dtype=dtype
-    )
-    with pytest.raises(ValueError, match="require pandas>=2"):
-        dtf.month.compute(dates)
