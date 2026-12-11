@@ -723,6 +723,32 @@ def test_distributed_evaluate(setup_series):
         )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or Version(pd.__version__) >= Version("3.0"),
+    reason="Dask evaluation is unsupported on Windows or pandas >= 3.0",
+)
+def test_distributed_revision_metrics_keep_series_cutoffs_together():
+    df = pd.DataFrame(
+        [
+            (uid, cutoff, ds, 4.0, float(offset + cutoff + ds))
+            for uid, offset in [("a", 0), ("b", 3), ("c", 6)]
+            for cutoff in [0, 1, 2]
+            for ds in [cutoff + 1, cutoff + 2]
+        ],
+        columns=["unique_id", "cutoff", "ds", "y", "model"],
+    )
+    metrics = [forecast_percentage_change, mae]
+    cols = ["cutoff", "metric", "model"]
+    expected = evaluate(df, metrics)[cols].sort_values(cols).reset_index(drop=True)
+    with Client(processes=False, n_workers=2, threads_per_worker=1):
+        with dask.config.set({"dataframe.shuffle.method": "tasks"}):
+            distributed_df = dd.from_pandas(df, npartitions=5)
+            result = fa.as_fugue_df(evaluate(distributed_df, metrics)).as_pandas()
+    result = result[cols].sort_values(cols).reset_index(drop=True)
+    result["model"] = result["model"].astype(float)
+    pd.testing.assert_frame_equal(expected, result, check_dtype=False)
+
+
 # ========================================
 # Cross-Validation Tests with Cutoff Column
 # ========================================

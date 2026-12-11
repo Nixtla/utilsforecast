@@ -450,6 +450,9 @@ def _distributed_evaluate(
     result_schema = (
         fa.get_schema(df).extract(*group_cols) + "metric:str" + models_schema
     )
+    # Revision losses compare forecasts across cutoffs of the same series.
+    has_revision_loss = any(_as_loss(metric)[1].revision for metric in metrics)
+    partition_cols = [id_col] if has_revision_loss else group_cols
     return fa.transform(
         df,
         using=_evaluate_wrapper,
@@ -464,7 +467,7 @@ def _distributed_evaluate(
             cutoff_col=cutoff_col,
             agg_fn=agg_fn,
         ),
-        partition={"by": group_cols, "algo": "coarse"},
+        partition={"by": partition_cols, "algo": "coarse"},
     )
 
 
