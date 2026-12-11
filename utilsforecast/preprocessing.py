@@ -229,7 +229,7 @@ def id_time_grid(
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
               A wall time the clock skips moves forward to the next valid time, and a repeated
               one is the first occurrence, or the second for a datetime with fold=1.
-              With polars and a frequency of a day or longer, a skipped start raises instead.
+              With polars and a frequency in days, weeks, months, quarters or years, a skipped start raises.
             Defaults to "per_serie".
         end (str, int, date or datetime, optional): Final timestamp for the series.
             * 'per_serie' uses each serie's last timestamp
@@ -410,7 +410,7 @@ def fill_gaps(
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
               A wall time the clock skips moves forward to the next valid time, and a repeated
               one is the first occurrence, or the second for a datetime with fold=1.
-              With polars and a frequency of a day or longer, a skipped start raises instead.
+              With polars and a frequency in days, weeks, months, quarters or years, a skipped start raises.
             Defaults to "per_serie".
         end (str, int, date or datetime, optional): Final timestamp for the series.
             * 'per_serie' uses each serie's last timestamp
