@@ -1,6 +1,42 @@
 # ruff: noqa: ARG001
 """Loss functions for model evaluation."""
 
+__all__ = [
+    "loss",
+    "Spec",
+    "ScaleContext",
+    "LossMeta",
+    "loss_meta",
+    "safe_div",
+    "seasonal_naive",
+    "in_sample_mean",
+    "mae",
+    "mse",
+    "rmse",
+    "bias",
+    "cfe",
+    "pis",
+    "spis",
+    "mape",
+    "wape",
+    "smape",
+    "mase",
+    "rmae",
+    "nd",
+    "msse",
+    "rmsse",
+    "quantile_loss",
+    "scaled_quantile_loss",
+    "mqloss",
+    "scaled_mqloss",
+    "coverage",
+    "winkler_score",
+    "calibration",
+    "scaled_crps",
+    "tweedie_deviance",
+    "linex",
+]
+
 from typing import Any, Callable, Dict, List, Optional
 
 import narwhals.stable.v2 as nw
@@ -8,6 +44,7 @@ import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
 from ._spec import (
+    LossMeta,
     ScaleContext,
     Spec,
     in_sample_mean,

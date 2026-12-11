@@ -455,6 +455,9 @@ y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
       show_root_heading: true
       show_source: true
 
+Metrics that compare forecasts across cutoffs (sFPC, sMAPC, sQPC, sMQPC, sEV,
+MASC and RMSSC) are in [Forecast Stability](./forecast_stability.html).
+
 ## 5. Writing a custom loss
 
 A loss is a function that returns a `Spec`, decorated with its kind: `@loss.point`,

@@ -31,6 +31,7 @@
           "date_features.html",
           "evaluation.html",
           "losses.html",
+          "forecast_stability.html",
           "plotting.html",
           "data.html"
         ]
