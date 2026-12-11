@@ -3,10 +3,10 @@
 __all__ = ["id_time_grid", "fill_gaps"]
 
 
+import re
 import warnings
 from datetime import date, datetime, timedelta, timezone
-from functools import partial
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -16,6 +16,22 @@ from .processing import group_by, repeat
 from .validation import _is_int_dtype, validate_format, validate_freq
 
 _EMPTY_SERIES_MSG = "Some series don't have any times between their start and end."
+_LOST_VALUES_MSG = (
+    "Some values were lost during filling, "
+    "please make sure that all your times meet the specified frequency.\n"
+    "For example if you have 'W-TUE' as your frequency, "
+    "make sure that all your times are actually Tuesdays."
+)
+_PL_FREQ_TOKEN_RE = re.compile(r"(\d+)(ns|us|ms|mo|[smhdwqy])")
+_PL_FIXED_NS = {
+    "ns": 1,
+    "us": 1_000,
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "m": 60 * 1_000_000_000,
+    "h": 3_600 * 1_000_000_000,
+}
+_PL_TIME_UNIT_NS = {"ns": 1, "us": 1_000, "ms": 1_000_000}
 
 
 def _parse_bound(bound, tz):
@@ -164,6 +180,227 @@ def _determine_bound_pl(
     return out
 
 
+def _parse_pl_freq(freq: str) -> Optional[tuple[str, int]]:
+    """Classify a Polars duration string into a uniform step kind and size."""
+    tokens = _PL_FREQ_TOKEN_RE.findall(freq)
+    if not tokens or "".join(f"{n}{u}" for n, u in tokens) != freq:
+        return None
+    units = {u for _, u in tokens}
+    if units <= _PL_FIXED_NS.keys():
+        step_ns = sum(int(n) * _PL_FIXED_NS[u] for n, u in tokens)
+        return ("fixed", step_ns) if step_ns > 0 else None
+    if units <= {"d", "w"}:
+        step_days = sum(int(n) * (7 if u == "w" else 1) for n, u in tokens)
+        return ("day", step_days) if step_days > 0 else None
+    if units == {"y"}:
+        step_years = sum(int(n) for n, _ in tokens)
+        return ("year", step_years) if step_years > 0 else None
+    if units <= {"mo", "q", "y"}:
+        mult = {"mo": 1, "q": 3, "y": 12}
+        step_months = sum(int(n) * mult[u] for n, u in tokens)
+        return ("month", step_months) if step_months > 0 else None
+    return None
+
+
+def _snap_pl(
+    starts: pl_Series,
+    ends: pl_Series,
+    mins: pl_Series,
+    step: int,
+) -> tuple[pl_Series, pl_Series]:
+    """Move bounds inward onto each serie's grid passing through its first time."""
+    starts = starts + (mins - starts) % step
+    ends = ends - (ends - mins) % step
+    if (starts > ends).any():
+        raise ValueError(_EMPTY_SERIES_MSG)
+    return starts, ends
+
+
+def _pl_temporal_ranges(
+    starts: pl_Series,
+    ends: pl_Series,
+    freq: str,
+    dtype: object,
+) -> pl_Series:
+    if dtype == pl.Date:
+        return pl.date_ranges(starts, ends, interval=freq, eager=True)
+    return pl.datetime_ranges(
+        starts,
+        ends,
+        interval=freq,
+        time_unit=getattr(dtype, "time_unit"),
+        eager=True,
+    )
+
+
+def _id_time_grid_pl(
+    df: pl_DataFrame,
+    freq: Union[str, int],
+    start: Union[str, int, date, datetime],
+    end: Union[str, int, date, datetime],
+    id_col: str,
+    time_col: str,
+) -> pl_DataFrame:
+    validate_freq(df[time_col], freq=freq)
+    _validate_bound_pl(start, "start", df[time_col])
+    _validate_bound_pl(end, "end", df[time_col])
+    times_by_id = (
+        group_by(df, id_col)
+        .agg(
+            pl.col(time_col).min().alias("min"),
+            pl.col(time_col).max().alias("max"),
+        )
+        .sort(id_col)
+    )
+    starts = _determine_bound_pl(start, times_by_id, "min")
+    ends = _determine_bound_pl(end, times_by_id, "max")
+    mins = times_by_id["min"]
+    grid = pl_DataFrame({id_col: times_by_id[id_col]})
+
+    if _is_int_dtype(starts):
+        assert isinstance(freq, (int, np.integer))
+        step = int(freq)
+        orig_dtype = starts.dtype
+        starts_i, ends_i = _snap_pl(
+            starts.cast(pl.Int64),
+            ends.cast(pl.Int64),
+            mins.cast(pl.Int64),
+            step,
+        )
+        return grid.with_columns(
+            pl.int_ranges(starts_i, ends_i + 1, step=step, eager=True)
+            .cast(pl.List(orig_dtype))
+            .alias(time_col)
+        ).explode(time_col)
+
+    assert isinstance(freq, str)
+    parsed = _parse_pl_freq(freq)
+    target_dtype = df.schema[time_col]
+    if (
+        parsed is not None
+        and parsed[0] == "fixed"
+        and isinstance(target_dtype, pl.Datetime)
+    ):
+        _, step_ns = parsed
+        time_unit = target_dtype.time_unit
+        unit_ns = _PL_TIME_UNIT_NS[time_unit]
+        if step_ns % unit_ns == 0:
+            starts_i, ends_i = _snap_pl(
+                starts.to_physical(),
+                ends.to_physical(),
+                mins.to_physical(),
+                step_ns // unit_ns,
+            )
+            snapped_starts = starts_i.cast(target_dtype)
+            snapped_ends = ends_i.cast(target_dtype)
+        else:
+            ns_dtype = pl.Datetime("ns", target_dtype.time_zone)
+            starts_i, ends_i = _snap_pl(
+                starts.cast(ns_dtype).to_physical(),
+                ends.cast(ns_dtype).to_physical(),
+                mins.cast(ns_dtype).to_physical(),
+                step_ns,
+            )
+            snapped_starts = starts_i.cast(ns_dtype).cast(target_dtype)
+            snapped_ends = ends_i.cast(ns_dtype).cast(target_dtype)
+        return grid.with_columns(
+            pl.datetime_ranges(
+                snapped_starts,
+                snapped_ends,
+                interval=freq,
+                time_unit=time_unit,
+                eager=True,
+            ).alias(time_col)
+        ).explode(time_col)
+
+    if parsed is not None and parsed[0] in ("day", "month", "year"):
+        kind, step = parsed
+        if kind == "day":
+            min_p = mins.dt.date().cast(pl.Int64)
+            start_p = starts.dt.date().cast(pl.Int64)
+            end_p = ends.dt.date().cast(pl.Int64)
+            start_p, end_p = _snap_pl(start_p, end_p, min_p, step)
+            bounds_df = pl_DataFrame(
+                {
+                    "min": mins,
+                    "start_delta": start_p - min_p,
+                    "end_delta": end_p - min_p,
+                }
+            ).select(
+                pl.col("min")
+                .dt.offset_by(pl.format("{}d", pl.col("start_delta")))
+                .alias("start"),
+                pl.col("min")
+                .dt.offset_by(pl.format("{}d", pl.col("end_delta")))
+                .alias("end"),
+            )
+            grid = grid.with_columns(
+                _pl_temporal_ranges(
+                    bounds_df["start"], bounds_df["end"], freq, target_dtype
+                ).alias(time_col)
+            ).explode(time_col)
+        else:
+            if kind == "year":
+                unit_str = "y"
+                min_p = mins.dt.year().cast(pl.Int64)
+                start_p = starts.dt.year().cast(pl.Int64)
+                end_p = ends.dt.year().cast(pl.Int64)
+            else:
+                unit_str = "mo"
+                min_p = (
+                    mins.dt.year().cast(pl.Int64) * 12
+                    + mins.dt.month().cast(pl.Int64)
+                    - 1
+                )
+                start_p = (
+                    starts.dt.year().cast(pl.Int64) * 12
+                    + starts.dt.month().cast(pl.Int64)
+                    - 1
+                )
+                end_p = (
+                    ends.dt.year().cast(pl.Int64) * 12
+                    + ends.dt.month().cast(pl.Int64)
+                    - 1
+                )
+            start_p, end_p = _snap_pl(start_p, end_p, min_p, step)
+            min_col = f"_{id_col}_min"
+            offset_col = f"_{id_col}_offset"
+            grid = (
+                pl_DataFrame(
+                    {
+                        id_col: times_by_id[id_col],
+                        min_col: mins,
+                        offset_col: pl.int_ranges(
+                            start_p - min_p,
+                            end_p - min_p + 1,
+                            step=step,
+                            eager=True,
+                        ),
+                    }
+                )
+                .explode(offset_col)
+                .select(
+                    pl.col(id_col),
+                    pl.col(min_col)
+                    .dt.offset_by(pl.format(f"{{}}{unit_str}", pl.col(offset_col)))
+                    .alias(time_col),
+                )
+            )
+        if end == "global" and times_by_id.height > 0:
+            # a serie with a later time of day can't go past the last time in the data
+            global_max = times_by_id["max"].max()
+            grid = grid.filter(pl.col(time_col) <= global_max)
+            if grid[id_col].n_unique() < times_by_id.height:
+                raise ValueError(_EMPTY_SERIES_MSG)
+        return grid
+
+    if (starts > ends).any():
+        raise ValueError(_EMPTY_SERIES_MSG)
+    return grid.with_columns(
+        _pl_temporal_ranges(starts, ends, freq, target_dtype).alias(time_col)
+    ).explode(time_col)
+
+
 def id_time_grid(
     df: DFType,
     freq: Union[str, int],
@@ -196,42 +433,14 @@ def id_time_grid(
         pandas or polars DataFrame: Dataframe with expected ids and times.
     """
     if isinstance(df, pl_DataFrame):
-        _validate_bound_pl(start, "start", df[time_col])
-        _validate_bound_pl(end, "end", df[time_col])
-        times_by_id = (
-            group_by(df, id_col)
-            .agg(
-                pl.col(time_col).min().alias("min"),
-                pl.col(time_col).max().alias("max"),
-            )
-            .sort(id_col)
+        return _id_time_grid_pl(
+            df=df,
+            freq=freq,
+            start=start,
+            end=end,
+            id_col=id_col,
+            time_col=time_col,
         )
-        starts = _determine_bound_pl(start, times_by_id, "min")
-        ends = _determine_bound_pl(end, times_by_id, "max")
-        grid = pl_DataFrame({id_col: times_by_id[id_col]})
-        if _is_int_dtype(starts):
-            grid = grid.with_columns(
-                pl.int_ranges(starts, ends + freq, step=freq, eager=True).alias(
-                    time_col
-                )
-            )
-        else:
-            if starts.dtype == pl.Date:
-                ranges_fn = pl.date_ranges
-            else:
-                ranges_fn = partial(
-                    pl.datetime_ranges,
-                    time_unit=df.schema[time_col].time_unit,
-                )
-            grid = grid.with_columns(
-                ranges_fn(
-                    starts,
-                    ends,
-                    interval=freq,
-                    eager=True,
-                ).alias(time_col)
-            )
-        return grid.explode(time_col)
     grid_tz = None
     if isinstance(freq, str):
         validate_freq(df[time_col], freq=freq)
@@ -383,17 +592,18 @@ def fill_gaps(
         time_col=time_col,
     )
     if isinstance(df, pl_DataFrame):
-        return grid.join(df, on=[id_col, time_col], how="left")
+        res = grid.join(df, on=[id_col, time_col], how="left")
+        extra_cols = [c for c in df.columns if c not in (id_col, time_col)]
+        if extra_cols:
+            check_col = extra_cols[0]
+            if res[check_col].count() < df[check_col].count():
+                warnings.warn(_LOST_VALUES_MSG)
+        return res
     idx = pd.MultiIndex.from_frame(grid)
     res = df.set_index([id_col, time_col]).reindex(idx).reset_index()
     extra_cols = df.columns.drop([id_col, time_col]).tolist()
     if extra_cols:
         check_col = extra_cols[0]
         if res[check_col].count() < df[check_col].count():
-            warnings.warn(
-                "Some values were lost during filling, "
-                "please make sure that all your times meet the specified frequency.\n"
-                "For example if you have 'W-TUE' as your frequency, "
-                "make sure that all your times are actually Tuesdays."
-            )
+            warnings.warn(_LOST_VALUES_MSG)
     return res
