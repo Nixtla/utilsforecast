@@ -3,7 +3,7 @@
 
 import pandas as pd
 
-from utilsforecast._loss_spec import Spec, loss
+from utilsforecast.losses._spec import Spec, loss
 
 
 @loss.point()
