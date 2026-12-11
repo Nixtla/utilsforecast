@@ -817,3 +817,7 @@ def test_loss_cases(case, engine):
             _assert_null(value, engine)
         else:
             np.testing.assert_allclose(value, exp)
+
+
+def test_compat_private_imports():
+    from utilsforecast.losses import _get_group_cols, _zero_to_nan  # noqa: F401

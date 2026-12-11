@@ -47,10 +47,8 @@ from ._spec import (
     LossMeta,
     ScaleContext,
     Spec,
-    _get_group_cols,  # noqa: F401  # kept importable from this module
     in_sample_mean,
     loss,
-    loss_meta,
     safe_div,
     seasonal_naive,
 )
