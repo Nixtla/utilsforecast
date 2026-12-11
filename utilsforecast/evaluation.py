@@ -440,6 +440,7 @@ def _distributed_evaluate(
             schema="*,_in_sample:bool",
             params={"cols": {"_in_sample": False}},
         )
+        train_df = fa.select_columns(train_df, [*df_cols, "_in_sample"])
         df = fa.union(train_df, df)
 
     if models is None:
