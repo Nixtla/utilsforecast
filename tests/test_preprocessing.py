@@ -757,7 +757,7 @@ def test_fill_gaps_pandas_utc_midnights_in_other_tz(tz, freq):
     [
         (5, "datetime type"),
         (5.0, "datetime type"),
-        ("01/02/2024", "parsing datetime"),
+        ("01/02/2024", "ISO date"),
         ("12-11-10", "ISO date"),
     ],
 )
@@ -943,18 +943,34 @@ def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
 
 
 _NY = "America/New_York"
+_SYD = "Australia/Sydney"
 
 
-def _hourly_ny(times):
-    return pd.to_datetime(times, utc=True).tz_convert(_NY)
+def _to_backend(df, backend, unit):
+    df = df.assign(ds=df["ds"].dt.as_unit(unit))
+    if backend == "pandas":
+        return df
+    return pl.from_pandas(df)
+
+
+def _pl_freq(freq):
+    return {"h": "1h", "D": "1d"}[freq]
+
+
+def _fill_gaps_backend(df, backend, freq, **kwargs):
+    if backend == "pandas":
+        return fill_gaps(df, freq=freq, **kwargs)
+    return fill_gaps(df, freq=_pl_freq(freq), **kwargs)
 
 
 @pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("unit", ["ns", "us", "ms"])
 @pytest.mark.parametrize(
-    "data, bound_name, bound, expected",
+    "tz, data, bound_name, bound, expected",
     [
-        # 02:30 doesn't exist on 2024-03-10, it moves forward to 03:00
+        # 02:30 doesn't exist on 2024-03-10 in New York, it moves forward to 03:00
         (
+            _NY,
             ["2024-03-10 03:00-04:00", "2024-03-10 05:00-04:00"],
             "start",
             "2024-03-10T02:30",
@@ -965,6 +981,7 @@ def _hourly_ny(times):
             ],
         ),
         (
+            _NY,
             ["2024-03-10 00:00-05:00", "2024-03-10 01:00-05:00"],
             "end",
             "2024-03-10T02:30",
@@ -974,8 +991,9 @@ def _hourly_ny(times):
                 "2024-03-10 03:00-04:00",
             ],
         ),
-        # 01:00 happens twice on 2024-11-03, a string is the first one
+        # 01:00 happens twice on 2024-11-03 in New York, a string is the first one
         (
+            _NY,
             ["2024-11-03 02:00-05:00", "2024-11-03 03:00-05:00"],
             "start",
             "2024-11-03T01:00",
@@ -987,6 +1005,7 @@ def _hourly_ny(times):
             ],
         ),
         (
+            _NY,
             ["2024-11-02 23:00-04:00", "2024-11-03 00:00-04:00"],
             "end",
             "2024-11-03T01:00",
@@ -998,6 +1017,7 @@ def _hourly_ny(times):
         ),
         # fold=1 is the second one
         (
+            _NY,
             ["2024-11-03 02:00-05:00", "2024-11-03 03:00-05:00"],
             "start",
             datetime(2024, 11, 3, 1, fold=1),
@@ -1008,6 +1028,7 @@ def _hourly_ny(times):
             ],
         ),
         (
+            _NY,
             ["2024-11-02 23:00-04:00", "2024-11-03 00:00-04:00"],
             "end",
             datetime(2024, 11, 3, 1, fold=1),
@@ -1018,16 +1039,113 @@ def _hourly_ny(times):
                 "2024-11-03 01:00-05:00",
             ],
         ),
+        # southern hemisphere: Sydney skips 02:00-03:00 on 2024-10-06
+        (
+            _SYD,
+            ["2024-10-06 03:00+11:00", "2024-10-06 05:00+11:00"],
+            "start",
+            "2024-10-06T02:30",
+            [
+                "2024-10-06 03:00+11:00",
+                "2024-10-06 04:00+11:00",
+                "2024-10-06 05:00+11:00",
+            ],
+        ),
+        # and repeats 02:00-03:00 on 2024-04-07
+        (
+            _SYD,
+            ["2024-04-07 03:00+10:00", "2024-04-07 04:00+10:00"],
+            "start",
+            "2024-04-07T02:00",
+            [
+                "2024-04-07 02:00+11:00",
+                "2024-04-07 02:00+10:00",
+                "2024-04-07 03:00+10:00",
+                "2024-04-07 04:00+10:00",
+            ],
+        ),
+        (
+            _SYD,
+            ["2024-04-07 03:00+10:00", "2024-04-07 04:00+10:00"],
+            "start",
+            pd.Timestamp(year=2024, month=4, day=7, hour=2, fold=1),
+            [
+                "2024-04-07 02:00+10:00",
+                "2024-04-07 03:00+10:00",
+                "2024-04-07 04:00+10:00",
+            ],
+        ),
+        (
+            _SYD,
+            ["2024-04-07 00:00+11:00", "2024-04-07 01:00+11:00"],
+            "end",
+            pd.Timestamp(year=2024, month=4, day=7, hour=2, fold=1),
+            [
+                "2024-04-07 00:00+11:00",
+                "2024-04-07 01:00+11:00",
+                "2024-04-07 02:00+11:00",
+                "2024-04-07 02:00+10:00",
+            ],
+        ),
     ],
 )
 def test_fill_gaps_naive_bound_at_dst_transition(
-    backend, data, bound_name, bound, expected
+    backend, unit, tz, data, bound_name, bound, expected
 ):
-    df = pd.DataFrame({"unique_id": "a", "ds": _hourly_ny(data), "y": 1.0})
-    if backend == "pandas":
-        res = fill_gaps(df, freq="h", **{bound_name: bound})["ds"]
-    else:
-        res = fill_gaps(pl.from_pandas(df), freq="1h", **{bound_name: bound})["ds"]
+    times = pd.to_datetime(data, utc=True).tz_convert(tz)
+    df = _to_backend(
+        pd.DataFrame({"unique_id": "a", "ds": times, "y": 1.0}), backend, unit
+    )
+    res = _fill_gaps_backend(df, backend, "h", **{bound_name: bound})["ds"]
+    if backend == "polars":
         res = res.to_pandas()
-    assert str(pd.DatetimeIndex(res).tz) == _NY
-    assert_times_equal(res, _hourly_ny(expected))
+    assert str(pd.DatetimeIndex(res).tz) == tz
+    assert_times_equal(res, pd.to_datetime(expected, utc=True).tz_convert(tz))
+
+
+# midnight doesn't exist on these days
+_MIDNIGHT_GAPS = [
+    ("America/Santiago", "2024-09-01", date(2024, 9, 8)),
+    ("Africa/Cairo", "2024-04-20", date(2024, 4, 26)),
+]
+
+
+@pytest.mark.parametrize("tz, first, day", _MIDNIGHT_GAPS)
+@pytest.mark.parametrize("as_str", [True, False])
+def test_fill_gaps_pandas_daily_bound_at_nonexistent_midnight(tz, first, day, as_str):
+    dates = pd.date_range(first, periods=12, freq="D").tz_localize(
+        tz, nonexistent="shift_forward"
+    )
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    start = day.isoformat() if as_str else day
+    with pytest.warns(UserWarning, match="values were lost"):
+        res = fill_gaps(df, freq="D", start=start)
+    assert res["ds"].tolist() == dates[dates.date >= day].tolist()
+    assert res["y"].notna().all()
+
+
+@pytest.mark.parametrize("tz, first, day", _MIDNIGHT_GAPS)
+@pytest.mark.parametrize("as_str", [True, False])
+def test_fill_gaps_polars_daily_bound_at_nonexistent_midnight_raises(
+    tz, first, day, as_str
+):
+    dates = pd.date_range(first, periods=12, freq="D").tz_localize(
+        tz, nonexistent="shift_forward"
+    )
+    df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
+    start = day.isoformat() if as_str else day
+    with pytest.raises(ValueError, match="doesn't exist"):
+        fill_gaps(df, freq="1d", start=start)
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("tz", [None, _NY])
+@pytest.mark.parametrize("bound_name", ["start", "end"])
+@pytest.mark.parametrize("bound", ["2024/01/01", "01/01/2024"])
+def test_fill_gaps_non_iso_bound(backend, tz, bound_name, bound):
+    dates = pd.date_range("2024-01-02", periods=3, freq="D", tz=tz)
+    df = _to_backend(
+        pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}), backend, "ns"
+    )
+    with pytest.raises(ValueError, match="isn't a valid ISO date"):
+        _fill_gaps_backend(df, backend, "D", **{bound_name: bound})
