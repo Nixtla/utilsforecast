@@ -900,3 +900,69 @@ def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
     df = pd.DataFrame({"unique_id": "a", "ds": pd.to_datetime(dates)})
     res = fill_gaps(df, freq=freq, start=start, end=end)
     assert res["ds"].iloc[-1] == pd.Timestamp(dates[-1])
+
+
+@pytest.mark.parametrize(
+    "ds, freq, start, end",
+    [
+        (
+            [datetime(2024, 1, d) for d in (2, 3, 4)],
+            "1d",
+            "per_serie",
+            "2024-01-01",
+        ),
+        (
+            [datetime(2024, 1, d) for d in (2, 3, 4)],
+            "1d",
+            "2024-01-05",
+            "global",
+        ),
+        (
+            [datetime(2024, 1, d) for d in (2, 3, 4)],
+            "1d",
+            "2024-01-04",
+            "2024-01-02",
+        ),
+        (
+            [date(2024, 1, d) for d in (2, 3, 4)],
+            "1d",
+            "per_serie",
+            date(2024, 1, 1),
+        ),
+        ([2, 4, 6], 2, "per_serie", 1),
+        ([2, 4, 6], 2, 7, "global"),
+    ],
+)
+def test_fill_gaps_polars_empty_series_raises(ds, freq, start, end):
+    df = pl.DataFrame({"unique_id": "a", "ds": ds, "y": [1.0, 2.0, 3.0]})
+    with pytest.raises(ValueError, match="don't have any times"):
+        fill_gaps(df, freq=freq, start=start, end=end)
+
+
+def test_fill_gaps_polars_empty_series_raises_multi_serie():
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a", "a", "b", "b"],
+            "ds": [
+                datetime(2024, 1, 1),
+                datetime(2024, 1, 3),
+                datetime(2024, 1, 5),
+                datetime(2024, 1, 6),
+            ],
+            "y": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
+    with pytest.raises(ValueError, match="don't have any times"):
+        fill_gaps(df, freq="1d", end="2024-01-03")
+
+
+def test_fill_gaps_polars_empty_series_raises_tz_aware():
+    df = pl.DataFrame(
+        {
+            "unique_id": "a",
+            "ds": [datetime(2024, 1, d) for d in (2, 3, 4)],
+            "y": [1.0, 2.0, 3.0],
+        }
+    ).with_columns(pl.col("ds").dt.replace_time_zone("America/New_York"))
+    with pytest.raises(ValueError, match="don't have any times"):
+        fill_gaps(df, freq="1d", end="2024-01-01")

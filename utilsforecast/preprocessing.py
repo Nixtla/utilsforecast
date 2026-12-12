@@ -208,6 +208,8 @@ def id_time_grid(
         )
         starts = _determine_bound_pl(start, times_by_id, "min")
         ends = _determine_bound_pl(end, times_by_id, "max")
+        if (starts > ends).any():
+            raise ValueError(_EMPTY_SERIES_MSG)
         grid = pl_DataFrame({id_col: times_by_id[id_col]})
         if _is_int_dtype(starts):
             grid = grid.with_columns(
