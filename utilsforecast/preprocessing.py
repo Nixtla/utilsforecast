@@ -87,7 +87,9 @@ def _align_start_to_utc(start, freq, delta, first_time) -> pd.Timestamp:
     return start.tz_localize(None).tz_localize("UTC")
 
 
-def _determine_bound(bound, freq, times_by_id, agg, grid_tz) -> np.ndarray:
+def _determine_bound(
+    bound, freq, times_by_id, agg, grid_tz, truncate=True
+) -> np.ndarray:
     times = times_by_id[agg]
     if isinstance(freq, str):
         times = _to_wall_time(pd.DatetimeIndex(times), grid_tz)
@@ -105,9 +107,31 @@ def _determine_bound(bound, freq, times_by_id, agg, grid_tz) -> np.ndarray:
         else:
             val = bound
         out = np.full(times.size, val)
-    if isinstance(freq, str):
+    if isinstance(freq, str) and truncate:
         out = out.astype(f"datetime64[{freq}]")
     return out
+
+
+def _fixed_phase(raw: np.ndarray, freq: str, grid_tz) -> np.ndarray:
+    """Within-unit offset of each timestamp, ignoring a DST gap.
+
+    Truncating to the unit drops a real time of day (09:00, :30). It also
+    drops a midnight that does not exist and was shifted forward; localizing
+    the truncated value reproduces that shift, so it is not a phase.
+    """
+    raw = np.asarray(raw, dtype="datetime64[ns]")
+    unit = raw.astype(f"datetime64[{freq}]").astype("datetime64[ns]")
+    phase = raw - unit
+    if grid_tz is None or not np.any(phase != np.timedelta64(0, "ns")):
+        return phase
+    localized = (
+        pd.DatetimeIndex(unit)
+        .tz_localize(grid_tz, ambiguous=True, nonexistent="shift_forward")
+        .tz_localize(None)
+    )
+    phase = phase.copy()
+    phase[np.asarray(localized) == raw] = np.timedelta64(0, "ns")
+    return phase
 
 
 def _validate_bound_pl(
@@ -304,16 +328,43 @@ def id_time_grid(
             uids = uids[bdays]
             times = times[bdays]
         times = pd.Index(times.astype("datetime64[ns]", copy=False))
-        # match the times produced by resample on DST transitions at midnight
-        first_time = _to_wall_time(all_times[0], grid_tz)
-        truncated = pd.Timestamp(
-            first_time.to_datetime64().astype(f"datetime64[{freq}]")
-        )
-        truncated = truncated.tz_localize(
-            grid_tz, ambiguous=True, nonexistent="shift_forward"
-        )
-        if first_time != truncated.tz_localize(None):
-            times += offset.base
+        if isinstance(offset.base, (pd.offsets.Tick, pd.offsets.Day)):
+            # fixed-length freqs: the grid was built truncated to the unit.
+            # Put back each serie's own phase (09:00, :30). An explicit bound
+            # only selects the period; it does not replace that phase.
+            # Anchored offsets keep the DST/resample shift below.
+            raw_starts = _determine_bound(
+                "per_serie", freq, times_by_id, "min", grid_tz, truncate=False
+            )
+            # phase comes from each serie, not from the end bound: a global end
+            # is one timestamp and must not be applied to every serie
+            own_ends = _determine_bound(
+                "per_serie", freq, times_by_id, "max", grid_tz, truncate=False
+            )
+            phase_at_start = _fixed_phase(raw_starts, freq, grid_tz)
+            phase_at_end = _fixed_phase(own_ends, freq, grid_tz)
+            # the start can fall on a DST gap; the serie's own end still carries it
+            zero = np.timedelta64(0, "ns")
+            phases = np.where(phase_at_start != zero, phase_at_start, phase_at_end)
+            raw_ends = _determine_bound(
+                end, freq, times_by_id, "max", grid_tz, truncate=False
+            ).astype("datetime64[ns]")
+            sizes = np.fromiter((r.size for r in ranges), dtype=np.int64)
+            times = times + np.repeat(phases, sizes)
+            keep = np.asarray(times) <= np.repeat(raw_ends, sizes)
+            uids = uids[keep]
+            times = times[keep]
+        else:
+            # match the times produced by resample on DST transitions at midnight
+            first_time = _to_wall_time(all_times[0], grid_tz)
+            truncated = pd.Timestamp(
+                first_time.to_datetime64().astype(f"datetime64[{freq}]")
+            )
+            truncated = truncated.tz_localize(
+                grid_tz, ambiguous=True, nonexistent="shift_forward"
+            )
+            if first_time != truncated.tz_localize(None):
+                times += offset.base
         if tz is not None:
             # localizing is slow with DST and the series share most of their times
             localize_unique = grid_tz is tz and str(tz) != "UTC"
