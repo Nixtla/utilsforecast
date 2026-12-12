@@ -983,6 +983,12 @@ def test_repeat_objects_np():
     )
 
 
+@pytest.mark.parametrize("counts", [np.array([1, 0, 2]), pl.Series([1, 0, 2])])
+def test_repeat_zero_counts_pl(counts):
+    s = pl.Series("x", ["a", "b", None])
+    pl.testing.assert_series_equal(repeat(s, counts), pl.Series("x", ["a", None, None]))
+
+
 def test_repeat_objects_pl():
     s = pl.Series(["a", "b", "c"], dtype=pl.Categorical)
     pl.testing.assert_series_equal(repeat(s, 2), pl.concat([s, s]).sort())
@@ -1119,6 +1125,20 @@ def test_cast(engine):
         result = cast(series, pl.Int16).to_pandas()
         expected = pd.Series([1, 2, 3], name="x", dtype="int16")
         pd.testing.assert_series_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "last_times, freq",
+    [
+        (pl.Series("ds", [1, 2]), 1),
+        (pl.Series("ds", [datetime.date(2020, 1, 1)] * 2), "1d"),
+        (pl.Series("ds", [dt(2020, 1, 1)] * 2, dtype=pl.Datetime("ns", "UTC")), "1d"),
+    ],
+)
+def test_make_future_dataframe_zero_horizon_pl(last_times, freq):
+    ids = pl.Series("unique_id", ["a", "b"], dtype=pl.Categorical)
+    result = make_future_dataframe(ids, last_times, freq=freq, h=0)
+    pl.testing.assert_frame_equal(result, pl.DataFrame([ids, last_times]).head(0))
 
 
 def test_make_future_dataframe(engine):

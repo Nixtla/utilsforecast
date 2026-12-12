@@ -691,6 +691,8 @@ def time_ranges(
                 f"`starts` must be integers or timestamps, got '{starts.dtype}'."
             )
     else:
+        if periods == 0:
+            return starts.head(0)
         try:
             is_int = starts.dtype.is_integer()
         except AttributeError:
@@ -718,7 +720,9 @@ def repeat(
             n = pl_Series(n)
         out = (
             pl.DataFrame(s.alias("x"))
-            .select(pl.col("x").repeat_by(n))["x"]
+            .select(pl.col("x").repeat_by(n))
+            # Exploding an empty list would insert a spurious null row.
+            .filter(pl.col("x").list.len().ne_missing(0))["x"]
             .explode()
             .alias(s.name)
         )
