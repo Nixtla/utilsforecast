@@ -900,3 +900,109 @@ def test_fill_gaps_pandas_bound_inside_last_period(dates, freq, start, end):
     df = pd.DataFrame({"unique_id": "a", "ds": pd.to_datetime(dates)})
     res = fill_gaps(df, freq=freq, start=start, end=end)
     assert res["ds"].iloc[-1] == pd.Timestamp(dates[-1])
+
+
+def _assert_fills_gaps(series, freq, reverse=False, **kwargs):
+    """Each serie loses its third time and fill_gaps must give back exactly that."""
+    full = pd.concat(
+        [pd.DataFrame({"unique_id": uid, "ds": ds}) for uid, ds in series.items()],
+        ignore_index=True,
+    )
+    full["y"] = np.arange(full.shape[0], dtype=float)
+    df = full[full.groupby("unique_id").cumcount() != 2]
+    if reverse:
+        df = df.iloc[::-1]
+    expected = full.copy()
+    expected.loc[full.groupby("unique_id").cumcount() == 2, "y"] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = fill_gaps(df, freq=freq, **kwargs)
+    pd.testing.assert_frame_equal(res, expected)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fill_gaps_pandas_series_with_different_time_of_day(reverse):
+    series = {
+        "a": pd.date_range("2024-01-01 09:00", periods=5, freq="D"),
+        "b": pd.date_range("2024-01-01", periods=5, freq="D"),
+    }
+    _assert_fills_gaps(series, "D", reverse=reverse)
+
+
+@pytest.mark.parametrize(
+    "tz", [None, "America/New_York", "Asia/Kolkata", "Asia/Kathmandu"]
+)
+def test_fill_gaps_pandas_non_midnight_daily(tz):
+    # crosses the DST change of 2024-03-10 in New York
+    series = {"a": pd.date_range("2024-03-05 09:00", periods=9, freq="D", tz=tz)}
+    _assert_fills_gaps(series, "D")
+
+
+@pytest.mark.parametrize("start", ["per_serie", "global"])
+@pytest.mark.parametrize("freq", ["W-TUE", "MS", "ME", "QS", "YS", "B", "2MS"])
+def test_fill_gaps_pandas_anchored_freq_with_time_of_day(freq, start):
+    freq = compat_freq(freq)
+    dates = pd.date_range("2024-01-01", periods=6, freq=freq)
+    series = {"a": dates + pd.Timedelta("9h"), "b": dates}
+    _assert_fills_gaps(series, freq, start=start)
+
+
+@pytest.mark.parametrize(
+    "freq, a, b",
+    [
+        (
+            "h",
+            pd.date_range("2024-01-01", periods=5, freq="h"),
+            pd.date_range("2024-01-01 00:30", periods=5, freq="h"),
+        ),
+        (
+            "2h",
+            pd.date_range("2024-01-01", periods=5, freq="2h"),
+            pd.date_range("2024-01-01 01:00", periods=5, freq="2h"),
+        ),
+        (2, np.arange(0, 10, 2), np.arange(1, 11, 2)),
+    ],
+)
+def test_fill_gaps_pandas_global_start_keeps_series_phase(freq, a, b):
+    _assert_fills_gaps({"a": a, "b": b}, freq, start="global")
+
+
+def test_fill_gaps_pandas_multiple_quarters():
+    freq = compat_freq("2QS")
+    _assert_fills_gaps({"a": pd.date_range("2024-01-01", periods=5, freq=freq)}, freq)
+
+
+def test_fill_gaps_pandas_utc_non_midnight_in_dst_tz():
+    dates = pd.date_range("2024-03-01 09:00", periods=19, freq="D", tz="UTC")
+    _assert_fills_gaps({"a": dates.tz_convert("America/New_York")}, "D")
+
+
+@pytest.mark.parametrize(
+    "freq, dates, start, first",
+    [
+        # a bound selects its period, the serie keeps its time of day
+        ("D", ["2024-01-01 09:00", "2024-01-02 09:00"], "2024-01-01 12:00", 0),
+        # fixed-length bounds are exact, the grid goes through the serie's times
+        ("h", ["2024-01-01 07:00", "2024-01-01 08:00"], "2024-01-01 06:45", 0),
+        ("h", ["2024-01-01 07:00", "2024-01-01 08:00"], "2024-01-01 07:45", 1),
+        (2, [0, 2, 4], 1, 1),
+    ],
+)
+def test_fill_gaps_pandas_explicit_start_keeps_series_phase(freq, dates, start, first):
+    ds = dates if isinstance(freq, int) else pd.to_datetime(dates)
+    df = pd.DataFrame({"unique_id": "a", "ds": ds, "y": 1.0})
+    res = fill_gaps(df, freq=freq, start=start)
+    pd.testing.assert_frame_equal(res, df.iloc[first:].reset_index(drop=True))
+
+
+def test_fill_gaps_pandas_custom_business_day():
+    # the helper turns warnings into errors, catching pandas' PerformanceWarning
+    _assert_fills_gaps({"a": pd.bdate_range("2024-01-01", periods=6)}, "C")
+
+
+@pytest.mark.parametrize("tz", [None, "America/New_York"])
+def test_fill_gaps_pandas_global_end_does_not_exceed_data(tz):
+    a = pd.date_range("2024-01-01 09:00", periods=2, freq="D", tz=tz)
+    b = pd.date_range("2024-01-01", periods=3, freq="D", tz=tz)
+    df = pd.DataFrame({"unique_id": ["a"] * 2 + ["b"] * 3, "ds": a.append(b), "y": 1.0})
+    pd.testing.assert_frame_equal(fill_gaps(df, freq="D"), df)

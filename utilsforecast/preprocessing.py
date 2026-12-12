@@ -4,7 +4,7 @@ __all__ = ["id_time_grid", "fill_gaps"]
 
 
 import warnings
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from functools import partial
 from typing import Union
 
@@ -40,74 +40,181 @@ def _to_wall_time(times, tz):
     return times if times.tz is None else times.tz_convert(tz).tz_localize(None)
 
 
-def _get_grid_tz(times: pd.DatetimeIndex, freq: str):
-    """Timezone where the times align with the frequency, 'UTC' if they don't in their own."""
+# numpy unit of each pandas offset, quarters are taken as 3 months
+_OFFSET_UNITS = [
+    (pd.offsets.Nano, "ns"),
+    (pd.offsets.Micro, "us"),
+    (pd.offsets.Milli, "ms"),
+    (pd.offsets.Second, "s"),
+    (pd.offsets.Minute, "m"),
+    (pd.offsets.Hour, "h"),
+    ((pd.offsets.Day, pd.offsets.BusinessDay), "D"),
+    (pd.offsets.Week, "W"),
+    ((pd.offsets.MonthBegin, pd.offsets.MonthEnd), "M"),
+    ((pd.offsets.QuarterBegin, pd.offsets.QuarterEnd), "Q"),
+    ((pd.offsets.YearBegin, pd.offsets.YearEnd), "Y"),
+]
+_FIXED_UNITS = ("h", "m", "s", "ms", "us", "ns")
+
+
+def _offset_unit(offset) -> tuple[str, int]:
+    if isinstance(offset.base, pd.offsets.BusinessDay) and offset.n != 1:
+        raise NotImplementedError("Multiple of a business day")
+    for cls, unit in _OFFSET_UNITS:
+        if isinstance(offset.base, cls):
+            return ("M", 3 * offset.n) if unit == "Q" else (unit, offset.n)
+    raise NotImplementedError(f"Unsupported frequency: {offset.freqstr}")
+
+
+def _get_grid_tz(times: pd.DatetimeIndex):
+    """Timezone where the times of day are most regular, 'UTC' if it isn't the column's."""
     if str(times.tz) == "UTC":
         return times.tz
-    if freq not in ("D", "W", "M", "Y", "h"):
-        # sub-daily steps are absolute, a fixed offset isn't affected by DST
-        return timezone(times[0].utcoffset())
+    unique = times.unique()
 
-    if freq == "h":
-        unit = "h"
-        # converting is slow with DST and the series share most of their times
-        unique = times.unique()
-        offsets = unique.tz_localize(None) - unique.tz_convert(None)
-        # only the offset within the hour changes the hourly grid
-        phases, idxs = np.unique(offsets % timedelta(hours=1), return_index=True)
-        candidates: list = [timezone(o) for o in offsets[idxs]]
-        if phases[0]:
-            candidates.append("UTC")
-        if len(candidates) == 1:
-            return candidates[0]
-    else:
-        unit = "D"
-        candidates = [times.tz, "UTC"]
+    def irregularity(tz):
+        wall_times = _to_wall_time(unique, tz)
+        time_of_day = wall_times - wall_times.floor("D")
+        return time_of_day.nunique(), -(time_of_day == pd.Timedelta(0)).sum()
 
-    counts = times.value_counts(sort=False)
-
-    def n_aligned(tz):
-        wall_times = _to_wall_time(counts.index, tz)
-        return counts.to_numpy()[wall_times == wall_times.floor(unit)].sum()
-
-    # max keeps the first candidate on ties
-    return max(candidates, key=n_aligned)
+    # min keeps the column's timezone on ties
+    return min([times.tz, "UTC"], key=irregularity)
 
 
-def _align_start_to_utc(start, freq, delta, first_time) -> pd.Timestamp:
+def _align_start_to_utc(start) -> pd.Timestamp:
     utc_start = start.tz_convert("UTC")
-    if freq == "h":
-        # the times aren't aligned in their timezone, follow the data's phase
-        step = pd.Timedelta(delta)
-        first_time = first_time.tz_convert("UTC").floor("h")
-        return first_time - (first_time - utc_start) // step * step
     if utc_start == utc_start.normalize():
         return utc_start
     # the local date is the intended period, the UTC one can be the previous or next
     return start.tz_localize(None).tz_localize("UTC")
 
 
-def _determine_bound(bound, freq, times_by_id, agg, grid_tz) -> np.ndarray:
-    times = times_by_id[agg]
-    if isinstance(freq, str):
-        times = _to_wall_time(pd.DatetimeIndex(times), grid_tz)
-    times = times.to_numpy()
-    if times.dtype.kind in "iu":
-        # the exclusive end could overflow smaller types
-        times = times.astype(np.int64)
+def _bound(bound, per_serie, agg, convert):
     if bound == "per_serie":
-        out = times
+        return per_serie
+    if bound == "global":
+        return getattr(per_serie, agg)()
+    return convert(bound)
+
+
+def _snap(starts, ends, mins, step):
+    """Move the bounds inside them onto each serie's grid, which goes through its first time."""
+    starts = starts + (mins - starts) % step
+    ends = ends - (ends - mins) % step
+    if (starts > ends).any():
+        raise ValueError(_EMPTY_SERIES_MSG)
+    return starts, ends
+
+
+def _ranges(starts, ends, step, index):
+    ranges = [np.arange(s, e + step, step) for s, e in zip(starts, ends)]
+    sizes = [r.size for r in ranges]
+    return np.repeat(index, sizes), np.concatenate(ranges), sizes
+
+
+def _fixed_grid(times_by_id, start, end, step):
+    """Absolute times, each serie keeps the phase of its first time."""
+    tz = times_by_id["min"].dt.tz
+
+    def to_ns(times):
+        times = pd.DatetimeIndex(times)
+        if tz is not None:
+            times = times.tz_convert(None)
+        return times.to_numpy().astype("datetime64[ns]").astype(np.int64)
+
+    mins = to_ns(times_by_id["min"])
+    maxs = to_ns(times_by_id["max"])
+    starts, ends = _snap(
+        _bound(start, mins, "min", lambda b: b.value),
+        _bound(end, maxs, "max", lambda b: b.value),
+        mins,
+        step,
+    )
+    uids, times, _ = _ranges(starts, ends, step, times_by_id.index)
+    times = pd.DatetimeIndex(times.astype("datetime64[ns]"))
+    if tz is not None:
+        times = times.tz_localize("UTC").tz_convert(tz)
+    return uids, times
+
+
+def _calendar_grid(times_by_id, all_times, start, end, offset, unit, n):
+    """Periods in wall time, labelled like pandas and at each serie's time of day."""
+    tz = all_times.tz
+    grid_tz = None if tz is None else _get_grid_tz(all_times)
+    mins = _to_wall_time(pd.DatetimeIndex(times_by_id["min"]), grid_tz)
+    maxs = _to_wall_time(pd.DatetimeIndex(times_by_id["max"]), grid_tz)
+    time_of_day = mins - mins.floor("D")
+    if grid_tz is not None and str(grid_tz) != "UTC":
+        # a first time on a nonexistent midnight was shifted forward,
+        # the last time has the serie's time of day then
+        last_time_of_day = maxs - maxs.floor("D")
+        candidates = (mins.floor("D") + last_time_of_day).tz_localize(
+            grid_tz,
+            ambiguous=np.ones(mins.size, dtype=bool),
+            nonexistent="shift_forward",
+        )
+        time_of_day = pd.TimedeltaIndex(
+            np.where(
+                candidates.tz_localize(None) == mins, last_time_of_day, time_of_day
+            )
+        )
+    explicit_utc_start = grid_tz == "UTC" and isinstance(start, pd.Timestamp)
+    grid_start = _align_start_to_utc(start) if explicit_utc_start else start
+
+    def period(times):
+        return np.asarray(times, dtype="datetime64[ns]").astype(f"datetime64[{unit}]")
+
+    def bound_period(bound):
+        # a bound selects the period it falls in
+        return period(_to_wall_time(bound, grid_tz).to_datetime64())
+
+    mins_period = period(mins)
+    step = np.timedelta64(n, unit)
+    starts, ends = _snap(
+        _bound(grid_start, mins_period, "min", bound_period),
+        _bound(end, period(maxs), "max", bound_period),
+        mins_period,
+        step,
+    )
+    uids, periods, sizes = _ranges(starts, ends, step, times_by_id.index)
+    time_of_day = np.repeat(time_of_day.to_numpy(), sizes)
+    if isinstance(offset.base, pd.offsets.BusinessDay):
+        bdays = np.is_busday(periods)
+        uids = uids[bdays]
+        periods = periods[bdays]
+        time_of_day = time_of_day[bdays]
+        times = pd.DatetimeIndex(periods.astype("datetime64[ns]")) + time_of_day
     else:
-        if bound == "global":
-            val = getattr(times, agg)()
-        elif isinstance(bound, pd.Timestamp):
-            val = _to_wall_time(bound, grid_tz).to_datetime64()
-        else:
-            val = bound
-        out = np.full(times.size, val)
-    if isinstance(freq, str):
-        out = out.astype(f"datetime64[{freq}]")
-    return out
+        # periods start on their first day, rolling forward gives pandas' label (e.g. month end)
+        times = (
+            pd.DatetimeIndex(periods.astype("datetime64[ns]"))
+            + offset.base * 0
+            + time_of_day
+        )
+    if tz is not None:
+        # localizing is slow with DST and the series share most of their times
+        localize_unique = grid_tz is tz and str(tz) != "UTC"
+        if localize_unique:
+            codes, times = pd.factorize(times)
+        times = times.tz_localize(
+            grid_tz,
+            ambiguous=np.ones(times.size, dtype=bool),
+            nonexistent="shift_forward",
+        ).tz_convert(tz)
+        if localize_unique:
+            times = times.take(codes)
+        if explicit_utc_start:
+            keep = times >= start
+            uids = uids[keep]
+            times = times[keep]
+            if pd.unique(uids).size < times_by_id.shape[0]:
+                raise ValueError(_EMPTY_SERIES_MSG)
+    if end == "global":
+        # a serie with a later time of day can't go past the last time in the data
+        keep = times <= all_times.max()
+        uids = uids[keep]
+        times = times[keep]
+    return uids, times
 
 
 def _validate_bound_pl(
@@ -232,106 +339,33 @@ def id_time_grid(
                 ).alias(time_col)
             )
         return grid.explode(time_col)
-    grid_tz = None
-    if isinstance(freq, str):
+    times_by_id = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
+    if not isinstance(freq, str):
+        # smaller integer types could overflow
+        mins = times_by_id["min"].to_numpy().astype(np.int64)
+        maxs = times_by_id["max"].to_numpy().astype(np.int64)
+        starts, ends = _snap(
+            _bound(start, mins, "min", int),
+            _bound(end, maxs, "max", int),
+            mins,
+            freq,
+        )
+        uids, times, _ = _ranges(starts, ends, freq, times_by_id.index)
+    else:
         validate_freq(df[time_col], freq=freq)
         all_times = pd.DatetimeIndex(df[time_col])
-        tz = all_times.tz
-        start = _parse_bound(start, tz)
-        end = _parse_bound(end, tz)
+        start = _parse_bound(start, all_times.tz)
+        end = _parse_bound(end, all_times.tz)
         offset = pd.tseries.frequencies.to_offset(freq)
-        n = offset.n
-        if isinstance(offset.base, pd.offsets.Minute):
-            # minutes are represented as 'm' in numpy
-            freq = "m"
-        elif isinstance(offset.base, pd.offsets.BusinessDay):
-            if n != 1:
-                raise NotImplementedError("Multiple of a business day")
-            freq = "D"
-        elif isinstance(offset.base, pd.offsets.Day):
-            freq = "D"
-        elif isinstance(offset.base, pd.offsets.Hour):
-            # hours are represented as 'h' in numpy
-            freq = "h"
-        elif isinstance(offset.base, (pd.offsets.QuarterBegin, pd.offsets.QuarterEnd)):
-            n *= 3
-            freq = "M"
-        elif isinstance(offset.base, (pd.offsets.YearBegin, pd.offsets.YearEnd)):
-            freq = "Y"
-        elif isinstance(offset.base, pd.offsets.Second):
-            freq = "s"
-        elif isinstance(offset.base, pd.offsets.Milli):
-            freq = "ms"
-        elif isinstance(offset.base, pd.offsets.Micro):
-            freq = "us"
-        elif isinstance(offset.base, pd.offsets.Nano):
-            freq = "ns"
-        elif isinstance(offset.base, (pd.offsets.MonthBegin, pd.offsets.MonthEnd)):
-            freq = "M"
-        elif isinstance(offset.base, pd.offsets.Week):
-            freq = "W"
-        if n > 1:
-            freq = freq.replace(str(n), "")
-        try:
-            pd.Timedelta(offset)
-        except ValueError:
-            # irregular freq, try using first letter of abbreviation
-            # such as MS = 'Month Start' -> 'M', YS = 'Year Start' -> 'Y'
-            freq = freq[0]
-        delta: Union[np.timedelta64, int] = np.timedelta64(n, freq)
-        if tz is not None:
-            grid_tz = _get_grid_tz(all_times, freq)
-    else:
-        delta = freq
-    times_by_id = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
-    explicit_utc_start = grid_tz == "UTC" and isinstance(start, pd.Timestamp)
-    grid_start = (
-        _align_start_to_utc(start, freq, delta, times_by_id["min"].min())
-        if explicit_utc_start
-        else start
-    )
-    starts = _determine_bound(grid_start, freq, times_by_id, "min", grid_tz)
-    ends = _determine_bound(end, freq, times_by_id, "max", grid_tz)
-    if (starts > ends).any():
-        raise ValueError(_EMPTY_SERIES_MSG)
-    ranges = [np.arange(start, end, delta) for start, end in zip(starts, ends + 1)]
-    times = np.hstack(ranges)
-    uids = np.repeat(times_by_id.index, [r.size for r in ranges])
-    if isinstance(freq, str):
-        if isinstance(offset.base, pd.offsets.BusinessDay):
-            # data was generated daily, we need to keep only business days
-            bdays = np.is_busday(times)
-            uids = uids[bdays]
-            times = times[bdays]
-        times = pd.Index(times.astype("datetime64[ns]", copy=False))
-        # match the times produced by resample on DST transitions at midnight
-        first_time = _to_wall_time(all_times[0], grid_tz)
-        truncated = pd.Timestamp(
-            first_time.to_datetime64().astype(f"datetime64[{freq}]")
-        )
-        truncated = truncated.tz_localize(
-            grid_tz, ambiguous=True, nonexistent="shift_forward"
-        )
-        if first_time != truncated.tz_localize(None):
-            times += offset.base
-        if tz is not None:
-            # localizing is slow with DST and the series share most of their times
-            localize_unique = grid_tz is tz and str(tz) != "UTC"
-            if localize_unique:
-                codes, times = pd.factorize(times)
-            times = times.tz_localize(
-                grid_tz,
-                ambiguous=np.ones(times.size, dtype=bool),
-                nonexistent="shift_forward",
-            ).tz_convert(tz)
-            if localize_unique:
-                times = times.take(codes)
-            if explicit_utc_start:
-                keep = times >= start
-                uids = uids[keep]
-                times = times[keep]
-                if pd.unique(uids).size < times_by_id.shape[0]:
-                    raise ValueError(_EMPTY_SERIES_MSG)
+        unit, n = _offset_unit(offset)
+        if unit in _FIXED_UNITS:
+            uids, times = _fixed_grid(
+                times_by_id, start, end, pd.Timedelta(offset).value
+            )
+        else:
+            uids, times = _calendar_grid(
+                times_by_id, all_times, start, end, offset, unit, n
+            )
     return pd.DataFrame(
         {
             id_col: uids,
