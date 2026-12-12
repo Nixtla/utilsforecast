@@ -7,7 +7,6 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from conftest import assert_raises_with_message
-from packaging.version import Version
 from polars import Series as pl_Series
 
 import utilsforecast.processing as ufp
@@ -526,13 +525,6 @@ _PYARROW_DATES = [
     (None, "s", "date32[pyarrow]"),
     (None, "s", "date64[pyarrow]"),
 ]
-_skip_pandas_lt_2 = pytest.mark.skipif(
-    Version(pd.__version__) < Version("2.0"),
-    reason="pyarrow dates are only supported on pandas>=2",
-)
-
-
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 @pytest.mark.parametrize("freq", ["D", "h", "W", "ME", "MS", "QS"])
 @pytest.mark.parametrize("n", [2, np.array([1, 0, 3, -2, 1])])
@@ -552,7 +544,6 @@ def test_offset_times_pyarrow(tz, unit, dtype, freq, n, container):
         pd.testing.assert_index_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 @pytest.mark.parametrize("freq", ["D", "h", "W", "ME", "MS", "QS"])
 def test_time_ranges_pyarrow(tz, unit, dtype, freq):
@@ -567,7 +558,6 @@ def test_time_ranges_pyarrow(tz, unit, dtype, freq):
     pd.testing.assert_series_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize(
     "freq",
     [
@@ -590,7 +580,6 @@ def test_offset_times_pyarrow_dates_sub_daily(freq, n, dtype):
         time_ranges(dates, freq, 2)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_offset_times_pyarrow_with_nulls(tz, unit, dtype):
     times = _PA_TIMES.tz_localize(tz).as_unit(unit)
@@ -603,7 +592,6 @@ def test_offset_times_pyarrow_with_nulls(tz, unit, dtype):
     assert res.isna().tolist() == [False, False, True, True] + [False] * 6
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
 @pytest.mark.parametrize("container", [pd.Series, pd.Index])
 def test_offset_times_pyarrow_tz_aware_around_dst(unit, container):
@@ -622,7 +610,6 @@ def test_offset_times_pyarrow_tz_aware_around_dst(unit, container):
             pd.testing.assert_index_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 def test_offset_times_pyarrow_date64_not_at_midnight():
     dates = pd.Series(
         pa.array([86_400_000 + 500], pa.date64()), dtype="date64[pyarrow]"
@@ -634,7 +621,6 @@ def test_offset_times_pyarrow_date64_not_at_midnight():
         time_ranges(dates, "D", 2)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_time_ranges_pyarrow_zero_periods(tz, unit, dtype):
     starts = pd.Series(_PA_TIMES.tz_localize(tz).as_unit(unit)).astype(dtype)
@@ -642,14 +628,12 @@ def test_time_ranges_pyarrow_zero_periods(tz, unit, dtype):
     pd.testing.assert_series_equal(res, pd.Series([], dtype=starts.dtype))
 
 
-@_skip_pandas_lt_2
 def test_time_ranges_pyarrow_int_freq():
     starts = pd.Series(_PA_TIMES).astype("date32[pyarrow]")
     with pytest.raises(ValueError, match=r"data type: 'date32\[day\]\[pyarrow\]'"):
         time_ranges(starts, 1, 2)
 
 
-@_skip_pandas_lt_2
 def test_offset_times_pyarrow_dates_whole_days():
     dates = pd.Series(_PA_TIMES).astype("date32[pyarrow]")
     res = offset_times(dates, "h", 48)
@@ -657,7 +641,6 @@ def test_offset_times_pyarrow_dates_whole_days():
     pd.testing.assert_series_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz", [None, "America/New_York"])
 def test_offset_times_pyarrow_finer_freq(tz):
     times = pd.Series(_PA_TIMES.tz_localize(tz).as_unit("ms"))
@@ -673,7 +656,6 @@ def test_offset_times_pyarrow_finer_freq(tz):
     pd.testing.assert_series_equal(res, expected.astype(res.dtype))
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_make_future_dataframe_pyarrow(tz, unit, dtype):
     times = _PA_TIMES.tz_localize(tz).as_unit(unit)
@@ -684,7 +666,6 @@ def test_make_future_dataframe_pyarrow(tz, unit, dtype):
     pd.testing.assert_frame_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_backtest_splits_pyarrow(tz, unit, dtype):
     times = _PA_TIMES.tz_localize(tz).as_unit(unit)

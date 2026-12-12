@@ -1,8 +1,10 @@
+import inspect
 import sys
 from functools import partial
 from itertools import product
-from packaging.version import Version
+from typing import Dict, List
 
+import dask
 import dask.dataframe as dd
 import fugue.api as fa
 import narwhals.stable.v2 as nw
@@ -11,10 +13,9 @@ import pandas as pd
 import polars as pl
 import polars.testing
 import pytest
-from pyspark.sql import SparkSession
 from dask.distributed import Client
-from fugue_dask import DaskExecutionEngine
-import dask
+from packaging.version import Version
+from pyspark.sql import SparkSession
 
 import utilsforecast.processing as ufp
 from utilsforecast.data import generate_series
@@ -75,7 +76,9 @@ def setup_metrics():
     ]
 
 
-def generate_cv_series(n_series=5, n_models=2, level=None, n_cutoffs=3, engine="pandas", seed=0):
+def generate_cv_series(
+    n_series=5, n_models=2, level=None, n_cutoffs=3, engine="pandas", seed=0
+):
     """Generate cross-validation data with multiple cutoff dates.
 
     Uses utilsforecast.data.generate_series and utilsforecast.processing.backtest_splits
@@ -97,7 +100,6 @@ def generate_cv_series(n_series=5, n_models=2, level=None, n_cutoffs=3, engine="
     """
     from utilsforecast.data import generate_series
     from utilsforecast.processing import backtest_splits
-    import utilsforecast.processing as ufp
 
     rng = np.random.RandomState(seed)
 
@@ -119,7 +121,7 @@ def generate_cv_series(n_series=5, n_models=2, level=None, n_cutoffs=3, engine="
         max_length=max_length,
         equal_ends=True,  # All series end at the same time for CV
         engine=engine,
-        seed=seed
+        seed=seed,
     )
 
     # Perform cross-validation splits
@@ -152,7 +154,9 @@ def generate_cv_series(n_series=5, n_models=2, level=None, n_cutoffs=3, engine="
         if level:
             for model_idx in range(n_models):
                 # Get model predictions as numpy array
-                model_preds = nw.from_native(valid_with_cutoff)[f"model{model_idx}"].to_numpy()
+                model_preds = nw.from_native(valid_with_cutoff)[
+                    f"model{model_idx}"
+                ].to_numpy()
                 for lv in level:
                     lv_rands = 0.5 * rng.rand(len(model_preds)) * lv / 100
                     lo_preds = model_preds * (1 - lv_rands)
@@ -217,6 +221,28 @@ def test_evaluate(setup_series, setup_models, setup_metrics):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_cutoff_col_with_plain_metric(engine):
+    series = generate_series(3, n_models=1, engine="pandas")
+    df = pd.concat(
+        [
+            series.assign(cutoff=pd.Timestamp("2000-01-05") + pd.Timedelta(days=i))
+            for i in range(2)
+        ],
+        ignore_index=True,
+    )
+    renamed = df.rename(columns={"cutoff": "fold"})
+    if engine == "polars":
+        df, renamed = pl.from_pandas(df), pl.from_pandas(renamed)
+    expected = evaluate(df, [mae])
+    result = evaluate(renamed, [mae], cutoff_col="fold")
+    result = nw.from_native(result).rename({"fold": "cutoff"}).to_native()
+    if engine == "pandas":
+        pd.testing.assert_frame_equal(result, expected)
+    else:
+        pl.testing.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_evaluate_weighted_mean(engine):
     df = pd.DataFrame(
         {
@@ -256,15 +282,12 @@ def test_evaluate_weighted_mean_excludes_missing_metric_values(engine):
         result = nw.from_native(
             mse(df=df, models=models, id_col=id_col, target_col=target_col)
         )
-        return (
-            result.with_columns(
-                nw.when(nw.col(id_col) == "a")
-                .then(float("nan"))
-                .otherwise(nw.col("model"))
-                .alias("model")
-            )
-            .to_native()
-        )
+        return result.with_columns(
+            nw.when(nw.col(id_col) == "a")
+            .then(float("nan"))
+            .otherwise(nw.col("model"))
+            .alias("model")
+        ).to_native()
 
     def metric_all_missing(df, models, id_col="unique_id", target_col="y"):
         result = nw.from_native(
@@ -321,15 +344,12 @@ def test_evaluate_weighted_mean_uses_effective_denominator(engine):
         result = nw.from_native(
             mse(df=df, models=models, id_col=id_col, target_col=target_col)
         )
-        return (
-            result.with_columns(
-                nw.when(nw.col(id_col) == "b")
-                .then(float("nan"))
-                .otherwise(nw.col("model"))
-                .alias("model")
-            )
-            .to_native()
-        )
+        return result.with_columns(
+            nw.when(nw.col(id_col) == "b")
+            .then(float("nan"))
+            .otherwise(nw.col("model"))
+            .alias("model")
+        ).to_native()
 
     df = pd.DataFrame(
         {
@@ -660,21 +680,26 @@ def test_losses_match_reference_implementation(setup_series, setup_models):
     reason="does not work on pandas >= 3.0",
 )
 def test_distributed_evaluate(setup_series):
+    import test_loss_spec
+    from pyspark import cloudpickle
+
+    # spark workers cannot import test modules: ship the test losses by value
+    cloudpickle.register_pickle_by_value(test_loss_spec)
     level = [80, 95]
     spark = SparkSession.builder.getOrCreate()
     spark.sparkContext.setLogLevel("FATAL")
 
     # Use processes=False to avoid deadlocks in CI
-    client = Client(processes=False)
-    engine = DaskExecutionEngine(client)
-    
+    Client(processes=False)
+
     dask.config.set({"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"})
     dask_df = dd.from_pandas(setup_series, npartitions=2)
     spark_df = spark.createDataFrame(setup_series).repartition(2)
     for distributed_df, use_train in product([dask_df, spark_df], [True, False]):
-        distr_metrics = [rmse, mae]
+        distr_metrics = [rmse, mae, _abs_error]
         if use_train:
             distr_metrics.append(partial(mase, seasonality=7))
+            distr_metrics.append(partial(_mase, seasonality=7))
             local_train = setup_series
             distr_train = distributed_df
         else:
@@ -706,7 +731,9 @@ def test_distributed_evaluate(setup_series):
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_losses_with_cutoff(engine):
     """Test basic losses (no train_df required) with cross-validation cutoff column."""
-    cv_df, train_df = generate_cv_series(n_series=5, n_models=2, n_cutoffs=3, engine=engine, seed=42)
+    cv_df, train_df = generate_cv_series(
+        n_series=5, n_models=2, n_cutoffs=3, engine=engine, seed=42
+    )
     models = ["model0", "model1"]
 
     # Test each basic loss function directly
@@ -755,14 +782,13 @@ def test_losses_with_cutoff(engine):
     loss_results = {}
 
     for loss_name, loss_fn in losses:
-
         test_models = ["model1"] if loss_name == "rmae" else models
         result = loss_fn(
             df=cv_df,
             models=test_models,
             id_col="unique_id",
             target_col="y",
-            cutoff_col="cutoff"
+            cutoff_col="cutoff",
         )
 
         # Store result for later comparison
@@ -776,15 +802,21 @@ def test_losses_with_cutoff(engine):
         )
 
         # Verify cutoff column is present
-        assert "cutoff" in result_nw.columns, f"{loss_name}: cutoff column missing from result"
+        assert "cutoff" in result_nw.columns, (
+            f"{loss_name}: cutoff column missing from result"
+        )
 
         # Verify models columns are present
         for model in test_models:
-            assert model in result_nw.columns, f"{loss_name}: {model} column missing from result"
+            assert model in result_nw.columns, (
+                f"{loss_name}: {model} column missing from result"
+            )
 
         # Verify no NaN values
         for model in test_models:
-            assert result_nw[model].null_count() == 0, f"{loss_name}: NaN values in {model}"
+            assert result_nw[model].null_count() == 0, (
+                f"{loss_name}: NaN values in {model}"
+            )
     # Test via evaluate() function with all basic losses
     all_metrics = [loss_fn for _, loss_fn in losses_eval]
     evaluation = evaluate(
@@ -792,7 +824,7 @@ def test_losses_with_cutoff(engine):
         metrics=all_metrics,
         models=models,
         cutoff_col="cutoff",
-        train_df = train_df
+        train_df=train_df,
     )
 
     eval_nw = nw.from_native(evaluation)
@@ -854,11 +886,13 @@ def test_quantile_losses_with_cutoff(engine):
                 q=q,
                 id_col="unique_id",
                 target_col="y",
-                cutoff_col="cutoff"
+                cutoff_col="cutoff",
             )
 
             result_nw = nw.from_native(result)
-            assert result_nw.shape[0] == expected_rows, f"quantile_loss: Expected {expected_rows} rows"
+            assert result_nw.shape[0] == expected_rows, (
+                f"quantile_loss: Expected {expected_rows} rows"
+            )
             assert "cutoff" in result_nw.columns, "quantile_loss: cutoff column missing"
 
     # Test scaled_quantile_loss
@@ -874,12 +908,16 @@ def test_quantile_losses_with_cutoff(engine):
                 q=q,
                 id_col="unique_id",
                 target_col="y",
-                cutoff_col="cutoff"
+                cutoff_col="cutoff",
             )
 
             result_nw = nw.from_native(result)
-            assert result_nw.shape[0] == expected_rows, f"scaled_quantile_loss: Expected {expected_rows} rows"
-            assert "cutoff" in result_nw.columns, "scaled_quantile_loss: cutoff column missing"
+            assert result_nw.shape[0] == expected_rows, (
+                f"scaled_quantile_loss: Expected {expected_rows} rows"
+            )
+            assert "cutoff" in result_nw.columns, (
+                "scaled_quantile_loss: cutoff column missing"
+            )
 
     # Test coverage
     for lv in level:
@@ -889,11 +927,13 @@ def test_quantile_losses_with_cutoff(engine):
             level=lv,
             id_col="unique_id",
             target_col="y",
-            cutoff_col="cutoff"
+            cutoff_col="cutoff",
         )
 
         result_nw = nw.from_native(result)
-        assert result_nw.shape[0] == expected_rows, f"coverage: Expected {expected_rows} rows"
+        assert result_nw.shape[0] == expected_rows, (
+            f"coverage: Expected {expected_rows} rows"
+        )
         assert "cutoff" in result_nw.columns, "coverage: cutoff column missing"
 
     # Test calibration
@@ -906,11 +946,13 @@ def test_quantile_losses_with_cutoff(engine):
                 models=model_dict,
                 id_col="unique_id",
                 target_col="y",
-                cutoff_col="cutoff"
+                cutoff_col="cutoff",
             )
 
             result_nw = nw.from_native(result)
-            assert result_nw.shape[0] == expected_rows, f"calibration: Expected {expected_rows} rows"
+            assert result_nw.shape[0] == expected_rows, (
+                f"calibration: Expected {expected_rows} rows"
+            )
             assert "cutoff" in result_nw.columns, "calibration: cutoff column missing"
 
     # Test mqloss with sorted quantiles first to establish baseline
@@ -938,7 +980,7 @@ def test_quantile_losses_with_cutoff(engine):
         quantiles=quantiles_sorted,
         id_col="unique_id",
         target_col="y",
-        cutoff_col="cutoff"
+        cutoff_col="cutoff",
     )
 
     # Now test with UNSORTED quantiles but same predictions in shuffled order
@@ -960,14 +1002,16 @@ def test_quantile_losses_with_cutoff(engine):
         quantiles=quantiles_unsorted,
         id_col="unique_id",
         target_col="y",
-        cutoff_col="cutoff"
+        cutoff_col="cutoff",
     )
 
     # Results should be identical regardless of quantile order
     result_sorted_nw = nw.from_native(result_sorted)
     result_unsorted_nw = nw.from_native(result_unsorted)
 
-    assert result_sorted_nw.shape[0] == expected_rows, f"mqloss: Expected {expected_rows} rows"
+    assert result_sorted_nw.shape[0] == expected_rows, (
+        f"mqloss: Expected {expected_rows} rows"
+    )
     assert "cutoff" in result_sorted_nw.columns, "mqloss: cutoff column missing"
 
     # Sort both results by id and cutoff to ensure same row order for comparison
@@ -979,8 +1023,9 @@ def test_quantile_losses_with_cutoff(engine):
         sorted_vals = result_sorted_nw[model].to_numpy()
         unsorted_vals = result_unsorted_nw[model].to_numpy()
         np.testing.assert_allclose(
-            sorted_vals, unsorted_vals,
-            err_msg=f"mqloss results differ for {model} with sorted vs unsorted quantiles"
+            sorted_vals,
+            unsorted_vals,
+            err_msg=f"mqloss results differ for {model} with sorted vs unsorted quantiles",
         )
 
     # Test scaled_mqloss (uses sorted quantiles)
@@ -992,11 +1037,13 @@ def test_quantile_losses_with_cutoff(engine):
         train_df=train_df,
         id_col="unique_id",
         target_col="y",
-        cutoff_col="cutoff"
+        cutoff_col="cutoff",
     )
 
     result_nw = nw.from_native(result)
-    assert result_nw.shape[0] == expected_rows, f"scaled_mqloss: Expected {expected_rows} rows"
+    assert result_nw.shape[0] == expected_rows, (
+        f"scaled_mqloss: Expected {expected_rows} rows"
+    )
     assert "cutoff" in result_nw.columns, "scaled_mqloss: cutoff column missing"
 
     # Test scaled_crps (uses sorted quantiles)
@@ -1006,11 +1053,13 @@ def test_quantile_losses_with_cutoff(engine):
         quantiles=quantiles_sorted,
         id_col="unique_id",
         target_col="y",
-        cutoff_col="cutoff"
+        cutoff_col="cutoff",
     )
 
     result_nw = nw.from_native(result)
-    assert result_nw.shape[0] == expected_rows, f"scaled_crps: Expected {expected_rows} rows"
+    assert result_nw.shape[0] == expected_rows, (
+        f"scaled_crps: Expected {expected_rows} rows"
+    )
     assert "cutoff" in result_nw.columns, "scaled_crps: cutoff column missing"
 
     # Test via evaluate() function
@@ -1026,7 +1075,7 @@ def test_quantile_losses_with_cutoff(engine):
         models=models,
         train_df=train_df,
         level=level,
-        cutoff_col="cutoff"
+        cutoff_col="cutoff",
     )
 
     eval_nw = nw.from_native(evaluation)
@@ -1056,7 +1105,7 @@ def test_multiple_cutoffs_consistency(engine):
             models=models,
             id_col="unique_id",
             target_col="y",
-            cutoff_col="cutoff"
+            cutoff_col="cutoff",
         )
 
         # Verify correct number of rows
@@ -1081,13 +1130,11 @@ def test_multiple_cutoffs_consistency(engine):
             )
 
     # Test that different cutoffs produce different results
-    cv_df, train_df = generate_cv_series(n_series=5, n_models=2, n_cutoffs=3, engine=engine, seed=42)
+    cv_df, train_df = generate_cv_series(
+        n_series=5, n_models=2, n_cutoffs=3, engine=engine, seed=42
+    )
     result = mae(
-        df=cv_df,
-        models=models,
-        id_col="unique_id",
-        target_col="y",
-        cutoff_col="cutoff"
+        df=cv_df, models=models, id_col="unique_id", target_col="y", cutoff_col="cutoff"
     )
 
     # Group by cutoff and compute mean using narwhals
@@ -1106,10 +1153,7 @@ def test_multiple_cutoffs_consistency(engine):
 
     # Test via evaluate() with aggregation
     evaluation = evaluate(
-        df=cv_df,
-        metrics=[mae, mse, rmse],
-        models=models,
-        cutoff_col="cutoff"
+        df=cv_df, metrics=[mae, mse, rmse], models=models, cutoff_col="cutoff"
     )
 
     eval_nw = nw.from_native(evaluation)
@@ -1118,11 +1162,7 @@ def test_multiple_cutoffs_consistency(engine):
 
     # Test with aggregation - cutoff should still be preserved
     evaluation_agg = evaluate(
-        df=cv_df,
-        metrics=[mae],
-        models=models,
-        cutoff_col="cutoff",
-        agg_fn="mean"
+        df=cv_df, metrics=[mae], models=models, cutoff_col="cutoff", agg_fn="mean"
     )
 
     eval_agg_nw = nw.from_native(evaluation_agg)
@@ -1150,7 +1190,9 @@ def test_cutoff_aggregation_equivalence(engine):
     Note: RMSE does not have the equivalence property because sqrt is non-linear.
     """
     # Generate CV data with multiple cutoffs
-    cv_df, train_df = generate_cv_series(n_series=5, n_models=2, n_cutoffs=3, engine=engine)
+    cv_df, train_df = generate_cv_series(
+        n_series=5, n_models=2, n_cutoffs=3, engine=engine
+    )
     models = ["model0", "model1"]
 
     # ========== Test Non-Scaled Metrics ==========
@@ -1178,10 +1220,7 @@ def test_cutoff_aggregation_equivalence(engine):
         # This aggregates over all forecasts as if it's one big evaluation
         cv_df_no_cutoff = ufp.drop_columns(cv_df, "cutoff")
         eval_no_cutoff = metric(
-            df=cv_df_no_cutoff,
-            models=models,
-            id_col="unique_id",
-            target_col="y"
+            df=cv_df_no_cutoff, models=models, id_col="unique_id", target_col="y"
         )
         eval_no_cutoff_nw = nw.from_native(eval_no_cutoff)
 
@@ -1198,22 +1237,20 @@ def test_cutoff_aggregation_equivalence(engine):
             models=models,
             id_col="unique_id",
             target_col="y",
-            cutoff_col="cutoff"
+            cutoff_col="cutoff",
         )
         eval_with_cutoff_nw = nw.from_native(eval_with_cutoff)
 
         # Manually compute aggregation across cutoffs for each series
         if agg_type == "mean":
             eval_aggregated = (
-                eval_with_cutoff_nw
-                .group_by("unique_id")
+                eval_with_cutoff_nw.group_by("unique_id")
                 .agg([nw.col(m).mean().alias(m) for m in models])
                 .sort("unique_id")
             )
         else:  # agg_type == "sum"
             eval_aggregated = (
-                eval_with_cutoff_nw
-                .group_by("unique_id")
+                eval_with_cutoff_nw.group_by("unique_id")
                 .agg([nw.col(m).sum().alias(m) for m in models])
                 .sort("unique_id")
             )
@@ -1249,7 +1286,8 @@ def test_cutoff_aggregation_equivalence(engine):
         ("rmsse", partial(rmsse, seasonality=7)),
         ("spis", spis),
         # Other non equivalent metrics
-        ("nd", nd),  # nd uses ratio-of-sums: sum(|errors|) / sum(|y|), not mean aggregation
+        # nd uses ratio-of-sums: sum(|errors|) / sum(|y|), not mean aggregation
+        ("nd", nd),
     ]
 
     for metric_name, metric_fn in non_equivalent_metrics:
@@ -1261,10 +1299,7 @@ def test_cutoff_aggregation_equivalence(engine):
         # nd doesn't require train_df, other metrics do
         if metric_name == "nd":
             eval_no_cutoff = metric_fn(
-                df=cv_df_no_cutoff,
-                models=models,
-                id_col="unique_id",
-                target_col="y"
+                df=cv_df_no_cutoff, models=models, id_col="unique_id", target_col="y"
             )
         else:
             eval_no_cutoff = metric_fn(
@@ -1272,7 +1307,7 @@ def test_cutoff_aggregation_equivalence(engine):
                 models=models,
                 id_col="unique_id",
                 target_col="y",
-                train_df=train_df_no_cutoff
+                train_df=train_df_no_cutoff,
             )
         eval_no_cutoff_nw = nw.from_native(eval_no_cutoff)
 
@@ -1283,7 +1318,7 @@ def test_cutoff_aggregation_equivalence(engine):
                 models=models,
                 id_col="unique_id",
                 target_col="y",
-                cutoff_col="cutoff"
+                cutoff_col="cutoff",
             )
         else:
             eval_with_cutoff = metric_fn(
@@ -1292,14 +1327,13 @@ def test_cutoff_aggregation_equivalence(engine):
                 id_col="unique_id",
                 target_col="y",
                 train_df=train_df,
-                cutoff_col="cutoff"
+                cutoff_col="cutoff",
             )
         eval_with_cutoff_nw = nw.from_native(eval_with_cutoff)
 
         # Manually compute mean across cutoffs for each series
         eval_averaged = (
-            eval_with_cutoff_nw
-            .group_by("unique_id")
+            eval_with_cutoff_nw.group_by("unique_id")
             .agg([nw.col(m).mean().alias(m) for m in models])
             .sort("unique_id")
         )
@@ -1313,7 +1347,9 @@ def test_cutoff_aggregation_equivalence(engine):
             averaged_values = eval_averaged[model].to_numpy()
 
             # Check that they are NOT approximately equal (should differ significantly)
-            are_different = not np.allclose(no_cutoff_values, averaged_values, rtol=1e-5)
+            are_different = not np.allclose(
+                no_cutoff_values, averaged_values, rtol=1e-5
+            )
             assert are_different, (
                 f"{metric_name} ({model}): Scaled metric should produce DIFFERENT results "
                 f"when dropping cutoff vs keeping cutoff then averaging.\n"
@@ -1321,12 +1357,15 @@ def test_cutoff_aggregation_equivalence(engine):
                 f"Eval-then-average: {averaged_values}"
             )
 
+
 # ========================================
 # ParetoFrontier Tests
 # ========================================
 
+
 def test_pareto_frontier_is_dominated():
     from utilsforecast.model_selection import ParetoFrontier
+
     A = np.array([1.0, 1.0])
     B = np.array([0.5, 0.5])
     C = np.array([1.0, 0.5])
@@ -1336,10 +1375,10 @@ def test_pareto_frontier_is_dominated():
     directions = np.array([1.0, 1.0])  # minimize both
     result = ParetoFrontier.is_dominated(data, directions)
 
-    assert result[0]       # A is dominated by B
-    assert not result[1]   # B is not dominated by anything
-    assert result[2]       # C is dominated by B (equal mae, better rmse)
-    assert result[3]       # D is dominated by A, B, C
+    assert result[0]  # A is dominated by B
+    assert not result[1]  # B is not dominated by anything
+    assert result[2]  # C is dominated by B (equal mae, better rmse)
+    assert result[3]  # D is dominated by A, B, C
 
     # Maximize first, minimize second: A and B do not dominate each other
     directions_mixed = np.array([-1.0, 1.0])
@@ -1350,25 +1389,28 @@ def test_pareto_frontier_is_dominated():
 
 def test_pareto_frontier_evaluate_output():
     from utilsforecast.model_selection import ParetoFrontier
+
     # Output of evaluate(agg_fn="mean")
     # models are columns, metrics are rows
-    df = pd.DataFrame({
-        "metric": ["rmse", "mae"],
-        "model1": [1.0, 1.0], # optimal
-        "model2": [1.5, 1.5], # dominated by model1
-        "model3": [0.8, 1.5], # optimal (better rmse than model1)
-    })
-    
+    df = pd.DataFrame(
+        {
+            "metric": ["rmse", "mae"],
+            "model1": [1.0, 1.0],  # optimal
+            "model2": [1.5, 1.5],  # dominated by model1
+            "model3": [0.8, 1.5],  # optimal (better rmse than model1)
+        }
+    )
+
     pareto_df = ParetoFrontier.find_non_dominated(df)
-    
+
     # model1 and model3 are non-dominated
     assert "model1" in pareto_df.columns
     assert "model3" in pareto_df.columns
     assert "model2" not in pareto_df.columns
     assert "metric" in pareto_df.columns
-    
-    assert pareto_df.shape == (2, 3) # metric + 2 models
-    
+
+    assert pareto_df.shape == (2, 3)  # metric + 2 models
+
     # test maximization
     pareto_df_max = ParetoFrontier.find_non_dominated(df, maximization=["rmse"])
     # If we maximize rmse, model2 has 1.5, model3 has 0.8, model1 has 1.0
@@ -1386,13 +1428,16 @@ def test_pareto_frontier_evaluate_output():
 
 def test_pareto_frontier_fallback_format():
     from utilsforecast.model_selection import ParetoFrontier
+
     # Rows are models, columns are metrics
-    df = pd.DataFrame({
-        "model": ["model1", "model2", "model3"],
-        "rmse": [1.0, 1.5, 0.8],
-        "mae": [1.0, 1.5, 1.5]
-    })
-    
+    df = pd.DataFrame(
+        {
+            "model": ["model1", "model2", "model3"],
+            "rmse": [1.0, 1.5, 0.8],
+            "mae": [1.0, 1.5, 1.5],
+        }
+    )
+
     pareto_df = ParetoFrontier.find_non_dominated(df, metrics=["rmse", "mae"])
     # model1 (1.0, 1.0) and model3 (0.8, 1.5) are optimal
     assert len(pareto_df) == 2
@@ -1400,16 +1445,21 @@ def test_pareto_frontier_fallback_format():
     assert "model3" in pareto_df["model"].values
     assert "model2" not in pareto_df["model"].values
 
+
 def test_pareto_frontier_polars():
-    from utilsforecast.model_selection import ParetoFrontier
     import polars as pl
-    df = pl.DataFrame({
-        "metric": ["rmse", "mae"],
-        "model1": [1.0, 1.0],
-        "model2": [1.5, 1.5],
-        "model3": [0.8, 1.5],
-    })
-    
+
+    from utilsforecast.model_selection import ParetoFrontier
+
+    df = pl.DataFrame(
+        {
+            "metric": ["rmse", "mae"],
+            "model1": [1.0, 1.0],
+            "model2": [1.5, 1.5],
+            "model3": [0.8, 1.5],
+        }
+    )
+
     pareto_df = ParetoFrontier.find_non_dominated(df)
     assert isinstance(pareto_df, pl.DataFrame)
     assert "model1" in pareto_df.columns
@@ -1419,18 +1469,23 @@ def test_pareto_frontier_polars():
 
 def test_plot_pareto_2d():
     import matplotlib
+
     matplotlib.use("Agg")
     from utilsforecast.model_selection import ParetoFrontier
-    df = pd.DataFrame({
-        "metric": ["rmse", "mae", "mape"],
-        "model1": [1.0, 1.0, 0.1],
-        "model2": [1.5, 1.5, 0.2],
-        "model3": [0.8, 1.5, 0.15],
-    })
+
+    df = pd.DataFrame(
+        {
+            "metric": ["rmse", "mae", "mape"],
+            "model1": [1.0, 1.0, 0.1],
+            "model2": [1.5, 1.5, 0.2],
+            "model3": [0.8, 1.5, 0.15],
+        }
+    )
 
     ax = ParetoFrontier.plot_pareto_2d(df, metric_x="rmse", metric_y="mae")
     assert ax is not None
     import matplotlib.pyplot as plt
+
     plt.close("all")
 
 
@@ -1438,17 +1493,22 @@ def test_plot_pareto_2d_no_model_column():
     # plot_pareto_2d should auto-assign numeric indices as model labels when
     # the input DataFrame has only metric columns and no "model" column.
     import matplotlib
+
     matplotlib.use("Agg")
     from utilsforecast.model_selection import ParetoFrontier
-    df = pd.DataFrame({
-        "rmse": [1.0, 1.5, 0.8],
-        "mae":  [1.0, 1.5, 1.5],
-    })
+
+    df = pd.DataFrame(
+        {
+            "rmse": [1.0, 1.5, 0.8],
+            "mae": [1.0, 1.5, 1.5],
+        }
+    )
 
     ax = ParetoFrontier.plot_pareto_2d(df, metric_x="rmse", metric_y="mae")
     assert ax is not None
 
     import matplotlib.pyplot as plt
+
     plt.close("all")
 
 
@@ -1456,17 +1516,209 @@ def test_plot_pareto_2d_polars():
     # plot_pareto_2d should return a valid axes object when given a polars
     # DataFrame in evaluate() output format (metric column, models as columns).
     import matplotlib
+
     matplotlib.use("Agg")
     from utilsforecast.model_selection import ParetoFrontier
-    df = pl.DataFrame({
-        "metric": ["rmse", "mae"],
-        "model1": [1.0, 1.0],
-        "model2": [1.5, 1.5],
-        "model3": [0.8, 1.5],
-    })
+
+    df = pl.DataFrame(
+        {
+            "metric": ["rmse", "mae"],
+            "model1": [1.0, 1.0],
+            "model2": [1.5, 1.5],
+            "model3": [0.8, 1.5],
+        }
+    )
 
     ax = ParetoFrontier.plot_pareto_2d(df, metric_x="rmse", metric_y="mae")
     assert ax is not None
 
     import matplotlib.pyplot as plt
+
     plt.close("all")
+
+
+# ========================================
+# Loss metrics
+# ========================================
+
+import warnings  # noqa: E402
+
+from test_loss_spec import _abs_error, _mase, _relx  # noqa: E402
+
+
+def _overlapping_cv(engine):
+    series = generate_series(3, n_models=2, level=[80, 95], engine="pandas")
+    folds = []
+    for cutoff in pd.to_datetime(["2000-02-01", "2000-02-02", "2000-02-03"]):
+        fold = series[series["ds"] > cutoff].groupby("unique_id", observed=True).head(4)
+        folds.append(fold.assign(cutoff=cutoff))
+    df = pd.concat(folds, ignore_index=True)
+    train = series.drop(columns=[c for c in series.columns if c.startswith("model")])
+    if engine == "polars":
+        df, train = pl.from_pandas(df), pl.from_pandas(train)
+    return df, train
+
+
+def test_evaluate_loss_without_train_raises(setup_series):
+    with pytest.raises(ValueError, match="require y_train"):
+        evaluate(setup_series, [partial(_mase, seasonality=7)])
+    train = setup_series[setup_series["unique_id"] != 0]
+    with pytest.raises(ValueError, match="missing from the train_df"):
+        evaluate(setup_series, [partial(_mase, seasonality=7)], train_df=train)
+
+
+def my_metric(df, models, id_col, target_col):
+    return mae(df, models, id_col, target_col)
+
+
+@pytest.mark.parametrize("fn", [my_metric, partial(my_metric)])
+def test_plain_function_runs_silently(setup_series, fn):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = evaluate(setup_series, [fn])
+    expected = evaluate(setup_series, [mae]).assign(metric="my_metric")
+    pd.testing.assert_frame_equal(res, expected)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evaluate(
+            setup_series,
+            [
+                mae,
+                partial(mase, seasonality=7),
+                partial(partial(rmae), baseline="model1"),
+                _abs_error,
+            ],
+            train_df=setup_series,
+        )
+
+
+def test_plain_partial_keywords_reach_var_kwargs(setup_series):
+    seen = {}
+
+    def kw_metric(df, models, id_col, target_col, **kw):
+        seen.update(kw)
+        return mae(df, models, id_col, target_col)
+
+    evaluate(setup_series, [partial(kw_metric, scale=2)])
+    assert seen == {"scale": 2}
+
+    def f(df, models, **kw):
+        assert kw["id_col"] == "unique_id" and kw["target_col"] == "y"
+        return mae(df, models, kw["id_col"], kw["target_col"])
+
+    evaluate(setup_series, [f])
+    evaluate(setup_series, [partial(f, foo=2)])
+
+
+@pytest.mark.parametrize("ann", [dict[str, str], Dict[str, str]])
+def test_plain_dict_models_requires_level(setup_series, ann):
+    def f(df, models, id_col, target_col):  # noqa: ARG001
+        return df
+
+    f.__annotations__["models"] = ann
+    with pytest.raises(ValueError, match="require setting `level`"):
+        evaluate(setup_series, [f])
+
+
+def test_plain_dict_of_lists_with_quantiles_is_quantiles():
+    from utilsforecast.evaluation import _infer_meta  # noqa: PLC0415
+
+    def f(df, models: Dict[str, List[str]], quantiles, id_col, target_col): ...
+
+    assert _infer_meta(inspect.signature(f).parameters).input_kind == "quantiles"
+
+
+def test_loss_baseline_default_in_name(setup_series):
+    res = evaluate(setup_series, [_relx])
+    assert set(res["metric"]) == {"_relx_m1"}
+
+
+def test_plain_required_baseline_raises(setup_series):
+    with pytest.raises(TypeError, match="baseline"):
+        evaluate(setup_series, [rmae])
+
+
+@pytest.mark.parametrize(
+    "metric, match",
+    [
+        (partial(_abs_error, bogus=1), "bogus"),
+        (_mase, "seasonality"),
+        (partial(_abs_error, ["model1"]), "keywords"),
+        (partial(mase, 7), "keywords"),
+    ],
+)
+def test_evaluate_checks_loss_params(metric, match):
+    df, train = _overlapping_cv("pandas")
+    with pytest.raises(TypeError, match=match):
+        evaluate(df, [metric], train_df=train)
+
+
+def test_evaluate_metric_names(setup_series):
+    res = evaluate(setup_series, [coverage], level=[80, 95])
+    assert set(res["metric"]) == {"coverage_level80", "coverage_level95"}
+    res = evaluate(setup_series, [partial(rmae, baseline="model1")])
+    assert set(res["metric"]) == {"rmae_model1"}
+
+
+def _to_engine(df, engine):
+    return pl.from_pandas(df, nan_to_null=False) if engine == "polars" else df
+
+
+def _two_series(engine, y, model):
+    ids, ds = ["a", "a", "b", "b"], [1, 2, 1, 2]
+    df = pd.DataFrame({"unique_id": ids, "ds": ds, "y": y, "model": model})
+    return _to_engine(df, engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", ["mean", "weighted_mean"])
+def test_evaluate_agg_skipna(engine, agg_fn):
+    def nan_metric(df, models, id_col="unique_id", target_col="y"):
+        res = mae(df, models, id_col, target_col)
+        return ufp.assign_columns(res, "model", [float("nan"), 1.0])
+
+    # every y of serie "a" is 0, so its mape is missing
+    df = _two_series(engine, [0.0, 0.0, 2.0, 4.0], 1.0)
+    weights = pd.DataFrame({"unique_id": ["a", "b"], "weight": [1.0, 2.0]})
+    weights = _to_engine(weights, engine) if agg_fn == "weighted_mean" else None
+    kwargs = dict(agg_fn=agg_fn, weights=weights)
+    default = nw.from_native(evaluate(df, [mape], **kwargs))
+    np.testing.assert_allclose(default["model"].item(), np.mean([1 / 2, 3 / 4]))
+    strict = nw.from_native(evaluate(df, [mape], skipna=False, **kwargs))
+    assert strict["model"].is_null().all()
+    res = nw.from_native(evaluate(df, [nan_metric], **kwargs))
+    assert res["model"].item() == 1.0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_weights_auto_nan_target(engine):
+    df = _two_series(engine, [1.0, np.nan, 2.0, 4.0], [2.0, 2.0, 1.0, 1.0])
+    res = nw.from_native(evaluate(df, [mae], agg_fn="weighted_mean", weights="auto"))
+    # mae a=1 (NaN row skipped), weight 1; mae b=2, weight 6
+    np.testing.assert_allclose(res["model"].item(), (1 * 1 + 2 * 6) / 7)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_quantile_metric_names_rounded(engine):
+    series = generate_series(2, n_models=1, level=[7], engine=engine)
+    res = nw.from_native(evaluate(series, [quantile_loss], level=[7]))
+    assert res["metric"].unique().sort().to_list() == [
+        "quantile_loss_q0.465",
+        "quantile_loss_q0.535",
+    ]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", [None, "mean", "weighted_mean"])
+def test_evaluate_output_sorted_and_reset(engine, agg_fn):
+    keys = ["cutoff", "metric"] if agg_fn else ["unique_id", "cutoff", "metric"]
+    df, _ = generate_cv_series(n_series=3, engine=engine)
+    # reversed rows and metrics not in name order
+    df = nw.maybe_reset_index(nw.from_native(df)[::-1]).to_native()
+    weights = "auto" if agg_fn == "weighted_mean" else None
+    res = evaluate(df, [mse, mae, bias], agg_fn=agg_fn, weights=weights)
+    res_nw = nw.from_native(res)
+    assert res_nw.columns[: len(keys)] == keys
+    assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
+    if engine == "pandas":
+        assert res.index.equals(pd.RangeIndex(len(res)))

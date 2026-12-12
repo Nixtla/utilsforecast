@@ -52,7 +52,6 @@ from pandas.tseries.offsets import BaseOffset
 from utilsforecast.validation import (
     _is_dt_dtype,
     _is_int_dtype,
-    ensure_shallow_copy,
     validate_format,
 )
 
@@ -74,7 +73,6 @@ def to_numpy(df: DataFrame) -> np.ndarray:
         ]
         if cat_cols:
             df = df.copy(deep=False)
-            df = ensure_shallow_copy(df)
             for col in cat_cols:
                 df[col] = df[col].cat.codes
         df = df.to_numpy()
@@ -418,8 +416,6 @@ def horizontal_concat(dfs: List[DataFrame]) -> DataFrame:
 def copy_if_pandas(df: DataFrame, deep: bool = False) -> DataFrame:
     if isinstance(df, pd.DataFrame):
         df = df.copy(deep=deep)
-        if not deep:
-            df = ensure_shallow_copy(df)
     return df
 
 
