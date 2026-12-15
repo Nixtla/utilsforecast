@@ -359,7 +359,15 @@ def excess_volatility(
     def abs_y(p: Pair) -> nw.Expr:
         # null exactly where EV is, so an unscored pair drops out of the scale too
         assert p.y is not None
-        return nw.when(ev(p).is_finite()).then(p.y.abs())
+        # EV's per-quantile term is finite iff y, previous and current all are
+        scored = nw.any_horizontal(
+            *(
+                (b.is_finite() & u.is_finite()).fill_null(False)
+                for b, u in zip(p.previous, p.current)
+            ),
+            ignore_nulls=False,
+        )
+        return nw.when(p.y.is_finite().fill_null(False) & scored).then(p.y.abs())
 
     def combine(g):
         # sum of |y| over the serie's pairs, split evenly across its scored cutoffs

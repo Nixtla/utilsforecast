@@ -561,6 +561,81 @@ def test_excess_volatility_averages_present_quantiles(engine):
     assert revised(ev, engine, "m").item() == pytest.approx(1 / 10)
 
 
+@stability.quantiles(uses_target=True)
+def _ev_with_recomputed_mask(
+    df,
+    models,
+    quantiles,
+    id_col="unique_id",
+    time_col="ds",
+    target_col="y",
+    cutoff_col="cutoff",
+):
+    """sEV with the original abs_y, which rebuilt EV to find the scored pairs."""
+    from utilsforecast.forecast_stability._metrics import _pinball
+
+    qs = np.asarray(quantiles)
+
+    def ev(p):
+        per_q = [
+            _pinball(u, b, q) - _pinball(p.y, b, q) + _pinball(p.y, u, q)
+            for b, u, q in zip(p.previous, p.current, qs)
+        ]
+        present = [e.is_finite().fill_null(False) for e in per_q]
+        total = nw.sum_horizontal(
+            *(nw.when(ok).then(e) for e, ok in zip(per_q, present))
+        )
+        n = nw.sum_horizontal(*(ok.cast(nw.Int64) for ok in present))
+        return total / nw.when(n > 0).then(n)
+
+    def abs_y(p):
+        return nw.when(ev(p).is_finite()).then(p.y.abs())
+
+    def combine(g):
+        n_scored = (g.n > 0).cast(nw.Int64).sum().over(id_col)
+        scale = g["abs_y"].sum().over(id_col) / n_scored
+        return nw.when(scale != 0).then(g["ev"] / scale)
+
+    return StabilitySpec(rows={"ev": ev, "abs_y": abs_y}, agg="sum", combine=combine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_excess_volatility_mask_matches_recomputed_ev_mask(engine):
+    nan = np.nan
+    rows = []
+    # a: NaN target, NaN lo at one cutoff, and cutoff 3 missing (0, 1, 2, 4)
+    # b: clean; c: every target missing, so no pair is scored
+    for uid, cutoffs in [("a", [0, 1, 2, 4]), ("b", [0, 1, 2]), ("c", [0, 1, 2])]:
+        for c in cutoffs:
+            for k in range(1, 4):
+                ds = c + k
+                y = nan if (uid == "c" or (uid == "a" and ds == 3)) else 5.0 + ds
+                lo = nan if (uid == "a" and c == 1 and k == 1) else 4.0 + ds + c % 2
+                rows.append((uid, ds, c, y, lo, 6.0 + ds - 0.5 * c))
+    df = pd.DataFrame(rows, columns=["unique_id", "ds", "cutoff", "y", "lo", "hi"])
+    df = _engine(df, engine)
+    if engine == "polars":
+        # null instead of NaN on part of the data
+        df = df.with_columns(
+            pl.when(
+                (pl.col("unique_id") == "b")
+                & (pl.col("cutoff") == 1)
+                & (pl.col("ds") == 3)
+            )
+            .then(None)
+            .otherwise(pl.col("hi"))
+            .alias("hi")
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        new = fs.excess_volatility(df, M2, Q2)
+        old = _ev_with_recomputed_mask(df, M2, Q2)
+    new, old = (volatility_to_pandas(r, engine) for r in (new, old))
+    pd.testing.assert_frame_equal(new, old)
+    assert new.loc[new["unique_id"] == "c", "m"].isna().all()
+    assert new["m"].notna().any()
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_smqpc_scores_each_quantile_on_its_own_pairs(engine):
     df = _missing_quantile_df(engine)
