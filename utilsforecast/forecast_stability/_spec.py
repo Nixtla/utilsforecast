@@ -66,6 +66,9 @@ class StabilitySpec:
             `scale_origin` picks.
         scale_origin: `"previous"` (the older forecast's cutoff) or `"current"`
             (the newer one).
+        check: called once with the paired frame (columns as in
+            `_pair_consecutive`'s `pairs`) on eager input, to warn about the data;
+            skipped on lazy input.
     """
 
     rows: Union[RowFn, Dict[str, RowFn]]
@@ -73,6 +76,7 @@ class StabilitySpec:
     combine: Optional[Callable[[_Groups], nw.Expr]] = None
     scale: Optional[Callable[[ScaleContext], Any]] = None
     scale_origin: str = "previous"
+    check: Optional[Callable[[nw.DataFrame], None]] = None
 
     def __post_init__(self):
         if self.agg not in ("mean", "sum"):
@@ -200,6 +204,8 @@ def _run(spec: StabilitySpec, meta: StabilityMeta, args: Dict[str, Any]) -> Any:
     pairs, origins = _pair_consecutive(
         frame, pred_cols, target, id_col, time_col, cutoff_col
     )
+    if spec.check is not None and not lazy:
+        spec.check(pairs)
     group_cols = [cutoff_col, id_col]
     by_component = meta.input_kind == "quantiles"
     rows = spec.rows if isinstance(spec.rows, dict) else {"value": spec.rows}

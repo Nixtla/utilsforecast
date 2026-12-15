@@ -9,13 +9,12 @@ import numpy as np
 from narwhals.stable.v2.typing import IntoDataFrameT
 
 from ..losses._metrics import _abs_error, _pinball, _scaled, _squared_error
-from ..losses._spec import _clean, safe_div, seasonal_naive
+from ..losses._spec import safe_div, seasonal_naive
 from ._spec import (
     _PREV,
     Pair,
     StabilitySpec,
     _external_stacklevel,
-    _pair_consecutive,
     stability,
 )
 
@@ -195,18 +194,10 @@ def _warn_missing_quantiles(
     frame: nw.DataFrame,
     models: Dict[str, List[str]],
     qs: np.ndarray,
-    id_col: str,
-    time_col: str,
     target_col: str,
-    cutoff_col: str,
 ) -> None:
-    """Warn, per model, about the pairs sEV scores without some of `qs`."""
+    """Warn, per model, about the pairs of `frame` sEV scores without some of `qs`."""
     models = {m: list(cs) for m, cs in models.items() if len(cs) == len(qs)}
-    cols = list(dict.fromkeys(c for cs in models.values() for c in cs))
-    frame = _clean(frame, [target_col, *cols])
-    pairs, _ = _pair_consecutive(
-        frame, cols, [target_col], id_col, time_col, cutoff_col, checks=False
-    )
     exprs = []
     for i, cs in enumerate(models.values()):
         present = [
@@ -223,7 +214,7 @@ def _warn_missing_quantiles(
         ]
     if not exprs:
         return
-    totals = pairs.select(*exprs)
+    totals = frame.select(*exprs)
     counts = dict(zip(totals.columns, totals.row(0)))
     for i, model in enumerate(models):
         n = counts[f"{i}_pairs"]
@@ -289,11 +280,6 @@ def excess_volatility(
         [1] https://openreview.net/forum?id=dXdycy7WCX
     """
     qs = np.asarray(quantiles)
-    frame = nw.from_native(df)
-    if isinstance(frame, nw.DataFrame):  # lazy input is not read to check
-        _warn_missing_quantiles(
-            frame, models, qs, id_col, time_col, target_col, cutoff_col
-        )
 
     def ev(p: Pair) -> nw.Expr:
         # mean of EV over the quantiles both forecasts of the pair have
@@ -320,7 +306,12 @@ def excess_volatility(
         # a serie with no |y| to scale by has no defined sEV
         return safe_div(g["ev"], scale, None)
 
-    return StabilitySpec(rows={"ev": ev, "abs_y": abs_y}, agg="sum", combine=combine)
+    return StabilitySpec(
+        rows={"ev": ev, "abs_y": abs_y},
+        agg="sum",
+        combine=combine,
+        check=lambda pairs: _warn_missing_quantiles(pairs, models, qs, target_col),
+    )
 
 
 @stability.point()

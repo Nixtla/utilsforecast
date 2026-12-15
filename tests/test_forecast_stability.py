@@ -517,6 +517,23 @@ def _missing_quantile_df(engine, lo_d3=np.nan, hi_d3=13.0):
     return _engine(df, engine)
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_spec_check_gets_the_paired_frame_once_on_eager_input(engine):
+    seen = []
+
+    @stability.point()
+    def probe(df, models, id_col="unique_id", time_col="ds", cutoff_col="cutoff"):
+        return StabilitySpec(rows=lambda p: p.current - p.previous, check=seen.append)
+
+    df = _missing_quantile_df(engine)
+    probe(df, ["lo"])
+    assert len(seen) == 1 and isinstance(seen[0], nw.DataFrame)
+    assert "__ufs_prev_lo" in seen[0].columns
+    if engine == "polars":
+        probe(df.lazy(), ["lo"]).collect()
+        assert len(seen) == 1
+
+
 Q2, M2 = np.array([0.1, 0.9]), {"m": ["lo", "hi"]}
 
 
