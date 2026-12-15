@@ -511,3 +511,11 @@ def test_unparseable_pandas_freq_not_implemented():
     df = make("pandas", [("a", "2024-01-01"), ("a", "2024-01-03")])
     with pytest.raises(NotImplementedError, match="xyz"):
         fill_gaps(df, freq="xyz")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kw", [{"end": 200}, {"start": -200}], ids=["end_200", "start_-200"])
+def test_int_bound_outside_dtype_range(backend, kw):
+    df = make(backend, [("a", 1), ("a", 3)], int_dtype="int8")
+    with pytest.raises(ValueError, match="int8"):
+        fill_gaps(df, freq=1, **kw)

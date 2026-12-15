@@ -177,6 +177,16 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
 
     starts = _resolve_bound(start, "start", codes, values, n_series, unit=unit, tz=tz)
     ends = _resolve_bound(end, "end", codes, values, n_series, unit=unit, tz=tz)
+    if unit is None:
+        # the grid stays within the bounds, so in-range bounds can't overflow
+        dtype = np.asarray(times.head(0).to_numpy()).dtype
+        info = np.iinfo(dtype)
+        for which, bound, resolved in (("start", start, starts), ("end", end, ends)):
+            if not info.min <= resolved[0] <= min(info.max, _I8.max):
+                raise ValueError(
+                    f"`{which}` {bound!r} is outside the range of the time "
+                    f"column's type {dtype}."
+                )
     grid_codes, grid_times = build_grid(
         codes, values, step, unit=unit, tz=tz, starts=starts, ends=ends
     )
@@ -272,7 +282,14 @@ def fill_gaps(
 ) -> DFType:
     """Enforce start and end datetimes for dataframe.
 
-@@GRID@@    Input rows that aren't on the grid are dropped with a warning.
+    Each serie's grid starts from its own first timestamp and steps by `freq` in
+    both directions. Bounds only limit the range, they never shift the grid.
+    Hourly and finer frequencies are fixed durations. Daily and coarser ones
+    follow the calendar on the wall clock, at the time of day and day of the
+    month most of the serie's rows have. The anchor in `freq` (e.g. the 'SUN'
+    in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
+    a warning.
+    Input rows that aren't on the grid are dropped with a warning.
 
     Args:
         df (pandas or polars DataFrame): Input data
