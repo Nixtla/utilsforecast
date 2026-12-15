@@ -66,19 +66,32 @@ def _offset_unit(offset) -> tuple[str, int]:
     raise NotImplementedError(f"Unsupported frequency: {offset.freqstr}")
 
 
-def _get_grid_tz(times: pd.DatetimeIndex):
-    """Timezone where the times of day are most regular, 'UTC' if it isn't the column's."""
-    if str(times.tz) == "UTC":
-        return times.tz
-    unique = times.unique()
+def _uses_utc_grid(all_times: pd.DatetimeIndex, ids: pd.Series):
+    """Per serie, whether its times of day are more regular in UTC than in the column's timezone.
 
-    def irregularity(tz):
+    None when no serie is, which is the common case of a single local time of day."""
+    codes, unique = pd.factorize(all_times)
+
+    def time_of_day(tz):
         wall_times = _to_wall_time(unique, tz)
-        time_of_day = wall_times - wall_times.floor("D")
-        return time_of_day.nunique(), -(time_of_day == pd.Timedelta(0)).sum()
+        return (wall_times - wall_times.floor("D")).asi8
 
-    # min keeps the column's timezone on ties
-    return min([times.tz, "UTC"], key=irregularity)
+    local = time_of_day(all_times.tz)
+    utc = time_of_day("UTC")
+    if (local == local[0]).all() and (local[0] == 0 or utc.all()):
+        # one local time of day, UTC at best ties and has no more midnights
+        return None
+    tods = pd.DataFrame({"local": local[codes], "utc": utc[codes]})
+    # same grouping, so same order, as times_by_id
+    ids = ids.reset_index(drop=True)
+    irregularity = tods.groupby(ids, observed=True).nunique()
+    midnights = (tods == 0).groupby(ids, observed=True).sum()
+    # ties keep the column's timezone
+    uses_utc = (irregularity["utc"] < irregularity["local"]) | (
+        (irregularity["utc"] == irregularity["local"])
+        & (midnights["utc"] > midnights["local"])
+    )
+    return uses_utc.to_numpy() if uses_utc.any() else None
 
 
 def _align_start_to_utc(start) -> pd.Timestamp:
@@ -140,7 +153,59 @@ def _fixed_grid(times_by_id, start, end, step):
 def _calendar_grid(times_by_id, all_times, ids, start, end, offset, unit, n):
     """Periods in wall time, labelled like pandas and at each serie's time of day."""
     tz = all_times.tz
-    grid_tz = None if tz is None else _get_grid_tz(all_times)
+    global_min, global_max = times_by_id["min"].min(), times_by_id["max"].max()
+    grid = partial(
+        _calendar_grid_in_tz,
+        all_times=all_times,
+        ids=ids,
+        start=start,
+        end=end,
+        global_min=global_min,
+        global_max=global_max,
+        offset=offset,
+        unit=unit,
+        n=n,
+    )
+    uses_utc = None
+    if tz is not None and str(tz) != "UTC":
+        uses_utc = _uses_utc_grid(all_times, ids)
+    if uses_utc is None:
+        uids, times = grid(times_by_id, grid_tz=tz)
+    elif uses_utc.all():
+        uids, times = grid(times_by_id, grid_tz="UTC")
+    else:
+        local_uids, local_times = grid(times_by_id[~uses_utc], grid_tz=tz)
+        utc_uids, utc_times = grid(times_by_id[uses_utc], grid_tz="UTC")
+        uids = np.concatenate([local_uids, utc_uids])
+        times = local_times.append(utc_times)
+        # back to the order of the series, each one is in a single group
+        order = np.argsort(times_by_id.index.get_indexer(uids), kind="stable")
+        uids = uids[order]
+        times = times[order]
+    # a serie with another time of day can't go past the times in the data
+    keep = np.ones(times.size, dtype=bool)
+    if start == "global":
+        keep &= times >= global_min
+    if end == "global":
+        keep &= times <= global_max
+    return uids[keep], times[keep]
+
+
+def _calendar_grid_in_tz(
+    times_by_id,
+    all_times,
+    ids,
+    grid_tz,
+    start,
+    end,
+    global_min,
+    global_max,
+    offset,
+    unit,
+    n,
+):
+    """Grid of the series whose times of day follow grid_tz."""
+    tz = all_times.tz
     mins = _to_wall_time(pd.DatetimeIndex(times_by_id["min"]), grid_tz)
     maxs = _to_wall_time(pd.DatetimeIndex(times_by_id["max"]), grid_tz)
     days = mins.floor("D")
@@ -182,12 +247,16 @@ def _calendar_grid(times_by_id, all_times, ids, start, end, offset, unit, n):
 
     mins_period = period(mins)
     step = np.timedelta64(n, unit)
-    starts, ends = _snap(
-        _bound(grid_start, mins_period, "min", bound_period),
-        _bound(end, period(maxs), "max", bound_period),
-        mins_period,
-        step,
-    )
+    # global bounds are the extremes of all the series, not only of these
+    if start == "global":
+        starts = bound_period(global_min)
+    else:
+        starts = _bound(grid_start, mins_period, "min", bound_period)
+    if end == "global":
+        ends = bound_period(global_max)
+    else:
+        ends = _bound(end, period(maxs), "max", bound_period)
+    starts, ends = _snap(starts, ends, mins_period, step)
     uids, periods, sizes = _ranges(starts, ends, step, times_by_id.index)
     time_of_day = np.repeat(time_of_day.to_numpy(), sizes)
     if isinstance(offset.base, pd.offsets.BusinessDay):
@@ -221,14 +290,6 @@ def _calendar_grid(times_by_id, all_times, ids, start, end, offset, unit, n):
             times = times[keep]
             if pd.unique(uids).size < times_by_id.shape[0]:
                 raise ValueError(_EMPTY_SERIES_MSG)
-    # a serie with another time of day can't go past the times in the data
-    keep = np.ones(times.size, dtype=bool)
-    if start == "global":
-        keep &= times >= all_times.min()
-    if end == "global":
-        keep &= times <= all_times.max()
-    uids = uids[keep]
-    times = times[keep]
     return uids, times
 
 

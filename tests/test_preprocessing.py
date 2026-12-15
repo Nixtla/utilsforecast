@@ -1046,6 +1046,53 @@ def test_fill_gaps_pandas_utc_non_midnight_in_dst_tz():
     _assert_fills_gaps({"a": dates.tz_convert("America/New_York")}, "D")
 
 
+def _local_and_utc_series(n_local, n_utc, local, utc):
+    tz = "America/New_York"
+    local = {f"s{2 * i}": local.tz_localize(tz) for i in range(n_local)}
+    utc = {f"s{2 * i + 1}": utc.tz_localize("UTC").tz_convert(tz) for i in range(n_utc)}
+    # interleaved ids, the output must still follow them
+    return dict(sorted({**local, **utc}.items()))
+
+
+@pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
+@pytest.mark.parametrize("freq", ["D", "MS"])
+@pytest.mark.parametrize("bounds", ["per_serie", "global"])
+def test_fill_gaps_pandas_series_aligned_in_different_timezones(
+    n_local, n_utc, freq, bounds
+):
+    # crosses the DST change of 2024-03-10, each serie keeps its own midnights
+    freq = compat_freq(freq)
+    local = pd.date_range("2024-03-01", periods=20, freq=freq)
+    kwargs = {}
+    utc = local
+    if bounds == "global":
+        # the other group's extremes fall outside each serie's own grid
+        utc = local.shift(1)
+        kwargs = {"start": "global", "end": "global"}
+    series = _local_and_utc_series(n_local, n_utc, local, utc)
+    _assert_fills_gaps(series, freq, **kwargs)
+
+
+@pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
+def test_fill_gaps_pandas_global_bounds_span_all_timezones(n_local, n_utc):
+    local = pd.date_range("2024-03-05", "2024-03-10", freq="D")
+    utc = pd.date_range("2024-03-01", "2024-03-15", freq="D")
+    series = _local_and_utc_series(n_local, n_utc, local, utc)
+    df = pd.concat(
+        [pd.DataFrame({"unique_id": uid, "ds": ds}) for uid, ds in series.items()]
+    )
+    res = id_time_grid(df, "D", start="global", end="global")
+    expected = _local_and_utc_series(
+        n_local,
+        n_utc,
+        # local midnights between the first and last UTC midnight
+        pd.date_range("2024-03-01", "2024-03-14", freq="D"),
+        utc,
+    )
+    for uid, ds in expected.items():
+        assert res.loc[res["unique_id"] == uid, "ds"].tolist() == ds.tolist()
+
+
 @pytest.mark.parametrize(
     "freq, dates, start, first",
     [
