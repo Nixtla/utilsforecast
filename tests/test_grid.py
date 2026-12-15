@@ -64,6 +64,7 @@ def test_anchor_only_for_anchored_pandas():
         ("bh", "pandas"),
         ("WOM-1MON", "pandas"),
         ("1d12h", "polars"),
+        ("xyz", "pandas"),
     ],
 )
 def test_unsupported_freq(freq, backend):
@@ -71,10 +72,10 @@ def test_unsupported_freq(freq, backend):
         parse_freq(freq, backend)
 
 
-@pytest.mark.parametrize("freq", [0, -1, "0D", "0d"])
+@pytest.mark.parametrize("freq", [0, -1, "0D", "0d", "-1d", "-1D"])
 def test_non_positive_freq(freq):
     with pytest.raises(ValueError):
-        parse_freq(freq, "polars" if freq == "0d" else "pandas")
+        parse_freq(freq, "polars" if freq in ("0d", "-1d") else "pandas")
 
 
 def test_step_finer_than_unit():

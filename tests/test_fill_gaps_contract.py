@@ -73,8 +73,11 @@ def run(backend, df, freqs, expect_lost=False, **kw):
     if freq is None:
         pytest.skip(f"frequency not expressible on {backend}")
     if expect_lost:
-        with pytest.warns(UserWarning, match=LOST):
-            return fill_gaps(df, freq=freq, **kw)
+        with warnings.catch_warnings():
+            # an off-anchor phase also warns; only the lost-row warning is asserted here
+            warnings.filterwarnings("ignore", message=".*anchor.*")
+            with pytest.warns(UserWarning, match=LOST):
+                return fill_gaps(df, freq=freq, **kw)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return fill_gaps(df, freq=freq, **kw)
@@ -458,3 +461,53 @@ def test_lost_row_warning_without_extra_columns(backend):
     df = df if backend == "pandas" else pl.from_pandas(df)
     with pytest.warns(UserWarning, match=LOST):
         fill_gaps(df, freq="h" if backend == "pandas" else "1h")
+
+
+# ---------------------------------------------------------------- review focus
+def test_polars_date_column():
+    df = pl.DataFrame({"unique_id": ["a", "a"], "ds": [date(2024, 1, 1), date(2024, 1, 3)], "y": [0.0, 1.0]})
+    res = fill_gaps(df, freq="1d")
+    assert res["ds"].dtype == pl.Date and res["ds"].to_list() == [date(2024, 1, d) for d in (1, 2, 3)]
+    with pytest.raises(ValueError):
+        fill_gaps(df, freq="1h")
+
+
+def test_pyarrow_timestamp_dtype_kept():
+    ds = pd.Series(pd.to_datetime(["2024-01-01", "2024-01-03"])).astype("timestamp[ns][pyarrow]")
+    df = pd.DataFrame({"unique_id": "a", "ds": ds, "y": [0.0, 1.0]})
+    assert fill_gaps(df, freq="D")["ds"].dtype == ds.dtype
+
+
+def test_uint64_above_int64_max():
+    df = pd.DataFrame({"unique_id": "a", "ds": np.array([2**63, 2**63 + 2], dtype=np.uint64), "y": [0.0, 1.0]})
+    with pytest.raises(ValueError):
+        fill_gaps(df, freq=1)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_date_object_end_is_whole_day(backend):
+    df = make(backend, [("a", "2024-01-01 09:00"), ("a", "2024-01-02 09:00")])
+    res = run(backend, df, ("D", "1d"), end=date(2024, 1, 3))
+    assert to_rows(res) == norm_expected(
+        [("a", "2024-01-01 09:00", 0.0), ("a", "2024-01-02 09:00", 1.0), ("a", "2024-01-03 09:00", None)]
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("freq", [True, 1.0])
+def test_bool_and_float_freq_rejected(backend, freq):
+    df = make(backend, [("a", 1), ("a", 3)])
+    with pytest.raises(ValueError):
+        fill_gaps(df, freq=freq)
+
+
+def test_polars_negative_freq_is_value_error():
+    df = make("polars", [("a", "2024-01-01"), ("a", "2024-01-03")])
+    with pytest.raises(ValueError):
+        fill_gaps(df, freq="-1d")
+
+
+def test_unparseable_pandas_freq_not_implemented():
+    df = make("pandas", [("a", "2024-01-01"), ("a", "2024-01-03")])
+    with pytest.raises(NotImplementedError, match="xyz"):
+        fill_gaps(df, freq="xyz")

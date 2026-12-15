@@ -12,7 +12,7 @@ from pandas.tseries.frequencies import to_offset
 StepKind = Literal["int", "fixed", "day", "month", "bday"]
 
 _UNIT_NANOS = {"ns": 1, "us": 10**3, "ms": 10**6, "s": 10**9}
-_POLARS_RE = re.compile(r"^(\d+)(ns|us|ms|s|m|h|d|w|mo|q|y)$")
+_POLARS_RE = re.compile(r"^([+-]?\d+)(ns|us|ms|s|m|h|d|w|mo|q|y)$")
 # polars suffix -> (kind, n multiplier)
 _POLARS_UNITS = {
     "ns": ("fixed", 1),
@@ -57,7 +57,12 @@ def _positive(n: int, freq) -> int:
 
 
 def _parse_pandas(freq, original) -> Step:
-    offset = to_offset(freq)
+    try:
+        offset = to_offset(freq)
+    except ValueError:
+        raise NotImplementedError(
+            f"freq {original!r} is not supported by fill_gaps."
+        ) from None
     n = _positive(offset.n, original)
     # Day is a Tick subclass in some pandas versions, so check it first
     if isinstance(offset, _O.Day):
