@@ -9,7 +9,6 @@ import pytest
 from utilsforecast._grid import (
     _group_max,
     _group_min,
-    build_grid,
     check_step_fits_unit,
     expand,
     first_off_anchor,
@@ -30,6 +29,8 @@ from utilsforecast.preprocessing import fill_gaps
         ("24h", "polars", "fixed", 86_400_000_000_000),
         ("10min", "pandas", "fixed", 600_000_000_000),
         ("10m", "polars", "fixed", 600_000_000_000),
+        ("1h30m", "polars", "fixed", 5_400_000_000_000),
+        ("2m30s", "polars", "fixed", 150_000_000_000),
         ("D", "pandas", "day", 1),
         ("1d", "polars", "day", 1),
         ("W-SUN", "pandas", "day", 7),
@@ -71,6 +72,8 @@ def test_anchor_only_for_anchored_pandas():
         ("bh", "pandas"),
         ("WOM-1MON", "pandas"),
         ("1d12h", "polars"),
+        ("1h1d", "polars"),
+        ("1mo1h", "polars"),
         ("xyz", "pandas"),
     ],
 )
@@ -112,6 +115,13 @@ def _fmt(v, is_int, tz=None):
     if ts.second == 0 and ts.microsecond == 0 and ts.nanosecond == 0:
         return ts.strftime("%Y-%m-%d %H:%M")
     return str(ts)
+
+
+def build_grid(codes, times, step, *, unit, tz, starts, ends):
+    """Grid points of every series within its inclusive [starts, ends] bounds."""
+    first = _group_min(codes, times, starts.size)
+    axis = make_axis(codes, times, first, step, unit=unit, tz=tz)
+    return expand(axis, *k_range(axis, starts, ends))[:2]
 
 
 def g(rows, freq, start=None, end=None, tz=None):
@@ -422,7 +432,8 @@ def test_fill_gaps_bound_in_repeated_hour(polars, kwargs, expected):
 
         df, freq = pl.from_pandas(df), "1d"
         kwargs = {k: (v.to_pydatetime() if isinstance(v, pd.Timestamp) else v) for k, v in kwargs.items()}
-    out = fill_gaps(df, freq=freq, **kwargs)
+    with pytest.warns(UserWarning, match="outside start/end"):
+        out = fill_gaps(df, freq=freq, **kwargs)
     assert _utc(out, polars) == expected
 
 

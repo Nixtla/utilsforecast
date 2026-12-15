@@ -30,9 +30,7 @@ from .compat import DFType, pl, pl_DataFrame, pl_Series
 from .validation import validate_format, validate_freq
 
 _EMPTY_SERIES_MSG = "Some series don't have any times between their start and end"
-_DUPLICATES_MSG = (
-    "Series contain duplicate timestamps. Each (`{id_col}`, `{time_col}`) pair must be unique."
-)
+_DUPLICATES_MSG = "Series contain duplicate timestamps. Each (`{id_col}`, `{time_col}`) pair must be unique."
 _FULL_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _I8 = np.iinfo(np.int64)
@@ -106,16 +104,29 @@ def _bound_to_i8(bound, which: str, *, unit: Optional[str], tz) -> int:
         )
     ts = pd.Timestamp(bound)
     is_start = which == "start"
+
+    def checked(value: int) -> int:
+        # int64 min is NaT; no clamping, like integer bounds
+        if not _I8.min < value <= _I8.max:
+            raise ValueError(
+                f"`{which}` {bound!r} is outside the range of the time column's "
+                f"type datetime[{unit}]."
+            )
+        return value
+
     if ts.tz is not None:
         if tz is None:
             raise ValueError(
                 f"`{which}` {bound!r} is timezone-aware but the time column has no timezone."
             )
         ts = ts.tz_convert("UTC").tz_localize(None)
-        return _to_unit(int(ts.asm8.view(np.int64)), ts.unit, unit, ceil=is_start)
+        return checked(
+            _to_unit(int(ts.asm8.view(np.int64)), ts.unit, unit, ceil=is_start)
+        )
     wall = _to_unit(int(ts.asm8.view(np.int64)), ts.unit, unit, ceil=is_start)
     if whole_day and not is_start:
         wall += _DAY_NANOS // _UNIT_NANOS[unit] - 1
+    wall = checked(wall)
     if tz is None:
         return wall
     # a skipped wall time moves forward; a repeated one is the first occurrence,
@@ -125,7 +136,9 @@ def _bound_to_i8(bound, which: str, *, unit: Optional[str], tz) -> int:
     return int((second if later else first)[0])
 
 
-def _resolve_bound(bound, which: str, edge: np.ndarray, *, unit: Optional[str], tz) -> np.ndarray:
+def _resolve_bound(
+    bound, which: str, edge: np.ndarray, *, unit: Optional[str], tz
+) -> np.ndarray:
     """Inclusive int64 bound per series; `edge` is each series' first or last time."""
     if isinstance(bound, str) and bound == "per_serie":
         return edge
@@ -139,10 +152,15 @@ def _series_codes(df, id_col: str):
     if isinstance(df, pl_DataFrame):
         # frame-level unique and join run on all cores, Series.unique doesn't
         uids = df.select(id_col).unique().sort(id_col)
-        codes = df.select(id_col).join(
-            uids.with_row_index("__code"), on=id_col, how="left", maintain_order="left"
-        )["__code"]
-        return nw.from_native(uids[id_col], series_only=True), codes.to_numpy().astype(np.int64)
+        # the join's row order isn't guaranteed (maintain_order needs polars>=1.17)
+        joined = (
+            df.select(id_col)
+            .with_row_index("__row")
+            .join(uids.with_row_index("__code"), on=id_col, how="left")
+        )
+        codes = np.empty(len(df), dtype=np.int64)
+        codes[joined["__row"].to_numpy()] = joined["__code"].to_numpy()
+        return nw.from_native(uids[id_col], series_only=True), codes
     codes, uniques = pd.factorize(df[id_col], sort=True)
     uids = pd.Series(uniques, name=id_col, dtype=df[id_col].dtype)
     return nw.from_native(uids, series_only=True), codes.astype(np.int64, copy=False)
@@ -166,7 +184,7 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
         is_date = isinstance(times, pl_Series) and times.dtype == pl.Date
         if is_date and step.kind == "fixed" and step.n % _DAY_NANOS:
             raise ValueError(
-                f"freq {freq!r} is finer than a day but the time column has type Date."
+                f"freq {freq!r} isn't a whole number of days but the time column has type Date."
             )
     frame = nw.from_native(df, eager_only=True)
     if len(frame) == 0:
@@ -174,9 +192,15 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
 
     uids, codes = _series_codes(df, id_col)
     first = _group_min(codes, values, len(uids))
-    last = _group_max(codes, values, len(uids)) if end == "per_serie" else np.array([values.max()])
+    last = (
+        _group_max(codes, values, len(uids))
+        if end == "per_serie"
+        else np.array([values.max()])
+    )
     starts = _resolve_bound(start, "start", first, unit=unit, tz=tz)
-    ends = _resolve_bound(end, "end", np.broadcast_to(last, first.shape), unit=unit, tz=tz)
+    ends = _resolve_bound(
+        end, "end", np.broadcast_to(last, first.shape), unit=unit, tz=tz
+    )
     if unit is None:
         # the grid stays within the bounds, so in-range bounds can't overflow
         dtype = np.asarray(times.head(0).to_numpy()).dtype
@@ -207,10 +231,14 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
             UserWarning,
             stacklevel=3,
         )
-    grid_ids = uids[grid_codes]
+    # a fresh RangeIndex: narwhals<2.25 keeps the repeated labels of uids[grid_codes]
+    grid_ids = nw.maybe_reset_index(uids[grid_codes])
     grid_ds = nw.from_native(_i8_to_time(grid_times, times), series_only=True)
-    grid = nw.from_dict({id_col: grid_ids.alias(id_col), time_col: grid_ds.alias(time_col)})
-    return frame, grid, src, lost
+    grid = nw.from_dict(
+        {id_col: grid_ids.alias(id_col), time_col: grid_ds.alias(time_col)}
+    )
+    outside = (values[lost] < starts[codes[lost]]) | (values[lost] > ends[codes[lost]])
+    return frame, grid, src, (lost[outside], lost[~outside])
 
 
 def id_time_grid(
@@ -227,9 +255,13 @@ def id_time_grid(
     both directions. Bounds only limit the range, they never shift the grid.
     Hourly and finer frequencies are fixed durations. Daily and coarser ones
     follow the calendar on the wall clock, at the time of day and day of the
-    month most of the serie's rows have. The anchor in `freq` (e.g. the 'SUN'
+    month most of the serie's rows have; a serie whose rows are all on month ends
+    stays on month ends. On a timezone-aware column these grids follow the local
+    clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
+    local one. The anchor in `freq` (e.g. the 'SUN'
     in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
     a warning.
+
     Args:
         df (pandas or polars DataFrame): Input data
         freq (str or int): Series' frequency. A pandas offset alias for pandas
@@ -257,6 +289,7 @@ def id_time_grid(
             Defaults to "global".
         id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
+
     Returns:
         pandas or polars DataFrame: Dataframe with expected ids and times, sorted by
             id and time. The id and time columns keep their types.
@@ -286,7 +319,10 @@ def fill_gaps(
     both directions. Bounds only limit the range, they never shift the grid.
     Hourly and finer frequencies are fixed durations. Daily and coarser ones
     follow the calendar on the wall clock, at the time of day and day of the
-    month most of the serie's rows have. The anchor in `freq` (e.g. the 'SUN'
+    month most of the serie's rows have; a serie whose rows are all on month ends
+    stays on month ends. On a timezone-aware column these grids follow the local
+    clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
+    local one. The anchor in `freq` (e.g. the 'SUN'
     in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
     a warning.
     Input rows that aren't on the grid are dropped with a warning.
@@ -318,6 +354,7 @@ def fill_gaps(
             Defaults to "global".
         id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
+
     Returns:
         pandas or polars DataFrame: Dataframe with gaps filled, sorted by id and time,
             with columns `[id_col, time_col, *other columns]` and, for pandas, a new
@@ -340,12 +377,22 @@ def fill_gaps(
     else:
         others = others.reset_index(drop=True).reindex(src).reset_index(drop=True)
     res = nw.concat([grid, nw.from_native(others, eager_only=True)], how="horizontal")
-    if lost.size:
-        uid, ds = frame.select(id_col, time_col).row(int(lost[0]))
+    outside, off_grid = lost
+    if outside.size or off_grid.size:
+        parts = []
+        if outside.size:
+            parts.append(
+                f"{outside.size} input row(s) are outside start/end and were dropped"
+            )
+        if off_grid.size:
+            uid, ds = frame.select(id_col, time_col).row(int(off_grid[0]))
+            parts.append(
+                f"{off_grid.size} input row(s) not on the grid of freq {freq!r}, "
+                f"e.g. ({id_col}={uid!r}, {time_col}={ds}). "
+                "Make sure all your times meet the specified frequency"
+            )
         warnings.warn(
-            f"Some values were lost during filling: {lost.size} input row(s) not on "
-            f"the grid of freq {freq!r}, e.g. ({id_col}={uid!r}, {time_col}={ds}). "
-            "Make sure all your times meet the specified frequency.",
+            f"Some values were lost during filling: {'; '.join(parts)}.",
             UserWarning,
             stacklevel=2,
         )

@@ -9,7 +9,7 @@ Run: uv run pytest tests/test_fill_gaps_contract.py -q --no-cov -p no:cacheprovi
 
 import re
 import warnings
-from datetime import date
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -42,7 +42,7 @@ def make(backend, rows, tz=None, unit=None, int_dtype=None, extra=None):
     return df if backend == "pandas" else pl.from_pandas(df)
 
 
-def to_rows(res, tz=None):
+def to_rows(res):
     if isinstance(res, pl.DataFrame):
         res = res.to_pandas()
     out = []
@@ -255,8 +255,8 @@ def test_grid(request, backend, int_dtype, rows, freqs, kw, tz, expected):
     assert to_rows(res) == norm_expected(expected, tz)
 
 
-@pytest.mark.parametrize("int_dtype,rows,freqs,kw,tz,expected", GRID)
-def test_backend_parity(int_dtype, rows, freqs, kw, tz, expected):
+@pytest.mark.parametrize("int_dtype,rows,freqs,kw,tz,_expected", GRID)
+def test_backend_parity(int_dtype, rows, freqs, kw, tz, _expected):
     out = {}
     for backend in BACKENDS:
         out[backend] = to_rows(run(backend, _frame(backend, rows, tz, int_dtype), freqs, **kw))
@@ -519,3 +519,80 @@ def test_int_bound_outside_dtype_range(backend, kw):
     df = make(backend, [("a", 1), ("a", 3)], int_dtype="int8")
     with pytest.raises(ValueError, match="int8"):
         fill_gaps(df, freq=1, **kw)
+
+
+# ---------------------------------------------------------------- int64 edges and bounds
+_I8_MAX = np.iinfo(np.int64).max
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_int64_grid_at_max_does_not_wrap(backend):
+    df = make(backend, [("a", _I8_MAX - 2), ("a", _I8_MAX)])
+    res = run(backend, df, 1)
+    assert [ds for _, ds, _ in to_rows(res)] == [_I8_MAX - 2, _I8_MAX - 1, _I8_MAX]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_ns_daily_grid_at_max_does_not_wrap(backend):
+    df = make(backend, [("a", "2262-04-09"), ("a", "2262-04-11")])
+    res = run(backend, df, ("D", "1d"))
+    assert to_rows(res) == norm_expected(
+        [("a", "2262-04-09", 0.0), ("a", "2262-04-10", None), ("a", "2262-04-11", 1.0)]
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "kw",
+    [{"end": datetime(2300, 1, 1)}, {"end": "2262-04-11"}, {"start": "1600-01-01"}],
+    ids=["end_2300", "end_whole_day_2262", "start_1600"],
+)
+def test_datetime_bound_outside_unit_range(backend, kw):
+    df = make(backend, [("a", "2024-01-01"), ("a", "2024-01-03")])
+    with pytest.raises(ValueError, match=r"outside the range .*datetime\[ns\]"):
+        run(backend, df, ("D", "1d"), **kw)
+
+
+# ---------------------------------------------------------------- polars compound intervals
+def test_polars_compound_fixed_interval():
+    df = make("polars", [("a", "2024-01-01 00:00"), ("a", "2024-01-01 03:00")])
+    res = run("polars", df, "1h30m")
+    assert to_rows(res) == norm_expected(
+        [("a", "2024-01-01 00:00", 0.0), ("a", "2024-01-01 01:30", None), ("a", "2024-01-01 03:00", 1.0)]
+    )
+
+
+def test_polars_compound_calendar_interval_not_implemented():
+    df = make("polars", [("a", "2024-01-01"), ("a", "2024-01-04")])
+    with pytest.raises(NotImplementedError, match="1d12h"):
+        fill_gaps(df, freq="1d12h")
+
+
+def test_polars_date_column_non_whole_days():
+    df = make("polars", [("a", "2024-01-01"), ("a", "2024-01-04")]).with_columns(pl.col("ds").cast(pl.Date))
+    with pytest.raises(ValueError, match="whole number of days"):
+        fill_gaps(df, freq="36h")
+
+
+# ---------------------------------------------------------------- lost-row warning
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_lost_rows_outside_bounds_not_blamed_on_freq(backend):
+    df = make(backend, [("a", "2024-01-01"), ("a", "2024-01-02"), ("a", "2024-01-03")])
+    with pytest.warns(UserWarning, match=LOST) as rec:
+        fill_gaps(df, freq="D" if backend == "pandas" else "1d", start="2024-01-02")
+    assert len(rec) == 1
+    msg = str(rec[0].message)
+    assert "1 input row(s) are outside start/end and were dropped" in msg
+    assert "grid of freq" not in msg
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_lost_rows_outside_bounds_and_off_grid(backend):
+    rows = [("a", "2024-01-01"), ("a", "2024-01-02"), ("a", "2024-01-02 12:00"), ("a", "2024-01-03")]
+    df = make(backend, rows)
+    with pytest.warns(UserWarning, match=LOST) as rec:
+        fill_gaps(df, freq="D" if backend == "pandas" else "1d", start="2024-01-02")
+    assert len(rec) == 1
+    msg = str(rec[0].message)
+    assert "1 input row(s) are outside start/end" in msg
+    assert "1 input row(s) not on the grid of freq" in msg

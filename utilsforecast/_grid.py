@@ -1,6 +1,5 @@
 """Backend-neutral grid arithmetic for `fill_gaps` (private)."""
 
-import datetime
 import re
 from dataclasses import dataclass
 from typing import Literal, Optional, Union
@@ -12,9 +11,11 @@ from pandas.tseries.frequencies import to_offset
 StepKind = Literal["int", "fixed", "day", "month", "bday"]
 
 _UNIT_NANOS = {"ns": 1, "us": 10**3, "ms": 10**6, "s": 10**9}
-_POLARS_RE = re.compile(r"^([+-]?\d+)(ns|us|ms|s|m|h|d|w|mo|q|y)$")
+# polars interval: optional sign, then one or more <int><unit> parts, e.g. "1h30m"
+_POLARS_RE = re.compile(r"^[+-]?(\d+(ns|us|ms|mo|s|m|h|d|w|q|y))+$")
+_POLARS_PART = re.compile(r"(\d+)(ns|us|ms|mo|s|m|h|d|w|q|y)")
 # polars suffix -> (kind, n multiplier)
-_POLARS_UNITS = {
+_POLARS_UNITS: dict[str, tuple[StepKind, int]] = {
     "ns": ("fixed", 1),
     "us": ("fixed", 10**3),
     "ms": ("fixed", 10**6),
@@ -28,16 +29,6 @@ _POLARS_UNITS = {
     "y": ("month", 12),
 }
 _O = pd.offsets
-_ANCHORED = (
-    _O.Week,
-    _O.MonthBegin,
-    _O.MonthEnd,
-    _O.QuarterBegin,
-    _O.QuarterEnd,
-    _O.YearBegin,
-    _O.YearEnd,
-    _O.BusinessDay,
-)
 
 
 @dataclass(frozen=True)
@@ -72,7 +63,7 @@ def _parse_pandas(freq, original) -> Step:
     # a "C" string always has the default weekmask and no holidays
     if isinstance(offset, _O.BusinessDay):
         return Step("bday", n, offset.base)
-    kind_n = None
+    kind_n: Optional[tuple[StepKind, int]] = None
     # exact class checks: the business variants subclass these
     cls = type(offset)
     if cls is _O.Week:
@@ -89,11 +80,22 @@ def _parse_pandas(freq, original) -> Step:
 
 
 def _parse_polars(freq: str) -> Step:
-    m = _POLARS_RE.match(freq)
-    if m is None:
+    if _POLARS_RE.match(freq) is None:
         raise NotImplementedError(f"freq {freq!r} is not supported by fill_gaps.")
-    kind, mult = _POLARS_UNITS[m.group(2)]
-    return Step(kind, _positive(int(m.group(1)), freq) * mult)
+    sign = -1 if freq.startswith("-") else 1
+    parts = [(int(n), _POLARS_UNITS[u]) for n, u in _POLARS_PART.findall(freq)]
+    if len(parts) == 1:
+        n, (kind, mult) = parts[0]
+        return Step(kind, _positive(sign * n, freq) * mult)
+    # a compound interval is one fixed step only if all its parts are fixed units
+    if any(kind != "fixed" for _, (kind, _) in parts):
+        raise NotImplementedError(
+            f"freq {freq!r} is not supported by fill_gaps: a compound interval "
+            "can only combine ns, us, ms, s, m and h."
+        )
+    return Step(
+        "fixed", _positive(sign * sum(n * mult for n, (_, mult) in parts), freq)
+    )
 
 
 def parse_freq(
@@ -112,7 +114,11 @@ def check_step_fits_unit(step: Step, unit: str) -> None:
     if step.kind != "fixed" or step.n % _UNIT_NANOS[unit] == 0:
         return
     name = next(
-        (f"{step.n // v}{k}" for k, v in reversed(_UNIT_NANOS.items()) if step.n % v == 0),
+        (
+            f"{step.n // v}{k}"
+            for k, v in reversed(_UNIT_NANOS.items())
+            if step.n % v == 0
+        ),
         f"{step.n}ns",
     )
     raise ValueError(
@@ -142,7 +148,9 @@ def _group_all(codes: np.ndarray, mask: np.ndarray, k: int) -> np.ndarray:
     return np.bincount(codes[~mask], minlength=k) == 0
 
 
-def _group_mode(codes: np.ndarray, values: np.ndarray, times: np.ndarray, k: int) -> np.ndarray:
+def _group_mode(
+    codes: np.ndarray, values: np.ndarray, times: np.ndarray, k: int
+) -> np.ndarray:
     """Most common value per series; ties go to the value of the series' earliest row."""
     if (values == values[0]).all():
         return np.full(k, values[0])
@@ -179,7 +187,11 @@ def _days_to_months(days: np.ndarray) -> np.ndarray:
 def _month_parts(days: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Month, day of the month and whether it's the month's last day."""
     months = _days_to_months(days)
-    return months, days - _month_start_day(months) + 1, _days_to_months(days + 1) != months
+    return (
+        months,
+        days - _month_start_day(months) + 1,
+        _days_to_months(days + 1) != months,
+    )
 
 
 def _month_span(months: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -315,7 +327,9 @@ class _Zoned:
             first = _to_instants(out, self.unit, self.tz)[0]
             out = np.where(self.use_utc[c], out, first) if self.use_utc.any() else first
         if len(self.fold):
-            cand = np.flatnonzero(np.isin(c, self.fold["c"]) & np.isin(k, self.fold["k"]))
+            cand = np.flatnonzero(
+                np.isin(c, self.fold["c"]) & np.isin(k, self.fold["k"])
+            )
             at = pd.MultiIndex.from_frame(self.fold[["c", "k"]]).get_indexer(
                 pd.MultiIndex.from_arrays([c[cand], k[cand]])
             )
@@ -342,7 +356,9 @@ def _calendar(step: Step, codes, wall, order, first, day, tod=None):
     _, dom, last_day = _per_distinct(_month_parts, wall // day)
     dom = _group_mode(codes, dom, order, k)
     # month-end mode: every row is on the last day of its month
-    return _Months(_days_to_months(d0), step.n, dom, _group_all(codes, last_day, k), tod, day)
+    return _Months(
+        _days_to_months(d0), step.n, dom, _group_all(codes, last_day, k), tod, day
+    )
 
 
 def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
@@ -364,7 +380,9 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
         mode = _group_mode(codes, tod, utc, k)
     # rule 1: every row is on the mode time, or was DST-shifted from it
     odd = np.flatnonzero(tod != mode[codes])
-    moved = _to_instants(local[odd] - tod[odd] + mode[codes[odd]], unit, tz)[0] == utc[odd]
+    moved = (
+        _to_instants(local[odd] - tod[odd] + mode[codes[odd]], unit, tz)[0] == utc[odd]
+    )
     rule1 = np.bincount(codes[odd[~moved]], minlength=k) == 0
     # rule 2: every row on one UTC time of day
     first_utc_tod = first % day
@@ -374,7 +392,12 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
     wall = np.where(use_utc[codes], utc, local) if use_utc.any() else local
     first_wall = np.where(use_utc, first, _to_wall(first, unit, tz))
     series_tod = np.where(use_utc, first_utc_tod, mode)
-    axis = _Zoned(_calendar(step, codes, wall, utc, first_wall, day, series_tod), use_utc, unit, tz)
+    axis = _Zoned(
+        _calendar(step, codes, wall, utc, first_wall, day, series_tod),
+        use_utc,
+        unit,
+        tz,
+    )
     # a repeated wall time takes the second occurrence only if the series has it
     early_u, late_u = _to_instants(local_u, unit, tz)
     late_u = (late_u == uniq) & (early_u != uniq)
@@ -390,8 +413,11 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
 
 def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
     """The grid of every series, from its rows. `first` is each series' earliest time."""
-    if step.kind in ("int", "fixed"):
-        return _Even(first, step.n if step.kind == "int" else step.n // _UNIT_NANOS[unit])
+    if step.kind == "int":
+        return _Even(first, step.n)
+    assert unit is not None
+    if step.kind == "fixed":
+        return _Even(first, step.n // _UNIT_NANOS[unit])
     day = _DAY_NANOS // _UNIT_NANOS[unit]
     if tz is None:
         return _calendar(step, codes, times, times, first, day)
@@ -399,15 +425,20 @@ def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
 
 
 # ---------------------------------------------------------------- generic machinery
-def k_range(axis, starts: np.ndarray, ends: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def k_range(
+    axis, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """First and last k of each series within its inclusive [starts, ends]."""
     c = np.arange(starts.size)
 
     def last_at_or_before(t):
         # `index` may be one off in either direction; `point` has the last word
         k = axis.index(c, t)
-        k -= axis.point(c, k) > t
-        return k + (axis.point(c, k + 1) <= t)
+        guess = axis.point(c, k)
+        k -= guess > t
+        nxt = axis.point(c, k + 1)
+        # past the int64 range `nxt` wraps around below `guess`: that point doesn't exist
+        return k + ((nxt <= t) & (nxt > guess))
 
     k_lo = last_at_or_before(starts)
     k_lo += axis.point(c, k_lo) < starts
@@ -447,29 +478,9 @@ def place(axis, codes, times, k_lo, counts, grid_times):
     return src, lost, dup
 
 
-def build_grid(
-    codes: np.ndarray,
-    times: np.ndarray,
-    step: Step,
-    *,
-    unit: Optional[str],
-    tz: Optional[Union[str, datetime.tzinfo]],
-    starts: np.ndarray,
-    ends: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Grid points of every series within its inclusive [starts, ends] bounds.
-
-    `codes` (0..k-1) and `times` are int64 per input row, in any order; times
-    are raw ints (`unit=None`) or epoch values in `unit`, UTC instants when `tz`
-    is set. Returns `(grid_codes, grid_times)` sorted by (code, time); series
-    without points are absent.
-    """
-    first = _group_min(codes, times, starts.size)
-    axis = make_axis(codes, times, first, step, unit=unit, tz=tz)
-    return expand(axis, *k_range(axis, starts, ends))[:2]
-
-
-def first_off_anchor(first: np.ndarray, step: Step, *, unit: Optional[str], tz) -> Optional[int]:
+def first_off_anchor(
+    first: np.ndarray, step: Step, *, unit: Optional[str], tz
+) -> Optional[int]:
     """Smallest series code whose earliest time `first` is off `step.anchor` (wall time)."""
     if step.anchor is None or unit is None:
         return None
