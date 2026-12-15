@@ -789,7 +789,8 @@ def test_fill_gaps_pandas_naive_bound_on_dst_at_midnight():
         "America/Santiago", nonexistent="shift_forward"
     )
     df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
-    res = fill_gaps(df, freq="D", start="2024-09-08")
+    with pytest.warns(UserWarning, match="values were lost"):
+        res = fill_gaps(df, freq="D", start="2024-09-08")
     assert res["ds"].iloc[0] == dates[7]
     assert res["y"].count() == 5
 
@@ -932,7 +933,8 @@ def test_fill_gaps_pandas_utc_grid_start_keeps_multi_step_phase(start, first):
         "Asia/Kolkata"
     )
     df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
-    res = fill_gaps(df, freq="2h", start=start)
+    with pytest.warns(UserWarning, match="values were lost"):
+        res = fill_gaps(df, freq="2h", start=start)
     assert res["ds"].tolist() == dates[first:].tolist()
     assert res["y"].notna().all()
 
