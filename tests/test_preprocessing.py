@@ -1080,6 +1080,21 @@ def _mixed_df(series):
     )
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us"])
+@pytest.mark.parametrize("tz", [None, "America/New_York"])
+@pytest.mark.parametrize("freq", ["D", "MS", "W-SUN"])
+def test_fill_gaps_pandas_non_ns_unit_with_time_of_day(unit, tz, freq):
+    freq = compat_freq(freq)
+    dates = pd.date_range("2024-01-01 10:30", periods=6, freq=freq, tz=tz)
+    df = pd.DataFrame({"unique_id": "a", "ds": dates.as_unit(unit), "y": 1.0})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = fill_gaps(df.drop(index=2), freq=freq)
+    # the grid comes back in nanoseconds
+    expected = df.assign(ds=dates, y=[1.0, 1.0, np.nan, 1.0, 1.0, 1.0])
+    pd.testing.assert_frame_equal(res, expected)
+
+
 @pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
 def test_fill_gaps_pandas_mixed_timezones_keep_categorical_ids(n_local, n_utc):
     dates = pd.date_range("2024-03-01", periods=20, freq="D")

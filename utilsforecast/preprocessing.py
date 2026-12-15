@@ -260,7 +260,7 @@ def _calendar_grid_in_tz(
         ends = _bound(end, period(maxs), "max", bound_period)
     starts, ends = _snap(starts, ends, mins_period, step)
     uids, periods, sizes = _ranges(starts, ends, step, times_by_id.index)
-    time_of_day = np.repeat(time_of_day.to_numpy(), sizes)
+    time_of_day = np.repeat(time_of_day.to_numpy().astype("timedelta64[ns]"), sizes)
     if isinstance(offset.base, pd.offsets.BusinessDay):
         bdays = np.is_busday(periods)
         uids = uids[bdays]
