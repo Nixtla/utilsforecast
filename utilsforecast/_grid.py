@@ -134,7 +134,8 @@ def _mode_per_series(sorted_codes: np.ndarray, values: np.ndarray) -> np.ndarray
 
     Rows must be sorted by (code, time) and every series 0..k-1 present.
     """
-    order = np.lexsort((values, sorted_codes))  # stable: keeps time order in a run
+    # stable: keeps time order in a run
+    order = np.argsort(_pair_keys(sorted_codes, values), kind="stable")
     c, v = sorted_codes[order], values[order]
     run = np.flatnonzero(np.r_[True, (c[1:] != c[:-1]) | (v[1:] != v[:-1])])
     count = np.diff(np.r_[run, c.size])
@@ -250,12 +251,24 @@ def _to_instants(wall: np.ndarray, unit: str, tz) -> tuple[np.ndarray, np.ndarra
     return np.minimum(a, b)[inv], np.maximum(a, b)[inv]
 
 
+def _pair_keys(codes: np.ndarray, times: np.ndarray) -> np.ndarray:
+    """One int64 per (code, time) pair, ordered like the pairs.
+
+    Times are replaced by their rank, so the key can't overflow.
+    """
+    inv, uniq = pd.factorize(times)
+    rank = np.empty(uniq.size, dtype=np.int64)
+    rank[np.argsort(uniq)] = np.arange(uniq.size)
+    return codes * uniq.size + rank[inv]
+
+
 def sort_order(codes: np.ndarray, times: np.ndarray) -> Optional[np.ndarray]:
     """Order that sorts rows by (code, time), or None if they already are."""
     c0, c1 = codes[:-1], codes[1:]
     if np.all((c0 < c1) | ((c0 == c1) & (times[:-1] <= times[1:]))):
         return None
-    return np.lexsort((times, codes))
+    # ties are equal pairs, so an unstable sort gives the same sorted values
+    return np.argsort(_pair_keys(codes, times))
 
 
 def locate(
@@ -265,11 +278,9 @@ def locate(
 
     Rows and grid are both sorted by (code, time) without repeats.
     """
-    # rank the times so one int64 key orders (code, time) without overflow
-    inv, uniq = pd.factorize(np.concatenate([times, grid_times]))
-    rank = np.empty(uniq.size, dtype=np.int64)
-    rank[np.argsort(uniq)] = np.arange(uniq.size)
-    key = np.concatenate([codes, grid_codes]) * uniq.size + rank[inv]
+    key = _pair_keys(
+        np.concatenate([codes, grid_codes]), np.concatenate([times, grid_times])
+    )
     row_key, grid_key = key[: codes.size], key[codes.size :]
     # a stable sort of two sorted runs is a linear merge; ties put grid rows first
     merged = np.argsort(np.concatenate([grid_key, row_key]), kind="stable")
