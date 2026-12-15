@@ -6,18 +6,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from utilsforecast._grid import (
+from utilsforecast.preprocessing import fill_gaps
+from utilsforecast.preprocessing._axes import (
     _group_max,
     _group_min,
-    check_step_fits_unit,
-    expand,
     first_off_anchor,
-    k_range,
     make_axis,
-    parse_freq,
-    place,
 )
-from utilsforecast.preprocessing import fill_gaps
+from utilsforecast.preprocessing._build import expand, k_range, place
+from utilsforecast.preprocessing._freq import check_step_fits_unit, parse_freq
 
 
 @pytest.mark.parametrize(
@@ -147,8 +144,15 @@ def g(rows, freq, start=None, end=None, tz=None):
 
 
 def test_int_phase_and_bounds():
-    assert g([(0, 1), (0, 5), (1, 2), (1, 6)], 2, start=[0, 0], end=[6, 6]) == \
-        [(0, 1), (0, 3), (0, 5), (1, 0), (1, 2), (1, 4), (1, 6)]
+    assert g([(0, 1), (0, 5), (1, 2), (1, 6)], 2, start=[0, 0], end=[6, 6]) == [
+        (0, 1),
+        (0, 3),
+        (0, 5),
+        (1, 0),
+        (1, 2),
+        (1, 4),
+        (1, 6),
+    ]
 
 
 def test_int8_near_max_no_overflow():
@@ -156,88 +160,165 @@ def test_int8_near_max_no_overflow():
 
 
 def test_fixed_keeps_phase():
-    assert g([(0, "2024-01-01 00:07"), (0, "2024-01-01 00:27")], "10min") == \
-        [(0, "2024-01-01 00:07"), (0, "2024-01-01 00:17"), (0, "2024-01-01 00:27")]
+    assert g([(0, "2024-01-01 00:07"), (0, "2024-01-01 00:27")], "10min") == [
+        (0, "2024-01-01 00:07"),
+        (0, "2024-01-01 00:17"),
+        (0, "2024-01-01 00:27"),
+    ]
 
 
 def test_day_time_of_day_from_most_rows():
-    assert g([(0, "2024-01-01 10:00"), (0, "2024-01-02 09:00"), (0, "2024-01-04 09:00")], "D") == \
-        [(0, "2024-01-02 09:00"), (0, "2024-01-03 09:00"), (0, "2024-01-04 09:00")]
+    assert g(
+        [(0, "2024-01-01 10:00"), (0, "2024-01-02 09:00"), (0, "2024-01-04 09:00")], "D"
+    ) == [(0, "2024-01-02 09:00"), (0, "2024-01-03 09:00"), (0, "2024-01-04 09:00")]
     # 09:00 wins; Jan 1 09:00 is before the series' start (10:00), and the 10:00 row is off the grid (lost-row warning, Task 6)
 
 
 def test_month_end_mode():
-    assert g([(0, "2024-02-29"), (0, "2024-04-30")], "ME") == [(0, "2024-02-29"), (0, "2024-03-31"), (0, "2024-04-30")]
+    assert g([(0, "2024-02-29"), (0, "2024-04-30")], "ME") == [
+        (0, "2024-02-29"),
+        (0, "2024-03-31"),
+        (0, "2024-04-30"),
+    ]
 
 
 def test_month_day_28_not_month_end():
-    assert g([(0, "2023-02-28"), (0, "2023-05-28")], "MS") == \
-        [(0, "2023-02-28"), (0, "2023-03-28"), (0, "2023-04-28"), (0, "2023-05-28")]
+    assert g([(0, "2023-02-28"), (0, "2023-05-28")], "MS") == [
+        (0, "2023-02-28"),
+        (0, "2023-03-28"),
+        (0, "2023-04-28"),
+        (0, "2023-05-28"),
+    ]
 
 
 def test_month_clamp_not_cumulative():
-    assert g([(0, "2024-01-30"), (0, "2024-03-30")], "MS") == [(0, "2024-01-30"), (0, "2024-02-29"), (0, "2024-03-30")]
+    assert g([(0, "2024-01-30"), (0, "2024-03-30")], "MS") == [
+        (0, "2024-01-30"),
+        (0, "2024-02-29"),
+        (0, "2024-03-30"),
+    ]
 
 
 def test_quarter_and_week():
-    assert g([(0, "2023-11-01"), (0, "2024-05-01")], "QS-NOV") == [(0, "2023-11-01"), (0, "2024-02-01"), (0, "2024-05-01")]
-    assert g([(0, "2024-01-01"), (0, "2024-01-15")], "W-SUN") == [(0, "2024-01-01"), (0, "2024-01-08"), (0, "2024-01-15")]
+    assert g([(0, "2023-11-01"), (0, "2024-05-01")], "QS-NOV") == [
+        (0, "2023-11-01"),
+        (0, "2024-02-01"),
+        (0, "2024-05-01"),
+    ]
+    assert g([(0, "2024-01-01"), (0, "2024-01-15")], "W-SUN") == [
+        (0, "2024-01-01"),
+        (0, "2024-01-08"),
+        (0, "2024-01-15"),
+    ]
 
 
 def test_bday_weekend_phase_rolls_forward():
-    assert g([(0, "2024-01-06"), (0, "2024-01-09")], "B") == [(0, "2024-01-08"), (0, "2024-01-09")]
+    assert g([(0, "2024-01-06"), (0, "2024-01-09")], "B") == [
+        (0, "2024-01-08"),
+        (0, "2024-01-09"),
+    ]
 
 
 def test_bound_extends_backwards_in_phase():
-    assert g([(0, "2024-01-03 09:00")], "D", start=["2024-01-01"], end=["2024-01-03 23:59"]) == \
-        [(0, "2024-01-01 09:00"), (0, "2024-01-02 09:00"), (0, "2024-01-03 09:00")]
+    assert g(
+        [(0, "2024-01-03 09:00")], "D", start=["2024-01-01"], end=["2024-01-03 23:59"]
+    ) == [(0, "2024-01-01 09:00"), (0, "2024-01-02 09:00"), (0, "2024-01-03 09:00")]
 
 
 def test_ns_precision_kept():
-    assert g([(0, "2024-01-01 00:00:00.000000001"), (0, "2024-01-03 00:00:00.000000001")], "D")[-1] == \
-        (0, "2024-01-03 00:00:00.000000001")
+    assert g(
+        [(0, "2024-01-01 00:00:00.000000001"), (0, "2024-01-03 00:00:00.000000001")],
+        "D",
+    )[-1] == (0, "2024-01-03 00:00:00.000000001")
 
 
 def test_unsorted_rows_and_codes():
     rows = [(1, "2024-01-03"), (0, "2024-01-02"), (1, "2024-01-01"), (0, "2024-01-01")]
     assert g(rows, "D") == [
-        (0, "2024-01-01"), (0, "2024-01-02"),
-        (1, "2024-01-01"), (1, "2024-01-02"), (1, "2024-01-03"),
+        (0, "2024-01-01"),
+        (0, "2024-01-02"),
+        (1, "2024-01-01"),
+        (1, "2024-01-02"),
+        (1, "2024-01-03"),
     ]
 
 
 def test_single_row_and_empty_series_dropped():
-    assert g([(0, "2024-01-31"), (1, "2024-01-05")], "MS", start=["2024-01-01", "2024-03-06"], end=["2024-04-30", "2024-03-31"]) == \
-        [(0, "2024-01-31"), (0, "2024-02-29"), (0, "2024-03-31"), (0, "2024-04-30")]
+    assert g(
+        [(0, "2024-01-31"), (1, "2024-01-05")],
+        "MS",
+        start=["2024-01-01", "2024-03-06"],
+        end=["2024-04-30", "2024-03-31"],
+    ) == [(0, "2024-01-31"), (0, "2024-02-29"), (0, "2024-03-31"), (0, "2024-04-30")]
 
 
 def test_santiago_skipped_midnight_first_row():
-    assert g([(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00"), (0, "2024-09-11T00:00-03:00")], "D", tz="America/Santiago") == \
-        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00"), (0, "2024-09-10T00:00-03:00"), (0, "2024-09-11T00:00-03:00")]
+    assert g(
+        [
+            (0, "2024-09-08T01:00-03:00"),
+            (0, "2024-09-09T00:00-03:00"),
+            (0, "2024-09-11T00:00-03:00"),
+        ],
+        "D",
+        tz="America/Santiago",
+    ) == [
+        (0, "2024-09-08T01:00-03:00"),
+        (0, "2024-09-09T00:00-03:00"),
+        (0, "2024-09-10T00:00-03:00"),
+        (0, "2024-09-11T00:00-03:00"),
+    ]
 
 
 def test_repeated_wall_time_uses_data_occurrence():
-    out = g([(0, "2024-11-02T01:30-04:00"), (0, "2024-11-03T01:30-05:00"), (0, "2024-11-05T01:30-05:00")], "D", tz="America/New_York")
+    out = g(
+        [
+            (0, "2024-11-02T01:30-04:00"),
+            (0, "2024-11-03T01:30-05:00"),
+            (0, "2024-11-05T01:30-05:00"),
+        ],
+        "D",
+        tz="America/New_York",
+    )
     assert out[1] == (0, "2024-11-03T01:30-05:00")
 
 
 def test_utc_clock_series_in_local_column():
-    out = g([(0, f"2024-03-{d:02d}T00:00+00:00") for d in (8, 9, 11, 12)], "D", tz="America/New_York")
-    assert [pd.Timestamp(ts) for _, ts in out] == [pd.Timestamp(f"2024-03-{d:02d}T00:00+00:00") for d in range(8, 13)]
+    out = g(
+        [(0, f"2024-03-{d:02d}T00:00+00:00") for d in (8, 9, 11, 12)],
+        "D",
+        tz="America/New_York",
+    )
+    assert [pd.Timestamp(ts) for _, ts in out] == [
+        pd.Timestamp(f"2024-03-{d:02d}T00:00+00:00") for d in range(8, 13)
+    ]
 
 
 def test_mixed_clocks_per_series():
-    local = [(0, f"2024-03-{d:02d}T00:00-05:00" if d < 10 else f"2024-03-{d:02d}T00:00-04:00") for d in (8, 9, 11)]
+    local = [
+        (
+            0,
+            f"2024-03-{d:02d}T00:00-05:00"
+            if d < 10
+            else f"2024-03-{d:02d}T00:00-04:00",
+        )
+        for d in (8, 9, 11)
+    ]
     utc = [(1, f"2024-03-{d:02d}T00:00+00:00") for d in (8, 9, 11)]
     out = g(local + utc, "D", tz="America/New_York")
-    assert len([r for r in out if r[0] == 0]) == 4 and len([r for r in out if r[0] == 1]) == 4
+    assert (
+        len([r for r in out if r[0] == 0]) == 4
+        and len([r for r in out if r[0] == 1]) == 4
+    )
 
 
 def test_lord_howe_daily_0215_across_30min_skip():
     rows = [(0, "2024-10-05T02:15+10:30"), (0, "2024-10-07T02:15+11:00")]
     # pandas shift_forward moves the skipped 02:15 to 03:00+11:00, matching stored rows
-    assert g(rows, "D", tz="Australia/Lord_Howe") == \
-        [(0, "2024-10-05T02:15+10:30"), (0, "2024-10-06T03:00+11:00"), (0, "2024-10-07T02:15+11:00")]
+    assert g(rows, "D", tz="Australia/Lord_Howe") == [
+        (0, "2024-10-05T02:15+10:30"),
+        (0, "2024-10-06T03:00+11:00"),
+        (0, "2024-10-07T02:15+11:00"),
+    ]
 
 
 def test_24h_is_absolute_1d_is_wall():
@@ -245,28 +326,58 @@ def test_24h_is_absolute_1d_is_wall():
     assert g(rows, "D", tz="America/New_York")[1] == (0, "2024-03-10T00:00-05:00")
     assert g(rows, "24h", tz="America/New_York")[1] == (0, "2024-03-10T00:00-05:00")
     assert len(g(rows, "D", tz="America/New_York")) == 3
-    assert len(g(rows, "24h", tz="America/New_York")) == 2  # next 24h point is Mar 11 01:00-04:00, after the series' end
+    assert (
+        len(g(rows, "24h", tz="America/New_York")) == 2
+    )  # next 24h point is Mar 11 01:00-04:00, after the series' end
 
 
-@pytest.mark.parametrize("tz", [ZoneInfo("Asia/Tokyo"), timezone(timedelta(hours=9))])  # Review Focus 3
+@pytest.mark.parametrize(
+    "tz", [ZoneInfo("Asia/Tokyo"), timezone(timedelta(hours=9))]
+)  # Review Focus 3
 def test_tz_objects(tz):
-    assert len(g([(0, "2024-01-01T00:00+09:00"), (0, "2024-01-03T00:00+09:00")], "D", tz=tz)) == 3
+    assert (
+        len(
+            g(
+                [(0, "2024-01-01T00:00+09:00"), (0, "2024-01-03T00:00+09:00")],
+                "D",
+                tz=tz,
+            )
+        )
+        == 3
+    )
 
 
 # shift-target rows must not vote in the time-of-day mode (spec rule 1)
 def test_santiago_shifted_row_does_not_win_tie():
-    assert g([(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00")], "D", tz="America/Santiago") == \
-        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00")]
+    assert g(
+        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00")],
+        "D",
+        tz="America/Santiago",
+    ) == [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00")]
 
 
 def test_santiago_shifted_row_does_not_set_phase_time():
-    assert g([(0, "2024-09-08T01:00-03:00"), (0, "2024-09-10T00:00-03:00")], "D", tz="America/Santiago") == \
-        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00"), (0, "2024-09-10T00:00-03:00")]
+    assert g(
+        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-10T00:00-03:00")],
+        "D",
+        tz="America/Santiago",
+    ) == [
+        (0, "2024-09-08T01:00-03:00"),
+        (0, "2024-09-09T00:00-03:00"),
+        (0, "2024-09-10T00:00-03:00"),
+    ]
 
 
 def test_lord_howe_shifted_row_does_not_win_tie():
-    assert g([(0, "2024-10-06T03:00+11:00"), (0, "2024-10-08T02:15+11:00")], "D", tz="Australia/Lord_Howe") == \
-        [(0, "2024-10-06T03:00+11:00"), (0, "2024-10-07T02:15+11:00"), (0, "2024-10-08T02:15+11:00")]
+    assert g(
+        [(0, "2024-10-06T03:00+11:00"), (0, "2024-10-08T02:15+11:00")],
+        "D",
+        tz="Australia/Lord_Howe",
+    ) == [
+        (0, "2024-10-06T03:00+11:00"),
+        (0, "2024-10-07T02:15+11:00"),
+        (0, "2024-10-08T02:15+11:00"),
+    ]
 
 
 def _first(rows):
@@ -276,22 +387,44 @@ def _first(rows):
 
 def test_off_anchor_detected():
     first = _first([(0, "2024-01-07"), (1, "2024-01-01")])  # Sun, Mon
-    assert first_off_anchor(first, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
+    assert (
+        first_off_anchor(first, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
+    )
 
 
 def test_on_anchor_and_unanchored():
     first = _first([(0, "2024-01-01")])
-    assert first_off_anchor(first, parse_freq("MS", "pandas"), unit="ns", tz=None) is None
-    assert first_off_anchor(first, parse_freq("1w", "polars"), unit="ns", tz=None) is None
+    assert (
+        first_off_anchor(first, parse_freq("MS", "pandas"), unit="ns", tz=None) is None
+    )
+    assert (
+        first_off_anchor(first, parse_freq("1w", "polars"), unit="ns", tz=None) is None
+    )
 
 
 def test_off_anchor_uses_earliest_row_wall_time_smallest_code():
     # code 1: earliest row is Sun (on), later Mon ignored; codes 2 and 3 off, code 0 on
-    rows = [(3, "2024-01-01"), (1, "2024-01-08"), (1, "2024-01-07"), (2, "2024-01-02"), (0, "2024-01-07")]
-    assert first_off_anchor(_first(rows), parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 2
+    rows = [
+        (3, "2024-01-01"),
+        (1, "2024-01-08"),
+        (1, "2024-01-07"),
+        (2, "2024-01-02"),
+        (0, "2024-01-07"),
+    ]
+    assert (
+        first_off_anchor(
+            _first(rows), parse_freq("W-SUN", "pandas"), unit="ns", tz=None
+        )
+        == 2
+    )
     # 2024-01-01 02:00 UTC is Sun 2023-12-31 21:00 in Bogota: on W-SUN in wall time
     first = _first([(0, "2024-01-01 02:00")])
-    assert first_off_anchor(first, parse_freq("W-SUN", "pandas"), unit="ns", tz="America/Bogota") is None
+    assert (
+        first_off_anchor(
+            first, parse_freq("W-SUN", "pandas"), unit="ns", tz="America/Bogota"
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize("freq", [2, "90min", "D", "2W", "MS", "ME", "QS", "2B"])
@@ -348,7 +481,9 @@ def test_k_range_bounds_inclusive(freq, points):
     codes, times = rows_to_arrays([(0, p) for p in points])
     pts = times.tolist()
     step = parse_freq(freq, "pandas")
-    axis = make_axis(codes, times, _group_min(codes, times, 1), step, unit="ns", tz=None)
+    axis = make_axis(
+        codes, times, _group_min(codes, times, 1), step, unit="ns", tz=None
+    )
 
     def grid(lo, hi):
         k_lo, k_hi = k_range(axis, np.array([lo]), np.array([hi]))
@@ -371,7 +506,13 @@ def test_k_range_bounds_inclusive(freq, points):
         (
             "D",
             "Europe/Berlin",
-            ["2024-03-29 02:30", "2024-03-30 02:30", "2024-10-25 02:30", "2024-10-26 02:30", "2024-10-28 02:30"],
+            [
+                "2024-03-29 02:30",
+                "2024-03-30 02:30",
+                "2024-10-25 02:30",
+                "2024-10-26 02:30",
+                "2024-10-28 02:30",
+            ],
         ),
         # day-31 phase clamps in short months and comes back
         ("MS", None, ["2024-01-31", "2024-03-31", "2024-05-31"]),
@@ -383,7 +524,14 @@ def test_k_range_matches_filtering_the_grid(freq, tz, rows):
     ts = ts.tz_localize(tz).tz_convert("UTC") if tz else ts
     codes = np.zeros(len(rows), dtype=np.int64)
     times = ts.asi8.astype(np.int64)
-    axis = make_axis(codes, times, _group_min(codes, times, 1), parse_freq(freq, "pandas"), unit="ns", tz=tz)
+    axis = make_axis(
+        codes,
+        times,
+        _group_min(codes, times, 1),
+        parse_freq(freq, "pandas"),
+        unit="ns",
+        tz=tz,
+    )
     wide = (times[0] - 400 * 86_400 * 10**9, times[-1] + 400 * 86_400 * 10**9)
     full = expand(axis, *k_range(axis, np.array([wide[0]]), np.array([wide[1]])))[1]
     hour = 3_600 * 10**9
@@ -413,7 +561,10 @@ def _utc(frame, polars):
     "kwargs,expected",
     [
         # the 10-27 point is 00:30 UTC; a bound at 01:15 UTC (02:15+01:00) is after it
-        (dict(start=pd.Timestamp("2024-10-27 01:15", tz="UTC"), end="per_serie"), ["10-28 01:30", "10-29 01:30"]),
+        (
+            dict(start=pd.Timestamp("2024-10-27 01:15", tz="UTC"), end="per_serie"),
+            ["10-28 01:30", "10-29 01:30"],
+        ),
         (
             dict(start="per_serie", end=pd.Timestamp("2024-10-27 01:15", tz="UTC")),
             ["10-25 00:30", "10-26 00:30", "10-27 00:30"],
@@ -431,7 +582,10 @@ def test_fill_gaps_bound_in_repeated_hour(polars, kwargs, expected):
         import polars as pl
 
         df, freq = pl.from_pandas(df), "1d"
-        kwargs = {k: (v.to_pydatetime() if isinstance(v, pd.Timestamp) else v) for k, v in kwargs.items()}
+        kwargs = {
+            k: (v.to_pydatetime() if isinstance(v, pd.Timestamp) else v)
+            for k, v in kwargs.items()
+        }
     with pytest.warns(UserWarning, match="outside start/end"):
         out = fill_gaps(df, freq=freq, **kwargs)
     assert _utc(out, polars) == expected
@@ -440,8 +594,14 @@ def test_fill_gaps_bound_in_repeated_hour(polars, kwargs, expected):
 def test_fill_gaps_global_end_in_repeated_hour():
     # another series ends at 02:15+01:00 on the fall-back day; series 0 keeps its 10-27 point
     df = _fold_df().iloc[:2]
-    ds2 = pd.DatetimeIndex(["2024-10-26 02:15"]).tz_localize("Europe/Berlin").append(
-        pd.DatetimeIndex([pd.Timestamp("2024-10-27 01:15", tz="UTC")]).tz_convert("Europe/Berlin")
+    ds2 = (
+        pd.DatetimeIndex(["2024-10-26 02:15"])
+        .tz_localize("Europe/Berlin")
+        .append(
+            pd.DatetimeIndex([pd.Timestamp("2024-10-27 01:15", tz="UTC")]).tz_convert(
+                "Europe/Berlin"
+            )
+        )
     )
     df = pd.concat([df, pd.DataFrame({"unique_id": 1, "ds": ds2, "y": [9, 9]})])
     out = fill_gaps(df, freq="D", end="global")

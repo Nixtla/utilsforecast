@@ -10,7 +10,6 @@ __all__ = [
 import re
 from typing import Optional, Union
 
-import numpy as np
 import pandas as pd
 
 from .compat import DataFrame, DFType, Series, pl, pl_DataFrame, pl_Series
@@ -137,12 +136,12 @@ def validate_freq(
     times: Series,
     freq: Union[str, int],
 ) -> None:
-    if _is_int_dtype(times) and not isinstance(freq, (int, np.integer)):
+    if _is_int_dtype(times) and not isinstance(freq, int):
         raise ValueError(
             "Time column contains integers but the specified frequency is not an integer. "
             "Please provide a valid integer, e.g. `freq=1`"
         )
-    if _is_dt_dtype(times) and isinstance(freq, (int, np.integer)):
+    if _is_dt_dtype(times) and isinstance(freq, int):
         raise ValueError(
             "Time column contains timestamps but the specified frequency is an integer. "
             "Please provide a valid pandas or polars offset, e.g. `freq='D'` or `freq='1d'`."

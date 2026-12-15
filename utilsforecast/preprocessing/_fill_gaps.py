@@ -1,0 +1,99 @@
+import warnings
+from datetime import date, datetime
+from typing import Union
+
+import narwhals as nw
+
+from ..compat import DFType
+from ._frames import gather_others
+from ._pipeline import build_grid
+
+
+def fill_gaps(
+    df: DFType,
+    freq: Union[str, int],
+    start: Union[str, int, date, datetime] = "per_serie",
+    end: Union[str, int, date, datetime] = "global",
+    id_col: str = "unique_id",
+    time_col: str = "ds",
+) -> DFType:
+    """Enforce start and end datetimes for dataframe.
+
+    Each serie's grid starts from its own first timestamp and steps by `freq` in
+    both directions. Bounds only limit the range, they never shift the grid.
+    Hourly and finer frequencies are fixed durations. Daily and coarser ones
+    follow the calendar on the wall clock, at the time of day and day of the
+    month most of the serie's rows have; a serie whose rows are all on month ends
+    stays on month ends. On a timezone-aware column these grids follow the local
+    clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
+    local one. The anchor in `freq` (e.g. the 'SUN'
+    in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
+    a warning.
+    Input rows that aren't on the grid are dropped with a warning.
+
+    Args:
+        df (pandas or polars DataFrame): Input data
+        freq (str or int): Series' frequency. A pandas offset alias for pandas
+            dataframes, a polars interval for polars ones, or a positive integer
+            for integer time columns.
+        start (str, int, date or datetime, optional): Earliest time of each serie's grid.
+            * 'per_serie' uses each serie's first timestamp
+            * 'global' uses the first timestamp seen in the data
+            * A date, or a string with only a date such as '2000-01-01', is 00:00 of that day
+            * A datetime, or a string with a time such as '2000-01-01 06:00', is that exact time
+            * An integer, for integer time columns
+            Strings must hold at least a full ISO date (YYYY-MM-DD).
+            Timezone-naive values are wall times in the time column's timezone. A wall time
+            the clock skips moves forward to the next valid time, and a repeated one is the
+            first occurrence, or the second for a datetime with fold=1.
+            A timezone-aware value requires a timezone-aware time column.
+            Defaults to "per_serie".
+        end (str, int, date or datetime, optional): Latest time of each serie's grid.
+            * 'per_serie' uses each serie's last timestamp
+            * 'global' uses the last timestamp seen in the data
+            * A date, or a string with only a date such as '2000-01-01', is the whole day
+            * A datetime, or a string with a time such as '2000-01-01 06:00', is that exact time
+            * An integer, for integer time columns
+            Same parsing rules as `start`.
+            Defaults to "global".
+        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
+
+    Returns:
+        pandas or polars DataFrame: Dataframe with gaps filled, sorted by id and time,
+            with columns `[id_col, time_col, *other columns]` and, for pandas, a new
+            RangeIndex. The id and time columns keep their types. New rows have nulls
+            in the other columns, so pandas casts their ints to float and their bools
+            to object.
+
+    Raises:
+        ValueError: If the inputs are invalid, there are duplicate (id, time) pairs or
+            a serie has no times between its start and end.
+        NotImplementedError: If `freq` isn't supported.
+    """
+    frame, grid, src, lost = build_grid(df, freq, start, end, id_col, time_col)
+    if grid is None:
+        return nw.maybe_reset_index(frame).to_native()
+    others = frame.drop(id_col, time_col).to_native()
+    others = gather_others(others, src)
+    res = nw.concat([grid, nw.from_native(others, eager_only=True)], how="horizontal")
+    outside, off_grid = lost
+    if outside.size or off_grid.size:
+        parts = []
+        if outside.size:
+            parts.append(
+                f"{outside.size} input row(s) are outside start/end and were dropped"
+            )
+        if off_grid.size:
+            uid, ds = frame.select(id_col, time_col).row(int(off_grid[0]))
+            parts.append(
+                f"{off_grid.size} input row(s) not on the grid of freq {freq!r}, "
+                f"e.g. ({id_col}={uid!r}, {time_col}={ds}). "
+                "Make sure all your times meet the specified frequency"
+            )
+        warnings.warn(
+            f"Some values were lost during filling: {'; '.join(parts)}.",
+            UserWarning,
+            stacklevel=2,
+        )
+    return nw.maybe_reset_index(res).to_native()
