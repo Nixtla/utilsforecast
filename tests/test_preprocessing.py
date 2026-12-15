@@ -996,6 +996,13 @@ def test_fill_gaps_pandas_global_start_keeps_series_phase(freq, a, b):
     _assert_fills_gaps({"a": a, "b": b}, freq, start="global")
 
 
+def test_fill_gaps_pandas_global_start_does_not_precede_data():
+    a = pd.date_range("2024-01-01 09:00", periods=2, freq="D")
+    b = pd.date_range("2024-01-02", periods=2, freq="D")
+    df = pd.DataFrame({"unique_id": ["a"] * 2 + ["b"] * 2, "ds": a.append(b), "y": 1.0})
+    pd.testing.assert_frame_equal(fill_gaps(df, freq="D", start="global"), df)
+
+
 def test_fill_gaps_pandas_multiple_quarters():
     freq = compat_freq("2QS")
     _assert_fills_gaps({"a": pd.date_range("2024-01-01", periods=5, freq=freq)}, freq)
