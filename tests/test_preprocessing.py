@@ -1073,6 +1073,45 @@ def test_fill_gaps_pandas_series_aligned_in_different_timezones(
     _assert_fills_gaps(series, freq, **kwargs)
 
 
+def _mixed_df(series):
+    return pd.concat(
+        [pd.DataFrame({"unique_id": uid, "ds": ds}) for uid, ds in series.items()],
+        ignore_index=True,
+    )
+
+
+@pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
+def test_fill_gaps_pandas_mixed_timezones_explicit_bounds(n_local, n_utc):
+    dates = pd.date_range("2024-03-01", periods=30, freq="D")
+    series = _local_and_utc_series(n_local, n_utc, dates, dates)
+    res = id_time_grid(_mixed_df(series), "D", start="2024-03-05", end="2024-03-25")
+    lo = pd.Timestamp("2024-03-05", tz="America/New_York")
+    hi = pd.Timestamp("2024-03-25", tz="UTC")
+    for uid, ds in series.items():
+        got = res.loc[res["unique_id"] == uid, "ds"]
+        if int(uid[1:]) % 2 == 0:
+            inside = ds[4:25]
+        else:
+            # UTC days of the bounds, but nothing before the local start
+            inside = ds[(ds >= lo) & (ds <= hi)]
+        assert got.tolist() == inside.tolist()
+    assert res["unique_id"].is_monotonic_increasing
+
+
+@pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
+@pytest.mark.parametrize("empty", ["local", "utc"])
+def test_fill_gaps_pandas_mixed_timezones_empty_serie_with_bound(
+    n_local, n_utc, empty
+):
+    dates = pd.date_range("2024-03-01", periods=30, freq="D")
+    series = _local_and_utc_series(n_local, n_utc, dates, dates)
+    # one serie of the chosen group starts after the end bound
+    uid = "s0" if empty == "local" else "s1"
+    series[uid] = series[uid][10:]
+    with pytest.raises(ValueError, match="don't have any times"):
+        id_time_grid(_mixed_df(series), "D", end="2024-03-05")
+
+
 @pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
 def test_fill_gaps_pandas_global_bounds_span_all_timezones(n_local, n_utc):
     local = pd.date_range("2024-03-05", "2024-03-10", freq="D")
