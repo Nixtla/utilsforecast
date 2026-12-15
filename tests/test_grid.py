@@ -7,12 +7,16 @@ import pandas as pd
 import pytest
 
 from utilsforecast._grid import (
+    _group_max,
+    _group_min,
     build_grid,
     check_step_fits_unit,
+    expand,
     first_off_anchor,
-    locate,
+    k_range,
+    make_axis,
     parse_freq,
-    sort_order,
+    place,
 )
 
 
@@ -254,40 +258,96 @@ def test_lord_howe_shifted_row_does_not_win_tie():
         [(0, "2024-10-06T03:00+11:00"), (0, "2024-10-07T02:15+11:00"), (0, "2024-10-08T02:15+11:00")]
 
 
+def _first(rows):
+    codes, times = rows_to_arrays(rows)
+    return _group_min(codes, times, codes.max() + 1)
+
+
 def test_off_anchor_detected():
-    codes, times = rows_to_arrays([(0, "2024-01-07"), (1, "2024-01-01")])  # Sun, Mon
-    assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
+    first = _first([(0, "2024-01-07"), (1, "2024-01-01")])  # Sun, Mon
+    assert first_off_anchor(first, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
 
 
 def test_on_anchor_and_unanchored():
-    codes, times = rows_to_arrays([(0, "2024-01-01")])
-    assert first_off_anchor(codes, times, parse_freq("MS", "pandas"), unit="ns", tz=None) is None
-    assert first_off_anchor(codes, times, parse_freq("1w", "polars"), unit="ns", tz=None) is None
+    first = _first([(0, "2024-01-01")])
+    assert first_off_anchor(first, parse_freq("MS", "pandas"), unit="ns", tz=None) is None
+    assert first_off_anchor(first, parse_freq("1w", "polars"), unit="ns", tz=None) is None
 
 
 def test_off_anchor_uses_earliest_row_wall_time_smallest_code():
-    # code 2: earliest row is Sun (on), later Mon ignored; codes 1 and 3 off
-    rows = [(3, "2024-01-01"), (2, "2024-01-08"), (2, "2024-01-07"), (1, "2024-01-02")]
-    codes, times = rows_to_arrays(rows)
-    assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
+    # code 1: earliest row is Sun (on), later Mon ignored; codes 2 and 3 off, code 0 on
+    rows = [(3, "2024-01-01"), (1, "2024-01-08"), (1, "2024-01-07"), (2, "2024-01-02"), (0, "2024-01-07")]
+    assert first_off_anchor(_first(rows), parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 2
     # 2024-01-01 02:00 UTC is Sun 2023-12-31 21:00 in Bogota: on W-SUN in wall time
-    codes, times = rows_to_arrays([(0, "2024-01-01 02:00")])
-    assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz="America/Bogota") is None
+    first = _first([(0, "2024-01-01 02:00")])
+    assert first_off_anchor(first, parse_freq("W-SUN", "pandas"), unit="ns", tz="America/Bogota") is None
 
 
-@pytest.mark.parametrize("seed", range(20))
-def test_locate_and_sort_order_match_brute_force(seed):
-    # uneven grids, lone points and off-grid rows exercise both the guess and the merge
+@pytest.mark.parametrize("freq", [2, "90min", "D", "2W", "MS", "ME", "QS", "2B"])
+@pytest.mark.parametrize("tz", [None, "America/New_York", "Australia/Lord_Howe"])
+@pytest.mark.parametrize("seed", range(5))
+def test_place_matches_brute_force(freq, tz, seed):
+    # rows on and off the grid, in any order, land on the grid row holding their exact time
     rng = np.random.default_rng(seed)
-    grid = {(c, t) for c in range(5) for t in np.cumsum(rng.integers(1, 4, rng.integers(1, 8)))}
-    grid_codes, grid_times = map(np.array, zip(*sorted(grid)))
-    rows = sorted({(c, t) for c in range(5) for t in rng.integers(0, 20, 4)})
-    codes, times = map(np.array, zip(*rows))
-    slot = {p: i for i, p in enumerate(zip(grid_codes, grid_times))}
-    expected = [slot.get(p, -1) for p in zip(codes, times)]
-    np.testing.assert_array_equal(locate(codes, times, grid_codes, grid_times), expected)
-    assert sort_order(codes, times) is None
-    shuffle = rng.permutation(codes.size)
-    order = sort_order(codes[shuffle], times[shuffle])
-    np.testing.assert_array_equal(codes[shuffle][order], codes)
-    np.testing.assert_array_equal(times[shuffle][order], times)
+    is_int = isinstance(freq, int)
+    if is_int and tz is not None:
+        pytest.skip("integer times have no tz")
+    span = 60 if is_int else 400 * 86_400 * 10**9
+    origin = 0 if is_int else pd.Timestamp("2024-01-15").value
+    noise = 1 if is_int else 1800 * 10**9
+    codes = rng.integers(0, 4, 60)
+    codes[:4] = np.arange(4)
+    times = origin + rng.integers(0, span // noise, 60) * noise
+    step = parse_freq(freq, "pandas")
+    unit = None if is_int else "ns"
+    first = _group_min(codes, times, 4)
+    axis = make_axis(codes, times, first, step, unit=unit, tz=tz)
+    k_lo, k_hi = k_range(axis, first, _group_max(codes, times, 4))
+    grid_codes, grid_times, counts = expand(axis, k_lo, k_hi)
+    # put some rows exactly on grid points
+    on = rng.integers(0, grid_codes.size, 30)
+    codes, times = np.r_[codes, grid_codes[on]], np.r_[times, grid_times[on]]
+    src, lost, dup = place(axis, codes, times, k_lo, counts, grid_times)
+    pairs = list(zip(codes.tolist(), times.tolist()))
+    assert dup == (len(set(pairs)) < len(pairs))
+    slot = {p: i for i, p in enumerate(zip(grid_codes.tolist(), grid_times.tolist()))}
+    assert len(slot) == grid_codes.size  # grid points are unique
+    assert sorted(slot) == list(slot)  # and sorted by (code, time)
+    assert set(lost.tolist()) == {i for i, p in enumerate(pairs) if p not in slot}
+    if not dup:
+        expected = np.full(grid_codes.size, -1)
+        for i, p in enumerate(pairs):
+            if p in slot:
+                expected[slot[p]] = i
+        np.testing.assert_array_equal(src, expected)
+
+
+@pytest.mark.parametrize(
+    "freq,points",
+    [
+        ("h", ["2024-01-15 00:00", "2024-01-15 01:00", "2024-01-15 02:00"]),  # fixed
+        ("D", ["2024-01-15", "2024-01-16", "2024-01-17"]),  # day
+        ("ME", ["2024-01-15", "2024-02-15", "2024-03-15"]),  # month, on the 15th
+        ("MS", ["2024-01-15", "2024-02-15", "2024-03-15"]),  # month, on the 15th
+        ("B", ["2024-01-15", "2024-01-16", "2024-01-17"]),  # bday
+    ],
+)
+def test_k_range_bounds_inclusive(freq, points):
+    # a bound exactly on a grid point keeps it; 1 ns inside drops it, 1 ns outside keeps it
+    codes, times = rows_to_arrays([(0, p) for p in points])
+    pts = times.tolist()
+    step = parse_freq(freq, "pandas")
+    axis = make_axis(codes, times, _group_min(codes, times, 1), step, unit="ns", tz=None)
+
+    def grid(lo, hi):
+        k_lo, k_hi = k_range(axis, np.array([lo]), np.array([hi]))
+        return expand(axis, k_lo, k_hi)[1].tolist()
+
+    assert grid(pts[0], pts[-1]) == pts
+    for i, p in enumerate(pts):
+        assert grid(p, pts[-1]) == pts[i:]
+        assert grid(p - 1, pts[-1]) == pts[i:]
+        assert grid(p + 1, pts[-1]) == pts[i + 1 :]
+        assert grid(pts[0], p) == pts[: i + 1]
+        assert grid(pts[0], p + 1) == pts[: i + 1]
+        assert grid(pts[0], p - 1) == pts[:i]
