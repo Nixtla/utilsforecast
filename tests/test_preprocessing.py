@@ -949,6 +949,30 @@ def _assert_fills_gaps(series, freq, reverse=False, **kwargs):
     pd.testing.assert_frame_equal(res, expected)
 
 
+def test_fill_gaps_pandas_first_and_last_on_nonexistent_midnight():
+    dates = pd.date_range("2023-09-03", "2024-09-08", freq="D").tz_localize(
+        "America/Santiago", nonexistent="shift_forward"
+    )
+    _assert_fills_gaps({"a": dates}, "D")
+
+
+def test_fill_gaps_pandas_single_point_on_nonexistent_midnight():
+    tz = "America/Santiago"
+    a = pd.date_range("2023-09-01", "2023-09-06", freq="D").tz_localize(
+        tz, nonexistent="shift_forward"
+    )
+    b = pd.DatetimeIndex(["2023-09-03 01:00"]).tz_localize(tz)
+    df = pd.concat(
+        [
+            pd.DataFrame({"unique_id": "a", "ds": a, "y": 1.0}),
+            pd.DataFrame({"unique_id": "b", "ds": b, "y": 1.0}),
+        ],
+        ignore_index=True,
+    )
+    res = fill_gaps(df, freq="D", start="global")
+    assert res[res["unique_id"] == "b"]["ds"].tolist() == a.tolist()
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_fill_gaps_pandas_series_with_different_time_of_day(reverse):
     series = {

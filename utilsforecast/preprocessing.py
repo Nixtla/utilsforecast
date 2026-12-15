@@ -143,21 +143,16 @@ def _calendar_grid(times_by_id, all_times, start, end, offset, unit, n):
     grid_tz = None if tz is None else _get_grid_tz(all_times)
     mins = _to_wall_time(pd.DatetimeIndex(times_by_id["min"]), grid_tz)
     maxs = _to_wall_time(pd.DatetimeIndex(times_by_id["max"]), grid_tz)
-    time_of_day = mins - mins.floor("D")
+    days = mins.floor("D")
+    time_of_day = mins - days
     if grid_tz is not None and str(grid_tz) != "UTC":
-        # a first time on a nonexistent midnight was shifted forward,
-        # the last time has the serie's time of day then
-        last_time_of_day = maxs - maxs.floor("D")
-        candidates = (mins.floor("D") + last_time_of_day).tz_localize(
+        # a first time on a nonexistent midnight was shifted forward to it
+        midnights = days.tz_localize(
             grid_tz,
-            ambiguous=np.ones(mins.size, dtype=bool),
+            ambiguous=np.ones(days.size, dtype=bool),
             nonexistent="shift_forward",
-        )
-        time_of_day = pd.TimedeltaIndex(
-            np.where(
-                candidates.tz_localize(None) == mins, last_time_of_day, time_of_day
-            )
-        )
+        ).tz_localize(None)
+        time_of_day = time_of_day.where(mins != midnights, pd.Timedelta(0))
     explicit_utc_start = grid_tz == "UTC" and isinstance(start, pd.Timestamp)
     grid_start = _align_start_to_utc(start) if explicit_utc_start else start
 
