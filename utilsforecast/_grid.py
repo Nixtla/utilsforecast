@@ -112,3 +112,127 @@ def check_step_fits_unit(step: Step, unit: str) -> None:
     raise ValueError(
         f"freq step {name} is finer than the {unit!r} resolution of the time column."
     )
+
+
+_DAY_NANOS = 86_400 * 10**9
+
+
+def _first_per_series(sorted_codes: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Value of each series' first row; rows sorted by code, every series present."""
+    first = np.r_[True, sorted_codes[1:] != sorted_codes[:-1]]
+    return values[first]
+
+
+def _mode_per_series(sorted_codes: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Most common value per series; ties go to the series' earliest row.
+
+    Rows must be sorted by (code, time) and every series 0..k-1 present.
+    """
+    order = np.lexsort((values, sorted_codes))  # stable: keeps time order in a run
+    c, v = sorted_codes[order], values[order]
+    run = np.flatnonzero(np.r_[True, (c[1:] != c[:-1]) | (v[1:] != v[:-1])])
+    count = np.diff(np.r_[run, c.size])
+    first_pos = order[run]
+    best = np.lexsort((first_pos, -count, c[run]))
+    return _first_per_series(c[run][best], v[run][best])
+
+
+def _month_start_day(months: np.ndarray) -> np.ndarray:
+    """Days since epoch of the 1st of each month (months since epoch)."""
+    return months.astype("M8[M]").astype("M8[D]").astype(np.int64)
+
+
+def _days_to_months(days: np.ndarray) -> np.ndarray:
+    return days.astype("M8[D]").astype("M8[M]").astype(np.int64)
+
+
+def _expand(k_lo: np.ndarray, k_hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """All (series, k) with k_lo[c] <= k <= k_hi[c], sorted by (series, k)."""
+    counts = np.maximum(k_hi - k_lo + 1, 0)
+    codes = np.repeat(np.arange(k_lo.size), counts)
+    offsets = np.arange(codes.size) - np.repeat(np.cumsum(counts) - counts, counts)
+    return codes, k_lo[codes] + offsets
+
+
+def _wall_grid(
+    sorted_codes: np.ndarray,
+    wall: np.ndarray,
+    step: Step,
+    unit: Optional[str],
+    lo: np.ndarray,
+    hi: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Candidate grid points on the wall clock, a superset of those in [lo, hi].
+
+    `wall` is sorted by (code, time) and in `unit` (None for int times).
+    The caller filters to the exact bounds.
+    """
+    n = step.n
+    if step.kind in ("int", "fixed"):
+        phase = _first_per_series(sorted_codes, wall)
+        size = n if step.kind == "int" else n // _UNIT_NANOS[unit]
+        codes, k = _expand((lo - phase) // size, -((phase - hi) // size))
+        return codes, phase[codes] + k * size
+
+    day = _DAY_NANOS // _UNIT_NANOS[unit]
+    days, tod = np.divmod(wall, day)
+    tod = _mode_per_series(sorted_codes, tod)
+    d0 = _first_per_series(sorted_codes, days)
+    lo_day, hi_day = lo // day, hi // day
+
+    if step.kind == "day":
+        codes, k = _expand((lo_day - d0) // n, -((d0 - hi_day) // n))
+        point_days = d0[codes] + k * n
+    elif step.kind == "bday":
+        d0 = np.busday_offset(d0.astype("M8[D]"), 0, roll="forward")
+
+        def bidx(d):
+            return np.busday_count(d0, d.astype("M8[D]"))
+
+        codes, k = _expand(bidx(lo_day) // n, -(-bidx(hi_day) // n))
+        point_days = np.busday_offset(d0[codes], k * n).astype(np.int64)
+    else:  # month
+        months = _days_to_months(days)
+        dom = days - _month_start_day(months) + 1
+        month_end = np.logical_and.reduceat(
+            _days_to_months(days + 1) != months,
+            np.flatnonzero(np.r_[True, sorted_codes[1:] != sorted_codes[:-1]]),
+        )
+        dom = _mode_per_series(sorted_codes, dom)
+        m0 = _first_per_series(sorted_codes, months)
+        lo_m, hi_m = _days_to_months(lo_day), _days_to_months(hi_day)
+        codes, k = _expand((lo_m - m0) // n, -((m0 - hi_m) // n))
+        point_months = m0[codes] + k * n
+        first = _month_start_day(point_months)
+        month_len = _month_start_day(point_months + 1) - first
+        point_dom = np.where(
+            month_end[codes], month_len, np.minimum(dom[codes], month_len)
+        )
+        point_days = first + point_dom - 1
+    return codes, point_days * day + tod[codes]
+
+
+def build_grid(
+    codes: np.ndarray,
+    times: np.ndarray,
+    step: Step,
+    *,
+    unit: Optional[str],
+    tz: Optional[str],
+    starts: np.ndarray,
+    ends: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Grid points of every series within its inclusive [starts, ends] bounds.
+
+    `codes` (0..k-1) and `times` are int64 per input row, in any order; times
+    are raw ints (`unit=None`) or epoch values in `unit`. Returns
+    `(grid_codes, grid_times)` sorted by (code, time); series without points
+    are absent.
+    """
+    if tz is not None:
+        raise NotImplementedError("tz-aware grids are not implemented yet.")
+    order = np.lexsort((times, codes))
+    sorted_codes, wall = codes[order], times[order]
+    grid_codes, grid_times = _wall_grid(sorted_codes, wall, step, unit, starts, ends)
+    keep = (grid_times >= starts[grid_codes]) & (grid_times <= ends[grid_codes])
+    return grid_codes[keep], grid_times[keep]
