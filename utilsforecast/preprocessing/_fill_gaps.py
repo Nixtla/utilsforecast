@@ -81,8 +81,10 @@ def fill_gaps(
     if outside.size or off_grid.size:
         parts = []
         if outside.size:
+            uid, ds = frame.select(id_col, time_col).row(int(outside[0]))
             parts.append(
-                f"{outside.size} input row(s) are outside start/end and were dropped"
+                f"{outside.size} input row(s) are outside start/end and were dropped, "
+                f"e.g. ({id_col}={uid!r}, {time_col}={ds})"
             )
         if off_grid.size:
             uid, ds = frame.select(id_col, time_col).row(int(off_grid[0]))
