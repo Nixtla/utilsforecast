@@ -674,6 +674,26 @@ def test_smqpc_warns_when_a_cutoff_averages_fewer_quantiles(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_smqpc_does_not_warn_when_every_quantile_is_missing_at_a_cutoff(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a"] * 6 + ["b"] * 6,
+            "ds": [1, 2, 3, 2, 3, 4] * 2,
+            "cutoff": [0, 0, 0, 1, 1, 1] * 2,
+            "lo": [8.0, 8.0, 9.0, np.nan, np.nan, np.nan]
+            + [8.0, 8.0, 9.0, 8.0, 9.0, 9.0],
+            "hi": [12.0, 12.0, 11.0, np.nan, np.nan, np.nan]
+            + [12.0, 12.0, 11.0, 14.0, 13.0, 12.0],
+        }
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = volatility_to_pandas(fs.smqpc(_engine(df, engine), M2, Q2), engine)
+    at_cutoff = res[(res["unique_id"] == "a") & (res["cutoff"] == 1)]
+    assert len(at_cutoff) == 1 and at_cutoff["m"].isna().all()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_smqpc_warns_when_a_quantile_forecast_is_infinite(engine):
     df = pd.DataFrame(
         {

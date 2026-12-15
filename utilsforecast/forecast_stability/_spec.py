@@ -68,7 +68,8 @@ class StabilitySpec:
             (the newer one).
         check: called once, on eager input only (skipped on lazy input), with the
             paired frame. It holds the id, time and cutoff columns (the cutoff is
-            the newer forecast's), each prediction column `c` (newer forecast) and
+            the newer forecast's), the older forecast's cutoff in `"__ufs_origin_prev"`,
+            each prediction column `c` (newer forecast) and
             `"__ufs_prev_" + c` (older forecast), and the target column when the
             metric is declared with `uses_target=True`. It returns nothing; use it
             to warn about the data.
@@ -318,7 +319,6 @@ def _pair_consecutive(
     id_col: str,
     time_col: str,
     cutoff_col: str,
-    checks: bool = True,
 ) -> tuple[Any, Any]:
     """Pair each forecast with the one from the serie's previous cutoff, same date.
 
@@ -328,9 +328,9 @@ def _pair_consecutive(
     one row per `(id, cutoff)` with its previous cutoff, for every cutoff but the
     first of each serie.
 
-    `checks` raises when no date is forecast from two consecutive cutoffs and warns
-    about uneven cutoffs; both are skipped on a lazy frame, as they would need to
-    read the data.
+    Raises when no date is forecast from two consecutive cutoffs and warns about
+    uneven cutoffs; both are skipped on a lazy frame, as they would need to read
+    the data.
     """
     if cutoff_col not in frame.columns:
         raise ValueError(
@@ -360,7 +360,7 @@ def _pair_consecutive(
         *[nw.col(c).alias(_PREV + c) for c in pred_cols],
     )
     pairs = current.join(previous, on=[id_col, time_col, _ORIGIN_PREV])
-    if checks and not lazy:
+    if not lazy:
         _warn_uneven_cutoffs(frame, origins, id_col, time_col, cutoff_col)
         if pairs.shape[0] == 0:
             raise ValueError(
