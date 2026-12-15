@@ -15,9 +15,11 @@ Every metric returns one row per series and cutoff, like the losses in
 first cutoff of each series is null. A missing cutoff is skipped: the
 forecasts are compared with the previous available cutoff on the dates both
 forecast, with a warning. Lazy polars input gives a lazy result and skips the
-checks that would read the data (the uneven-cutoff warning and the error when
-no date is forecast from two consecutive cutoffs). All the metrics work with
-`evaluate`, except in distributed evaluation.
+checks that would read the data (the uneven-cutoff warning, the error when no
+date is forecast from two consecutive cutoffs, the missing-quantile warnings of
+`sEV` and `sMQPC`, and the warning when `train_df` ends before a cutoff the
+scale needs). All the metrics work with `evaluate`, except in distributed
+evaluation.
 
 ## 1. Percentage change
 

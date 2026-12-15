@@ -19,6 +19,7 @@
       {
         "group": "Tutorials",
         "pages": [
+          "docs/tutorials/forecast_volatility.html",
           "docs/tutorials/multi_objective_model_selection.html",
           "docs/tutorials/rectify_strategy.html"
         ]
