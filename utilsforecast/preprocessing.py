@@ -176,11 +176,12 @@ def _calendar_grid(times_by_id, all_times, ids, start, end, offset, unit, n):
     else:
         local_uids, local_times = grid(times_by_id[~uses_utc], grid_tz=tz)
         utc_uids, utc_times = grid(times_by_id[uses_utc], grid_tz="UTC")
-        uids = np.concatenate([local_uids, utc_uids])
+        # Index.append keeps a categorical dtype, np.concatenate wouldn't
+        uids = local_uids.append(utc_uids)
         times = local_times.append(utc_times)
         # back to the order of the series, each one is in a single group
         order = np.argsort(times_by_id.index.get_indexer(uids), kind="stable")
-        uids = uids[order]
+        uids = uids.take(order)
         times = times[order]
     # a serie with another time of day can't go past the times in the data
     keep = np.ones(times.size, dtype=bool)

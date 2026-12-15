@@ -1081,6 +1081,18 @@ def _mixed_df(series):
 
 
 @pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
+def test_fill_gaps_pandas_mixed_timezones_keep_categorical_ids(n_local, n_utc):
+    dates = pd.date_range("2024-03-01", periods=20, freq="D")
+    df = _mixed_df(_local_and_utc_series(n_local, n_utc, dates, dates))
+    df["unique_id"] = df["unique_id"].astype("category")
+    df["y"] = 1.0
+    assert id_time_grid(df, "D")["unique_id"].dtype == "category"
+    res = fill_gaps(df, freq="D")
+    assert res["unique_id"].dtype == "category"
+    pd.testing.assert_frame_equal(res, df.reset_index(drop=True))
+
+
+@pytest.mark.parametrize("n_local, n_utc", [(1, 3), (3, 1)])
 def test_fill_gaps_pandas_mixed_timezones_explicit_bounds(n_local, n_utc):
     dates = pd.date_range("2024-03-01", periods=30, freq="D")
     series = _local_and_utc_series(n_local, n_utc, dates, dates)
