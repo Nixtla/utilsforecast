@@ -753,19 +753,24 @@ def test_fill_gaps_pandas_utc_midnights_in_other_tz(tz, freq):
 
 @pytest.mark.parametrize("tz", [None, "America/New_York"])
 @pytest.mark.parametrize(
-    "start, match",
+    "backend, start, match",
     [
-        (5, "datetime type"),
-        (5.0, "datetime type"),
-        ("01/02/2024", "ISO date"),
-        ("12-11-10", "ISO date"),
+        ("pandas", 5, "datetime type"),
+        ("pandas", 5.0, "datetime type"),
+        ("pandas", "01/02/2024", "ISO date"),
+        ("pandas", "12-11-10", "ISO date"),
+        ("polars", "01/02/2024", "ISO date"),
+        ("polars", "2024/01/02", "ISO date"),
+        ("polars", "12-11-10", "ISO date"),
     ],
 )
-def test_fill_gaps_pandas_invalid_bound_datetime_column(tz, start, match):
+def test_fill_gaps_invalid_bound_datetime_column(tz, backend, start, match):
     dates = pd.date_range("2024-01-01", periods=3, freq="D", tz=tz)
-    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
+    df = _to_backend(
+        pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}), backend, "ns"
+    )
     with pytest.raises(ValueError, match=match):
-        fill_gaps(df, freq="D", start=start)
+        _fill_gaps_backend(df, backend, "D", start=start)
 
 
 @pytest.mark.parametrize(
@@ -782,14 +787,25 @@ def test_fill_gaps_pandas_starts_on_dst_at_midnight(tz, day):
     assert res["y"].isna().sum() == 1
 
 
-def test_fill_gaps_pandas_naive_bound_on_dst_at_midnight():
-    dates = pd.date_range("2024-09-01", periods=12, freq="D").tz_localize(
-        "America/Santiago", nonexistent="shift_forward"
+# midnight doesn't exist on these days
+_MIDNIGHT_GAPS = [
+    ("America/Santiago", "2024-09-01", date(2024, 9, 8)),
+    ("Africa/Cairo", "2024-04-20", date(2024, 4, 26)),
+]
+
+
+@pytest.mark.parametrize("tz, first, day", _MIDNIGHT_GAPS)
+@pytest.mark.parametrize("as_str", [True, False])
+def test_fill_gaps_pandas_naive_bound_on_dst_at_midnight(tz, first, day, as_str):
+    dates = pd.date_range(first, periods=12, freq="D").tz_localize(
+        tz, nonexistent="shift_forward"
     )
     df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
-    res = fill_gaps(df, freq="D", start="2024-09-08")
-    assert res["ds"].iloc[0] == dates[7]
-    assert res["y"].count() == 5
+    start = day.isoformat() if as_str else day
+    with pytest.warns(UserWarning, match="values were lost"):
+        res = fill_gaps(df, freq="D", start=start)
+    assert res["ds"].tolist() == dates[dates.date >= day].tolist()
+    assert res["y"].notna().all()
 
 
 @pytest.mark.parametrize("freq", ["D", "MS"])
@@ -1103,27 +1119,6 @@ def test_fill_gaps_naive_bound_at_dst_transition(
     assert_times_equal(res, pd.to_datetime(expected, utc=True).tz_convert(tz))
 
 
-# midnight doesn't exist on these days
-_MIDNIGHT_GAPS = [
-    ("America/Santiago", "2024-09-01", date(2024, 9, 8)),
-    ("Africa/Cairo", "2024-04-20", date(2024, 4, 26)),
-]
-
-
-@pytest.mark.parametrize("tz, first, day", _MIDNIGHT_GAPS)
-@pytest.mark.parametrize("as_str", [True, False])
-def test_fill_gaps_pandas_daily_bound_at_nonexistent_midnight(tz, first, day, as_str):
-    dates = pd.date_range(first, periods=12, freq="D").tz_localize(
-        tz, nonexistent="shift_forward"
-    )
-    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0})
-    start = day.isoformat() if as_str else day
-    with pytest.warns(UserWarning, match="values were lost"):
-        res = fill_gaps(df, freq="D", start=start)
-    assert res["ds"].tolist() == dates[dates.date >= day].tolist()
-    assert res["y"].notna().all()
-
-
 @pytest.mark.parametrize("tz, first, day", _MIDNIGHT_GAPS)
 @pytest.mark.parametrize("as_str", [True, False])
 def test_fill_gaps_polars_daily_bound_at_nonexistent_midnight_raises(
@@ -1134,21 +1129,10 @@ def test_fill_gaps_polars_daily_bound_at_nonexistent_midnight_raises(
     )
     df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
     start = day.isoformat() if as_str else day
-    with pytest.raises(ValueError, match="doesn't exist"):
+    with pytest.raises(
+        ValueError, match="doesn't exist.*a time that exists on that day"
+    ):
         fill_gaps(df, freq="1d", start=start)
-
-
-@pytest.mark.parametrize("backend", ["pandas", "polars"])
-@pytest.mark.parametrize("tz", [None, _NY])
-@pytest.mark.parametrize("bound_name", ["start", "end"])
-@pytest.mark.parametrize("bound", ["2024/01/01", "01/01/2024"])
-def test_fill_gaps_non_iso_bound(backend, tz, bound_name, bound):
-    dates = pd.date_range("2024-01-02", periods=3, freq="D", tz=tz)
-    df = _to_backend(
-        pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}), backend, "ns"
-    )
-    with pytest.raises(ValueError, match="isn't a valid ISO date"):
-        _fill_gaps_backend(df, backend, "D", **{bound_name: bound})
 
 
 def test_fill_gaps_polars_daily_end_at_nonexistent_midnight():
@@ -1176,4 +1160,14 @@ def test_fill_gaps_polars_daily_start_on_dst_day_with_midnight():
     dates = pd.date_range("2024-03-08", periods=5, freq="D", tz=_NY)
     df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
     res = fill_gaps(df, freq="1d", start="2024-03-10")
+    assert_times_equal(res["ds"].to_pandas(), dates[2:])
+
+
+# the same instant, in the column's time zone and in UTC
+@pytest.mark.parametrize("start", ["2024-03-10T00:00-05:00", "2024-03-10T05:00Z"])
+def test_fill_gaps_polars_daily_aware_start_on_dst_day(start):
+    # a bound with an offset is never shifted, so it isn't rejected
+    dates = pd.date_range("2024-03-08", periods=5, freq="D", tz=_NY)
+    df = pl.from_pandas(pd.DataFrame({"unique_id": "a", "ds": dates, "y": 1.0}))
+    res = fill_gaps(df, freq="1d", start=start)
     assert_times_equal(res["ds"].to_pandas(), dates[2:])

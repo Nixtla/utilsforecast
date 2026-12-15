@@ -163,16 +163,18 @@ def _bound_to_pl(
         )
     # pandas keeps later periods at the usual wall time, polars would repeat a
     # shifted start in every period. The end only caps the range.
-    if is_start and target_tz is not None and _is_calendar_freq_pl(freq):
-        wall_time = pd.Timestamp(bound)
-        shifted = wall_time.tz is None and ts.tz_localize(None) != wall_time
-    else:
-        shifted = False
-    if shifted:
+    if (
+        is_start
+        and target_tz is not None
+        and _is_calendar_freq_pl(freq)
+        and (wall_time := pd.Timestamp(bound)).tz is None
+        and ts.tz_localize(None) != wall_time
+    ):
         raise ValueError(
             f"Bound {bound!r} doesn't exist in time zone {target_tz!r}, the clock "
             f"skips it. With polars and frequency {freq!r} the grid would use the next "
-            f"valid time, {ts.time()}, in every period. Use a bound on another day."
+            f"valid time, {ts.time()}, in every period. Use a time that exists on "
+            "that day, such as the data's time of day, or a bound on another day."
         )
     if target_dtype == pl.Date:
         return pl_Series([ts.date()], dtype=pl.Date)
