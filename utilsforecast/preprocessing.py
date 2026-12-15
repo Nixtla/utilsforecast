@@ -3,6 +3,7 @@
 __all__ = ["id_time_grid", "fill_gaps"]
 
 
+import re
 import warnings
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -23,16 +24,23 @@ def _parse_bound(bound, tz):
         if bound in ("per_serie", "global"):
             return bound
         # numpy only parses ISO dates, pandas also accepts ambiguous formats
-        iso_year = np.datetime64(bound[:10]).astype("datetime64[Y]")
+        invalid = ValueError(f"Bound {bound!r} isn't a valid ISO date.")
+        try:
+            iso_year = np.datetime64(bound[:10]).astype("datetime64[Y]")
+        except ValueError:
+            raise invalid from None
         if str(iso_year) != str(pd.Timestamp(bound).year):
-            raise ValueError(f"Bound {bound!r} isn't a valid ISO date.")
+            raise invalid
     elif not isinstance(bound, (date, np.datetime64)):
         raise ValueError(f"Time column has a datetime type but the bound is {bound!r}.")
     bound = pd.Timestamp(bound)
     if tz is None:
         return bound
     if bound.tz is None:
-        return bound.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+        # a repeated wall time is the first occurrence unless the bound has fold=1
+        return bound.tz_localize(
+            tz, ambiguous=not bound.fold, nonexistent="shift_forward"
+        )
     return bound.tz_convert(tz)
 
 
@@ -131,10 +139,58 @@ def _validate_bound_pl(
         )
 
 
+def _is_calendar_freq_pl(freq: Union[str, int]) -> bool:
+    """Whether a polars interval has a day, week, month, quarter or year unit.
+
+    Polars steps these in wall time, so the grid keeps the start's time of day.
+    """
+    return isinstance(freq, str) and re.search(r"\d+(d|w|mo|q|y)", freq) is not None
+
+
+def _bound_to_pl(
+    bound: Union[str, date, datetime],
+    target_dtype,
+    freq: Union[str, int],
+    is_start: bool,
+) -> pl_Series:
+    target_tz = getattr(target_dtype, "time_zone", None)
+    # parse like pandas, polars can't move a nonexistent wall time forward
+    ts = _parse_bound(bound, target_tz)
+    if ts.tz is not None and target_tz is None:
+        raise ValueError(
+            f"Bound {bound!r} is timezone-aware but the time column "
+            f"has type {target_dtype}, which has no timezone."
+        )
+    # pandas keeps later periods at the usual wall time, polars would repeat a
+    # shifted start in every period. The end only caps the range.
+    if is_start and target_tz is not None and _is_calendar_freq_pl(freq):
+        wall_time = pd.Timestamp(bound)
+        shifted = wall_time.tz is None and ts.tz_localize(None) != wall_time
+    else:
+        shifted = False
+    if shifted:
+        raise ValueError(
+            f"Bound {bound!r} doesn't exist in time zone {target_tz!r}, the clock "
+            f"skips it. With polars and frequency {freq!r} the grid would use the next "
+            f"valid time, {ts.time()}, in every period. Use a bound on another day."
+        )
+    if target_dtype == pl.Date:
+        return pl_Series([ts.date()], dtype=pl.Date)
+    if ts.tz is not None:
+        ts = ts.tz_convert(None)
+    # polars doesn't take seconds from numpy
+    unit = "ms" if ts.unit == "s" else ts.unit
+    val_s = pl_Series(np.array([ts.as_unit(unit).to_datetime64()]))
+    if target_tz is not None:
+        val_s = val_s.dt.replace_time_zone("UTC").dt.convert_time_zone(target_tz)
+    return val_s
+
+
 def _determine_bound_pl(
     bound: Union[str, int, date, datetime],
     times_by_id: pl_DataFrame,
     agg: str,
+    freq: Union[str, int],
 ) -> pl_Series:
     target_dtype = times_by_id[agg].dtype
     if bound == "per_serie":
@@ -144,21 +200,10 @@ def _determine_bound_pl(
             val = getattr(times_by_id[agg], agg)()
             val_s = pl_Series([val], dtype=target_dtype)
         else:
-            val_s = pl_Series([bound])
-            if isinstance(bound, str):
-                val_s = val_s.str.to_datetime()
-            target_tz = getattr(target_dtype, "time_zone", None)
-            bound_tz = getattr(val_s.dtype, "time_zone", None)
-            if bound_tz is not None and target_tz is None:
-                raise ValueError(
-                    f"Bound {bound!r} is timezone-aware but the time column "
-                    f"has type {target_dtype}, which has no timezone."
-                )
-            if target_tz is not None and bound_tz is None:
-                # naive bounds are wall times in the column's timezone
-                if val_s.dtype == pl.Date:
-                    val_s = val_s.cast(pl.Datetime(target_dtype.time_unit))
-                val_s = val_s.dt.replace_time_zone(target_tz)
+            if isinstance(bound, (str, date)):
+                val_s = _bound_to_pl(bound, target_dtype, freq, is_start=agg == "min")
+            else:
+                val_s = pl_Series([bound])
             val_s = val_s.cast(target_dtype)
         out = repeat(val_s, times_by_id.shape[0])
     return out
@@ -182,12 +227,17 @@ def id_time_grid(
             * 'global' uses the first timestamp seen in the data
             * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
+              A wall time the clock skips moves forward to the next valid time, and a repeated
+              one is the first occurrence, or the second for a datetime with fold=1.
+              With polars and a frequency in days, weeks, months, quarters or years, a skipped start raises.
             Defaults to "per_serie".
-        end (str, int, date or datetime, optional): Initial timestamp for the series.
+        end (str, int, date or datetime, optional): Final timestamp for the series.
             * 'per_serie' uses each serie's last timestamp
             * 'global' uses the last timestamp seen in the data
             * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
+              A wall time the clock skips moves forward to the next valid time, and a repeated
+              one is the first occurrence, or the second for a datetime with fold=1.
             Defaults to "global".
         id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
@@ -206,8 +256,8 @@ def id_time_grid(
             )
             .sort(id_col)
         )
-        starts = _determine_bound_pl(start, times_by_id, "min")
-        ends = _determine_bound_pl(end, times_by_id, "max")
+        starts = _determine_bound_pl(start, times_by_id, "min", freq)
+        ends = _determine_bound_pl(end, times_by_id, "max", freq)
         grid = pl_DataFrame({id_col: times_by_id[id_col]})
         if _is_int_dtype(starts):
             grid = grid.with_columns(
@@ -358,12 +408,17 @@ def fill_gaps(
             * 'global' uses the first timestamp seen in the data
             * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
+              A wall time the clock skips moves forward to the next valid time, and a repeated
+              one is the first occurrence, or the second for a datetime with fold=1.
+              With polars and a frequency in days, weeks, months, quarters or years, a skipped start raises.
             Defaults to "per_serie".
-        end (str, int, date or datetime, optional): Initial timestamp for the series.
+        end (str, int, date or datetime, optional): Final timestamp for the series.
             * 'per_serie' uses each serie's last timestamp
             * 'global' uses the last timestamp seen in the data
             * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)
               Timezone-naive timestamps are taken as wall times in the time column's timezone.
+              A wall time the clock skips moves forward to the next valid time, and a repeated
+              one is the first occurrence, or the second for a datetime with fold=1.
             Defaults to "global".
         id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
