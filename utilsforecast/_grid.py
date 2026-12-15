@@ -1,5 +1,6 @@
 """Backend-neutral grid arithmetic for `fill_gaps` (private)."""
 
+import datetime
 import re
 from dataclasses import dataclass
 from typing import Literal, Optional, Union
@@ -212,27 +213,86 @@ def _wall_grid(
     return codes, point_days * day + tod[codes]
 
 
+def _to_wall(times: np.ndarray, unit: str, tz) -> np.ndarray:
+    """UTC instants -> wall times in `tz`."""
+    idx = pd.DatetimeIndex(times.astype(f"M8[{unit}]")).tz_localize("UTC")
+    return idx.tz_convert(tz).tz_localize(None).asi8
+
+
+def _to_instants(wall: np.ndarray, unit: str, tz) -> tuple[np.ndarray, np.ndarray]:
+    """Wall times in `tz` -> (first, second) occurrence as UTC instants.
+
+    Skipped wall times move forward; both are equal unless the time repeats.
+    """
+    idx = pd.DatetimeIndex(wall.astype(f"M8[{unit}]"))
+    a, b = (
+        idx.tz_localize(
+            tz, ambiguous=np.full(wall.size, dst), nonexistent="shift_forward"
+        ).asi8
+        for dst in (True, False)
+    )
+    return np.minimum(a, b), np.maximum(a, b)
+
+
+def _all_per_series(sorted_codes: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    starts = np.flatnonzero(np.r_[True, sorted_codes[1:] != sorted_codes[:-1]])
+    return np.logical_and.reduceat(mask, starts)
+
+
 def build_grid(
     codes: np.ndarray,
     times: np.ndarray,
     step: Step,
     *,
     unit: Optional[str],
-    tz: Optional[str],
+    tz: Optional[Union[str, datetime.tzinfo]],
     starts: np.ndarray,
     ends: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Grid points of every series within its inclusive [starts, ends] bounds.
 
     `codes` (0..k-1) and `times` are int64 per input row, in any order; times
-    are raw ints (`unit=None`) or epoch values in `unit`. Returns
-    `(grid_codes, grid_times)` sorted by (code, time); series without points
-    are absent.
+    are raw ints (`unit=None`) or epoch values in `unit`, UTC instants when `tz`
+    is set. Returns `(grid_codes, grid_times)` sorted by (code, time); series
+    without points are absent.
     """
-    if tz is not None:
-        raise NotImplementedError("tz-aware grids are not implemented yet.")
     order = np.lexsort((times, codes))
-    sorted_codes, wall = codes[order], times[order]
-    grid_codes, grid_times = _wall_grid(sorted_codes, wall, step, unit, starts, ends)
+    sorted_codes, utc = codes[order], times[order]
+    if tz is None or step.kind in ("int", "fixed"):
+        grid_codes, grid_times = _wall_grid(sorted_codes, utc, step, unit, starts, ends)
+    else:
+        grid_codes, grid_times = _tz_grid(sorted_codes, utc, step, unit, tz, starts, ends)
     keep = (grid_times >= starts[grid_codes]) & (grid_times <= ends[grid_codes])
     return grid_codes[keep], grid_times[keep]
+
+
+def _tz_grid(sorted_codes, utc, step, unit, tz, starts, ends):
+    """Calendar grid on a tz-aware column: per-series clock, then instants."""
+    day = _DAY_NANOS // _UNIT_NANOS[unit]
+    local = _to_wall(utc, unit, tz)
+    days, tod = np.divmod(local, day)
+    mode = _mode_per_series(sorted_codes, tod)[sorted_codes]
+    # rule 1: a row is DST-shifted if the mode time on its date was skipped to it
+    shifted = _to_instants(days * day + mode, unit, tz)[0] == utc
+    rule1 = _all_per_series(sorted_codes, (tod == mode) | shifted)
+    # rule 2: every row on one UTC time of day
+    utc_tod = utc % day
+    first_tod = _first_per_series(sorted_codes, utc_tod)[sorted_codes]
+    rule2 = _all_per_series(sorted_codes, utc_tod == first_tod)
+    use_utc = ~rule1 & rule2
+
+    wall = np.where(use_utc[sorted_codes], utc, local)
+    # wall offsets are under a day, so this slack covers the instant bounds
+    grid_codes, grid_wall = _wall_grid(
+        sorted_codes, wall, step, unit, starts - day, ends + day
+    )
+    first, second = _to_instants(grid_wall, unit, tz)
+    # a repeated wall time takes the second occurrence only if the series has it
+    rep = np.flatnonzero(first != second)
+    if rep.size:
+        rows = pd.MultiIndex.from_arrays([sorted_codes, utc])
+        points = pd.MultiIndex.from_arrays([grid_codes[rep], second[rep]])
+        rep = rep[points.isin(rows)]
+        first[rep] = second[rep]
+    # points are >= 1 day apart, so localizing keeps them sorted
+    return grid_codes, np.where(use_utc[grid_codes], grid_wall, first)

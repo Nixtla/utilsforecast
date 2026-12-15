@@ -1,4 +1,6 @@
 import re
+from datetime import timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -85,9 +87,12 @@ def rows_to_arrays(rows):
     return codes, times
 
 
-def _fmt(v, is_int):
+def _fmt(v, is_int, tz=None):
     if is_int:
         return int(v)
+    if tz is not None:
+        ts = pd.Timestamp(int(v), tz="UTC").tz_convert(tz)
+        return ts.strftime("%Y-%m-%dT%H:%M") + ts.isoformat()[-6:]
     ts = pd.Timestamp(int(v))
     if ts == ts.normalize():
         return ts.strftime("%Y-%m-%d")
@@ -115,7 +120,7 @@ def g(rows, freq, start=None, end=None, tz=None):
         starts=starts,
         ends=ends,
     )
-    return [(int(c), _fmt(t, is_int)) for c, t in zip(gc, gt)]
+    return [(int(c), _fmt(t, is_int, tz)) for c, t in zip(gc, gt)]
 
 
 def test_int_phase_and_bounds():
@@ -181,3 +186,43 @@ def test_unsorted_rows_and_codes():
 def test_single_row_and_empty_series_dropped():
     assert g([(0, "2024-01-31"), (1, "2024-01-05")], "MS", start=["2024-01-01", "2024-03-06"], end=["2024-04-30", "2024-03-31"]) == \
         [(0, "2024-01-31"), (0, "2024-02-29"), (0, "2024-03-31"), (0, "2024-04-30")]
+
+
+def test_santiago_skipped_midnight_first_row():
+    assert g([(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00"), (0, "2024-09-11T00:00-03:00")], "D", tz="America/Santiago") == \
+        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00"), (0, "2024-09-10T00:00-03:00"), (0, "2024-09-11T00:00-03:00")]
+
+
+def test_repeated_wall_time_uses_data_occurrence():
+    out = g([(0, "2024-11-02T01:30-04:00"), (0, "2024-11-03T01:30-05:00"), (0, "2024-11-05T01:30-05:00")], "D", tz="America/New_York")
+    assert out[1] == (0, "2024-11-03T01:30-05:00")
+
+
+def test_utc_clock_series_in_local_column():
+    out = g([(0, f"2024-03-{d:02d}T00:00+00:00") for d in (8, 9, 11, 12)], "D", tz="America/New_York")
+    assert [pd.Timestamp(ts) for _, ts in out] == [pd.Timestamp(f"2024-03-{d:02d}T00:00+00:00") for d in range(8, 13)]
+
+
+def test_mixed_clocks_per_series():
+    local = [(0, f"2024-03-{d:02d}T00:00-05:00" if d < 10 else f"2024-03-{d:02d}T00:00-04:00") for d in (8, 9, 11)]
+    utc = [(1, f"2024-03-{d:02d}T00:00+00:00") for d in (8, 9, 11)]
+    out = g(local + utc, "D", tz="America/New_York")
+    assert len([r for r in out if r[0] == 0]) == 4 and len([r for r in out if r[0] == 1]) == 4
+
+
+def test_lord_howe_daily_0215_across_30min_skip():
+    rows = [(0, "2024-10-05T02:15+10:30"), (0, "2024-10-07T02:15+11:00")]
+    assert len(g(rows, "D", tz="Australia/Lord_Howe")) == 3
+
+
+def test_24h_is_absolute_1d_is_wall():
+    rows = [(0, "2024-03-09T00:00-05:00"), (0, "2024-03-11T00:00-04:00")]
+    assert g(rows, "D", tz="America/New_York")[1] == (0, "2024-03-10T00:00-05:00")
+    assert g(rows, "24h", tz="America/New_York")[1] == (0, "2024-03-10T00:00-05:00")
+    assert len(g(rows, "D", tz="America/New_York")) == 3
+    assert len(g(rows, "24h", tz="America/New_York")) == 2  # next 24h point is Mar 11 01:00-04:00, after the series' end
+
+
+@pytest.mark.parametrize("tz", [ZoneInfo("Asia/Tokyo"), timezone(timedelta(hours=9))])  # Review Focus 3
+def test_tz_objects(tz):
+    assert len(g([(0, "2024-01-01T00:00+09:00"), (0, "2024-01-03T00:00+09:00")], "D", tz=tz)) == 3
