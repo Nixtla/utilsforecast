@@ -264,6 +264,8 @@ def _scale(spec: StabilitySpec, args: Dict[str, Any], origins: Any, lazy: bool) 
         group_cols=[cutoff_col, id_col],
     )
     scale = nw.from_native(spec.scale(ctx)).lazy()
+    if "scale" not in scale.collect_schema():
+        raise ValueError('A StabilitySpec scale must return a "scale" column')
     scale = scale.select(
         nw.col(cutoff_col).alias(key), id_col, nw.col("scale").alias(_SCALE)
     )

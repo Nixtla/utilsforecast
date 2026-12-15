@@ -889,6 +889,27 @@ def test_metric_must_return_spec():
         bad(volatility_df("pandas", [[1.0], [2.0]], h=1), ["model"])
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_custom_scale_must_return_scale_column(engine):
+    @stability.point()
+    def bad(
+        df,
+        models,
+        id_col="unique_id",
+        time_col="ds",
+        cutoff_col="cutoff",
+        target_col="y",
+    ):
+        return StabilitySpec(
+            rows=lambda p: p.current - p.previous,
+            scale=lambda ctx: ctx.df.with_columns(s=nw.lit(1.0)),
+        )
+
+    df = volatility_df(engine, [[1.0, 2.0], [2.0, 3.0]], h=2)
+    with pytest.raises(ValueError, match='must return a "scale" column'):
+        bad(df, ["model"])
+
+
 def test_needs_train_is_read_from_the_signature():
     assert stability_meta(fs.masc).needs_train
     assert not stability_meta(fs.forecast_percentage_change).needs_train
