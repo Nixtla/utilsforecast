@@ -228,3 +228,19 @@ def test_24h_is_absolute_1d_is_wall():
 @pytest.mark.parametrize("tz", [ZoneInfo("Asia/Tokyo"), timezone(timedelta(hours=9))])  # Review Focus 3
 def test_tz_objects(tz):
     assert len(g([(0, "2024-01-01T00:00+09:00"), (0, "2024-01-03T00:00+09:00")], "D", tz=tz)) == 3
+
+
+# shift-target rows must not vote in the time-of-day mode (spec rule 1)
+def test_santiago_shifted_row_does_not_win_tie():
+    assert g([(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00")], "D", tz="America/Santiago") == \
+        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00")]
+
+
+def test_santiago_shifted_row_does_not_set_phase_time():
+    assert g([(0, "2024-09-08T01:00-03:00"), (0, "2024-09-10T00:00-03:00")], "D", tz="America/Santiago") == \
+        [(0, "2024-09-08T01:00-03:00"), (0, "2024-09-09T00:00-03:00"), (0, "2024-09-10T00:00-03:00")]
+
+
+def test_lord_howe_shifted_row_does_not_win_tie():
+    assert g([(0, "2024-10-06T03:00+11:00"), (0, "2024-10-08T02:15+11:00")], "D", tz="Australia/Lord_Howe") == \
+        [(0, "2024-10-06T03:00+11:00"), (0, "2024-10-07T02:15+11:00"), (0, "2024-10-08T02:15+11:00")]

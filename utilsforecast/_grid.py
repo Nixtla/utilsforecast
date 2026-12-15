@@ -162,10 +162,12 @@ def _wall_grid(
     unit: Optional[str],
     lo: np.ndarray,
     hi: np.ndarray,
+    tod: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Candidate grid points on the wall clock, a superset of those in [lo, hi].
 
     `wall` is sorted by (code, time) and in `unit` (None for int times).
+    `tod` is each series' time of day; by default the mode of its rows.
     The caller filters to the exact bounds.
     """
     n = step.n
@@ -176,8 +178,9 @@ def _wall_grid(
         return codes, phase[codes] + k * size
 
     day = _DAY_NANOS // _UNIT_NANOS[unit]
-    days, tod = np.divmod(wall, day)
-    tod = _mode_per_series(sorted_codes, tod)
+    days, row_tod = np.divmod(wall, day)
+    if tod is None:
+        tod = _mode_per_series(sorted_codes, row_tod)
     d0 = _first_per_series(sorted_codes, days)
     lo_day, hi_day = lo // day, hi // day
 
@@ -266,12 +269,43 @@ def build_grid(
     return grid_codes[keep], grid_times[keep]
 
 
+def _shift_targets(utc: np.ndarray, local: np.ndarray, unit: str, tz) -> np.ndarray:
+    """Rows sitting where shift_forward puts the skipped wall times of their date.
+
+    pandas sends every skipped time of one gap to the same instant, so localize
+    the gap's first (skipped) wall time. Only rows on dates with a forward gap
+    are searched; the transition is found by bisection on UTC offsets.
+    """
+    day = _DAY_NANOS // _UNIT_NANOS[unit]
+    d0 = local - local % day
+    lo = _to_instants(d0, unit, tz)[0]
+    gap = np.flatnonzero(_to_instants(d0 + day, unit, tz)[0] - lo < day)
+    out = np.zeros(utc.size, dtype=bool)
+    if gap.size == 0:
+        return out
+    # a day before the date's start is still on the old offset; hi is on the new one
+    a, b = lo[gap] - day, lo[gap] + day
+    new_offset = _to_wall(b, unit, tz) - b
+    while (b - a > 1).any():
+        m = a + (b - a) // 2
+        after = _to_wall(m, unit, tz) - m == new_offset
+        a, b = np.where(after, a, m), np.where(after, m, b)
+    # `a` is the last instant on the old offset; one unit later on its wall is skipped
+    landing = _to_instants(_to_wall(a, unit, tz) + 1, unit, tz)[0]
+    out[gap] = utc[gap] == landing
+    return out
+
+
 def _tz_grid(sorted_codes, utc, step, unit, tz, starts, ends):
     """Calendar grid on a tz-aware column: per-series clock, then instants."""
     day = _DAY_NANOS // _UNIT_NANOS[unit]
     local = _to_wall(utc, unit, tz)
     days, tod = np.divmod(local, day)
-    mode = _mode_per_series(sorted_codes, tod)[sorted_codes]
+    # shift targets don't vote, unless a series has nothing else
+    targets = _shift_targets(utc, local, unit, tz)
+    votes = ~targets | _all_per_series(sorted_codes, targets)[sorted_codes]
+    series_mode = _mode_per_series(sorted_codes[votes], tod[votes])
+    mode = series_mode[sorted_codes]
     # rule 1: a row is DST-shifted if the mode time on its date was skipped to it
     shifted = _to_instants(days * day + mode, unit, tz)[0] == utc
     rule1 = _all_per_series(sorted_codes, (tod == mode) | shifted)
@@ -283,8 +317,9 @@ def _tz_grid(sorted_codes, utc, step, unit, tz, starts, ends):
 
     wall = np.where(use_utc[sorted_codes], utc, local)
     # wall offsets are under a day, so this slack covers the instant bounds
+    series_tod = np.where(use_utc, _first_per_series(sorted_codes, utc_tod), series_mode)
     grid_codes, grid_wall = _wall_grid(
-        sorted_codes, wall, step, unit, starts - day, ends + day
+        sorted_codes, wall, step, unit, starts - day, ends + day, series_tod
     )
     first, second = _to_instants(grid_wall, unit, tz)
     # a repeated wall time takes the second occurrence only if the series has it
