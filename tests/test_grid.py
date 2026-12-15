@@ -1,5 +1,5 @@
 import re
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -18,6 +18,7 @@ from utilsforecast._grid import (
     parse_freq,
     place,
 )
+from utilsforecast.preprocessing import fill_gaps
 
 
 @pytest.mark.parametrize(
@@ -351,3 +352,87 @@ def test_k_range_bounds_inclusive(freq, points):
         assert grid(pts[0], p) == pts[: i + 1]
         assert grid(pts[0], p + 1) == pts[: i + 1]
         assert grid(pts[0], p - 1) == pts[:i]
+
+
+@pytest.mark.parametrize(
+    "freq,tz,rows",
+    [
+        # Berlin 02:30 daily across both 2024 transitions (spring skip, autumn repeat)
+        (
+            "D",
+            "Europe/Berlin",
+            ["2024-03-29 02:30", "2024-03-30 02:30", "2024-10-25 02:30", "2024-10-26 02:30", "2024-10-28 02:30"],
+        ),
+        # day-31 phase clamps in short months and comes back
+        ("MS", None, ["2024-01-31", "2024-03-31", "2024-05-31"]),
+    ],
+)
+def test_k_range_matches_filtering_the_grid(freq, tz, rows):
+    # rule: a series keeps every grid point p with start <= p <= end, compared by instant
+    ts = pd.DatetimeIndex(rows)
+    ts = ts.tz_localize(tz).tz_convert("UTC") if tz else ts
+    codes = np.zeros(len(rows), dtype=np.int64)
+    times = ts.asi8.astype(np.int64)
+    axis = make_axis(codes, times, _group_min(codes, times, 1), parse_freq(freq, "pandas"), unit="ns", tz=tz)
+    wide = (times[0] - 400 * 86_400 * 10**9, times[-1] + 400 * 86_400 * 10**9)
+    full = expand(axis, *k_range(axis, np.array([wide[0]]), np.array([wide[1]])))[1]
+    hour = 3_600 * 10**9
+    for p in full.tolist():
+        for d in (-hour, -1, 0, 1, hour):
+            b = np.array([p + d])
+            lo = expand(axis, *k_range(axis, b, np.array([wide[1]])))[1]
+            hi = expand(axis, *k_range(axis, np.array([wide[0]]), b))[1]
+            np.testing.assert_array_equal(lo, full[full >= b[0]])
+            np.testing.assert_array_equal(hi, full[full <= b[0]])
+
+
+def _fold_df():
+    ds = pd.DatetimeIndex(
+        ["2024-10-25 02:30", "2024-10-26 02:30", "2024-10-28 02:30", "2024-10-29 02:30"]
+    ).tz_localize("Europe/Berlin")
+    return pd.DataFrame({"unique_id": 0, "ds": ds, "y": range(4)})
+
+
+def _utc(frame, polars):
+    ds = frame["ds"].to_list() if polars else frame["ds"].tolist()
+    return [pd.Timestamp(x).tz_convert("UTC").strftime("%m-%d %H:%M") for x in ds]
+
+
+@pytest.mark.parametrize("polars", [False, True])
+@pytest.mark.parametrize(
+    "kwargs,expected",
+    [
+        # the 10-27 point is 00:30 UTC; a bound at 01:15 UTC (02:15+01:00) is after it
+        (dict(start=pd.Timestamp("2024-10-27 01:15", tz="UTC"), end="per_serie"), ["10-28 01:30", "10-29 01:30"]),
+        (
+            dict(start="per_serie", end=pd.Timestamp("2024-10-27 01:15", tz="UTC")),
+            ["10-25 00:30", "10-26 00:30", "10-27 00:30"],
+        ),
+        (
+            dict(start="per_serie", end=datetime(2024, 10, 27, 2, 15, fold=1)),
+            ["10-25 00:30", "10-26 00:30", "10-27 00:30"],
+        ),
+    ],
+)
+def test_fill_gaps_bound_in_repeated_hour(polars, kwargs, expected):
+    df = _fold_df()
+    freq = "D"
+    if polars:
+        import polars as pl
+
+        df, freq = pl.from_pandas(df), "1d"
+        kwargs = {k: (v.to_pydatetime() if isinstance(v, pd.Timestamp) else v) for k, v in kwargs.items()}
+    out = fill_gaps(df, freq=freq, **kwargs)
+    assert _utc(out, polars) == expected
+
+
+def test_fill_gaps_global_end_in_repeated_hour():
+    # another series ends at 02:15+01:00 on the fall-back day; series 0 keeps its 10-27 point
+    df = _fold_df().iloc[:2]
+    ds2 = pd.DatetimeIndex(["2024-10-26 02:15"]).tz_localize("Europe/Berlin").append(
+        pd.DatetimeIndex([pd.Timestamp("2024-10-27 01:15", tz="UTC")]).tz_convert("Europe/Berlin")
+    )
+    df = pd.concat([df, pd.DataFrame({"unique_id": 1, "ds": ds2, "y": [9, 9]})])
+    out = fill_gaps(df, freq="D", end="global")
+    got = out[out.unique_id == 0]
+    assert _utc(got, False) == ["10-25 00:30", "10-26 00:30", "10-27 00:30"]

@@ -247,8 +247,10 @@ def _shift_targets(utc: np.ndarray, local: np.ndarray, unit: str, tz) -> np.ndar
 # ---------------------------------------------------------------- axes: the date rules
 # An axis numbers the grid points of every series: `point(c, k)` is the k-th
 # point of series `c` (k may be negative) and `index(c, t)` the k of the last
-# point at or before `t`, give or take one. Bounds and input rows both go
-# through `index` and are then checked against `point`, so `point` alone
+# point at or before `t`, give or take one in either direction (a repeated
+# wall hour can make it one too low). Bounds and input rows both go through
+# `index` and are then checked against `point`: `k_range` corrects the guess
+# both ways, `place` drops a row whose slot isn't its time. So `point` alone
 # defines the grid.
 class _Even:
     """Evenly spaced points: integer and fixed steps, and days on one wall clock."""
@@ -400,10 +402,16 @@ def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
 def k_range(axis, starts: np.ndarray, ends: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """First and last k of each series within its inclusive [starts, ends]."""
     c = np.arange(starts.size)
-    k_lo = axis.index(c, starts)
+
+    def last_at_or_before(t):
+        # `index` may be one off in either direction; `point` has the last word
+        k = axis.index(c, t)
+        k -= axis.point(c, k) > t
+        return k + (axis.point(c, k + 1) <= t)
+
+    k_lo = last_at_or_before(starts)
     k_lo += axis.point(c, k_lo) < starts
-    k_hi = axis.index(c, ends)
-    k_hi -= axis.point(c, k_hi) > ends
+    k_hi = last_at_or_before(ends)
     return k_lo, k_hi
 
 
