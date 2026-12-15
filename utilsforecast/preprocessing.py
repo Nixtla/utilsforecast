@@ -120,9 +120,10 @@ def _snap(starts, ends, mins, step):
 
 
 def _ranges(starts, ends, step, index):
-    ranges = [np.arange(s, e + step, step) for s, e in zip(starts, ends)]
-    sizes = [r.size for r in ranges]
-    return np.repeat(index, sizes), np.concatenate(ranges), sizes
+    sizes = (ends - starts) // step + 1
+    # position of each value inside its serie
+    within = np.arange(sizes.sum()) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+    return np.repeat(index, sizes), np.repeat(starts, sizes) + within * step, sizes
 
 
 def _fixed_grid(times_by_id, start, end, step):
@@ -268,11 +269,12 @@ def _calendar_grid_in_tz(
         times = pd.DatetimeIndex(periods.astype("datetime64[ns]")) + time_of_day
     else:
         # periods start on their first day, rolling forward gives pandas' label (e.g. month end)
-        times = (
-            pd.DatetimeIndex(periods.astype("datetime64[ns]"))
-            + offset.base * 0
-            + time_of_day
-        )
+        # label each period once, from the first to the last, rows look theirs up
+        first = starts.min()
+        all_periods = np.arange(first, ends.max() + 1).astype("datetime64[ns]")
+        labels = (pd.DatetimeIndex(all_periods) + offset.base * 0).asi8
+        positions = (periods - first).astype(np.int64)
+        times = pd.DatetimeIndex(labels[positions] + time_of_day.view(np.int64))
     if tz is not None:
         # localizing is slow with DST and the series share most of their times
         localize_unique = grid_tz is tz and str(tz) != "UTC"
