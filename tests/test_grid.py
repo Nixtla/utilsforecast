@@ -212,7 +212,9 @@ def test_mixed_clocks_per_series():
 
 def test_lord_howe_daily_0215_across_30min_skip():
     rows = [(0, "2024-10-05T02:15+10:30"), (0, "2024-10-07T02:15+11:00")]
-    assert len(g(rows, "D", tz="Australia/Lord_Howe")) == 3
+    # pandas shift_forward moves the skipped 02:15 to 03:00+11:00, matching stored rows
+    assert g(rows, "D", tz="Australia/Lord_Howe") == \
+        [(0, "2024-10-05T02:15+10:30"), (0, "2024-10-06T03:00+11:00"), (0, "2024-10-07T02:15+11:00")]
 
 
 def test_24h_is_absolute_1d_is_wall():
