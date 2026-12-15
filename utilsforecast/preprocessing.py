@@ -356,7 +356,8 @@ def fill_gaps(
     src[pos[hit]] = row[hit]
     others = frame.drop(id_col, time_col).to_native()
     if isinstance(others, pl_DataFrame):
-        others = others.select(pl.all().gather(pl.Series(src).replace(-1, None)))
+        idx = pl.Series(src)
+        others = others.select(pl.all().gather(pl.when(idx >= 0).then(idx)))
     else:
         others = others.reset_index(drop=True).reindex(src).reset_index(drop=True)
     res = nw.concat([grid, nw.from_native(others, eager_only=True)], how="horizontal")

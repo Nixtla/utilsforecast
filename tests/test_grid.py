@@ -10,7 +10,9 @@ from utilsforecast._grid import (
     build_grid,
     check_step_fits_unit,
     first_off_anchor,
+    locate,
     parse_freq,
+    sort_order,
 )
 
 
@@ -271,3 +273,21 @@ def test_off_anchor_uses_earliest_row_wall_time_smallest_code():
     # 2024-01-01 02:00 UTC is Sun 2023-12-31 21:00 in Bogota: on W-SUN in wall time
     codes, times = rows_to_arrays([(0, "2024-01-01 02:00")])
     assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz="America/Bogota") is None
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_locate_and_sort_order_match_brute_force(seed):
+    # uneven grids, lone points and off-grid rows exercise both the guess and the merge
+    rng = np.random.default_rng(seed)
+    grid = {(c, t) for c in range(5) for t in np.cumsum(rng.integers(1, 4, rng.integers(1, 8)))}
+    grid_codes, grid_times = map(np.array, zip(*sorted(grid)))
+    rows = sorted({(c, t) for c in range(5) for t in rng.integers(0, 20, 4)})
+    codes, times = map(np.array, zip(*rows))
+    slot = {p: i for i, p in enumerate(zip(grid_codes, grid_times))}
+    expected = [slot.get(p, -1) for p in zip(codes, times)]
+    np.testing.assert_array_equal(locate(codes, times, grid_codes, grid_times), expected)
+    assert sort_order(codes, times) is None
+    shuffle = rng.permutation(codes.size)
+    order = sort_order(codes[shuffle], times[shuffle])
+    np.testing.assert_array_equal(codes[shuffle][order], codes)
+    np.testing.assert_array_equal(times[shuffle][order], times)

@@ -271,13 +271,7 @@ def sort_order(codes: np.ndarray, times: np.ndarray) -> Optional[np.ndarray]:
     return np.argsort(_pair_keys(codes, times))
 
 
-def locate(
-    codes: np.ndarray, times: np.ndarray, grid_codes: np.ndarray, grid_times: np.ndarray
-) -> np.ndarray:
-    """Grid row of each row, -1 if it isn't on the grid.
-
-    Rows and grid are both sorted by (code, time) without repeats.
-    """
+def _merge_locate(codes, times, grid_codes, grid_times) -> np.ndarray:
     key = _pair_keys(
         np.concatenate([codes, grid_codes]), np.concatenate([times, grid_times])
     )
@@ -289,6 +283,30 @@ def locate(
     pos = at - np.arange(at.size) - 1
     hit = (pos >= 0) & (grid_key[np.maximum(pos, 0)] == row_key)
     return np.where(hit, pos, -1)
+
+
+def locate(
+    codes: np.ndarray, times: np.ndarray, grid_codes: np.ndarray, grid_times: np.ndarray
+) -> np.ndarray:
+    """Grid row of each row, -1 if it isn't on the grid.
+
+    Rows and grid are both sorted by (code, time) without repeats.
+    """
+    # most grids are evenly spaced: guess each row's slot from its series'
+    # first step and check it; only the misses need the merge
+    top = grid_codes.size - 1
+    first = np.minimum(np.searchsorted(grid_codes, np.arange(codes[-1] + 1)), top)
+    step = grid_times[np.minimum(first + 1, top)] - grid_times[first]
+    step[step <= 0] = 1  # a wrong step (e.g. a lone point) only costs misses
+    k = (times - grid_times[first][codes]) // step[codes]
+    guess = np.clip(first[codes] + k, 0, top)
+    pos = np.where(
+        (grid_codes[guess] == codes) & (grid_times[guess] == times), guess, -1
+    )
+    miss = np.flatnonzero(pos < 0)
+    if miss.size:
+        pos[miss] = _merge_locate(codes[miss], times[miss], grid_codes, grid_times)
+    return pos
 
 
 def _all_per_series(sorted_codes: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -320,6 +338,8 @@ def build_grid(
     else:
         grid_codes, grid_times = _tz_grid(sorted_codes, utc, step, unit, tz, starts, ends)
     keep = (grid_times >= starts[grid_codes]) & (grid_times <= ends[grid_codes])
+    if keep.all():
+        return grid_codes, grid_times
     return grid_codes[keep], grid_times[keep]
 
 
