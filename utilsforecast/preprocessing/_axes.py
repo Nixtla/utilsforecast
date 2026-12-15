@@ -1,5 +1,6 @@
 """Grid axes: the date rules of each step kind (private)."""
 
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -245,7 +246,11 @@ def first_off_anchor(
     if step.anchor is None or unit is None:
         return None
     wall = _to_wall(first, unit, tz) if tz is not None else first
-    idx = pd.DatetimeIndex(wall.astype(f"M8[{unit}]"))
-    # idx is on the anchor iff stepping back then forward lands on idx
-    off = (idx - step.anchor + step.anchor) != idx
+    uniq, inv = np.unique(wall, return_inverse=True)
+    idx = pd.DatetimeIndex(uniq.astype(f"M8[{unit}]"))
+    with warnings.catch_warnings():
+        # some offsets (e.g. CustomBusinessDay) aren't vectorized; same result
+        warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
+        # idx is on the anchor iff stepping back then forward lands on idx
+        off = ((idx - step.anchor + step.anchor) != idx)[inv.ravel()]
     return int(np.flatnonzero(off)[0]) if off.any() else None

@@ -36,8 +36,6 @@ def call(fn, df, freq, kw):
     """`fn(df)` and the messages of the warnings it raised."""
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        # the anchor check of freq='C' isn't vectorized in pandas (known, harmless)
-        warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
         out = fn(df, freq=freq, **kw)
     assert all(w.category is UserWarning for w in rec)
     return out, [str(w.message) for w in rec]
@@ -118,8 +116,10 @@ def test_dtype_kept(fn, times, freq):
     lib = pl if isinstance(ds, pl.Series) else pd
     df = lib.DataFrame({"unique_id": ["a", "a"], "ds": ds, "y": [0.0, 1.0]})
     out = FNS[fn](df, freq=freq)
-    assert len(out) == 3
     assert dtypes(out) == dtypes(df)
+    # a 2-point input with a 1-step gap: first time, the next step, last time
+    first, last = list(ds)
+    assert list(out["ds"]) == [first, first + (last - first) / 2, last]
 
 
 # ---------------------------------------------------------------- output shape
