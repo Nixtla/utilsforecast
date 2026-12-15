@@ -19,7 +19,6 @@
       {
         "group": "Tutorials",
         "pages": [
-          "docs/tutorials/forecast_volatility.html",
           "docs/tutorials/multi_objective_model_selection.html",
           "docs/tutorials/rectify_strategy.html"
         ]
@@ -32,7 +31,6 @@
           "date_features.html",
           "evaluation.html",
           "losses.html",
-          "forecast_stability.html",
           "plotting.html",
           "data.html"
         ]
