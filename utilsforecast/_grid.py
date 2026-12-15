@@ -185,7 +185,12 @@ def _wall_grid(
     day = _DAY_NANOS // _UNIT_NANOS[unit]
     days, row_tod = np.divmod(wall, day)
     if tod is None:
-        tod = _mode_per_series(sorted_codes, row_tod)
+        # usually every row has one time of day, so no mode to compute
+        lo_tod, hi_tod = row_tod.min(), row_tod.max()
+        if lo_tod == hi_tod:
+            tod = np.full(lo.size, lo_tod)
+        else:
+            tod = _mode_per_series(sorted_codes, row_tod)
     d0 = _first_per_series(sorted_codes, days)
     lo_day, hi_day = lo // day, hi // day
 
@@ -251,6 +256,28 @@ def sort_order(codes: np.ndarray, times: np.ndarray) -> Optional[np.ndarray]:
     if np.all((c0 < c1) | ((c0 == c1) & (times[:-1] <= times[1:]))):
         return None
     return np.lexsort((times, codes))
+
+
+def locate(
+    codes: np.ndarray, times: np.ndarray, grid_codes: np.ndarray, grid_times: np.ndarray
+) -> np.ndarray:
+    """Grid row of each row, -1 if it isn't on the grid.
+
+    Rows and grid are both sorted by (code, time) without repeats.
+    """
+    # rank the times so one int64 key orders (code, time) without overflow
+    inv, uniq = pd.factorize(np.concatenate([times, grid_times]))
+    rank = np.empty(uniq.size, dtype=np.int64)
+    rank[np.argsort(uniq)] = np.arange(uniq.size)
+    key = np.concatenate([codes, grid_codes]) * uniq.size + rank[inv]
+    row_key, grid_key = key[: codes.size], key[codes.size :]
+    # a stable sort of two sorted runs is a linear merge; ties put grid rows first
+    merged = np.argsort(np.concatenate([grid_key, row_key]), kind="stable")
+    # rows keep their order, so the grid rows before row i number at - i
+    at = np.flatnonzero(merged >= grid_key.size)
+    pos = at - np.arange(at.size) - 1
+    hit = (pos >= 0) & (grid_key[np.maximum(pos, 0)] == row_key)
+    return np.where(hit, pos, -1)
 
 
 def _all_per_series(sorted_codes: np.ndarray, mask: np.ndarray) -> np.ndarray:

@@ -19,10 +19,11 @@ from ._grid import (
     build_grid,
     check_step_fits_unit,
     first_off_anchor,
+    locate,
     parse_freq,
+    sort_order,
 )
 from .compat import DFType, pl, pl_DataFrame, pl_Series
-from .processing import repeat
 from .validation import validate_format, validate_freq
 
 _EMPTY_SERIES_MSG = "Some series don't have any times between their start and end"
@@ -131,19 +132,27 @@ def _resolve_bound(
     unit: Optional[str],
     tz,
 ) -> np.ndarray:
-    """Inclusive int64 bound per series, in the encoding of `times`."""
+    """Inclusive int64 bound per series, in the encoding of `times`.
+
+    Rows are sorted by (code, time) and every series has some.
+    """
     is_start = which == "start"
     if isinstance(bound, str) and bound == "per_serie":
-        out = np.full(n_series, _I8.max if is_start else _I8.min)
-        (np.minimum if is_start else np.maximum).at(out, codes, times)
-        return out
+        side = "left" if is_start else "right"
+        edge = np.searchsorted(codes, np.arange(n_series), side=side)
+        return times[edge if is_start else edge - 1]
     if isinstance(bound, str) and bound == "global":
         return np.full(n_series, times.min() if is_start else times.max())
     return np.full(n_series, _bound_to_i8(bound, which, unit=unit, tz=tz))
 
 
 def _grid(df, freq, start, end, id_col: str, time_col: str):
-    """Validate the input and build the grid: (input frame, grid frame or None if empty)."""
+    """Validate the input and build the grid.
+
+    Returns the input frame, the grid frame (None if the input is empty) and
+    `(order, codes, times, grid_codes, grid_times)`: the rows sorted by (code, time)
+    through `order` (None if already sorted), and the grid in the same encoding.
+    """
     validate_format(df, id_col=id_col, time_col=time_col, target_col=None)
     if isinstance(freq, (bool, np.bool_, float, np.floating)):
         raise ValueError(f"freq must be a string or a positive integer, got {freq!r}.")
@@ -160,20 +169,27 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
             )
     frame = nw.from_native(df, eager_only=True)
     if len(frame) == 0:
-        return frame, None
-    if frame.select(id_col, time_col).is_duplicated().any():
-        raise ValueError(_DUPLICATES_MSG.format(id_col=id_col, time_col=time_col))
+        return frame, None, None
 
     # series codes follow the sorted unique ids
     uids = frame[id_col].unique().sort()
-    keys = (
-        frame.select(id_col)
-        .with_row_index("__row")
-        .join(uids.to_frame().with_row_index("__code"), on=id_col, how="left")
-    )
-    codes = np.empty(len(frame), dtype=np.int64)
-    codes[keys["__row"].to_numpy()] = keys["__code"].to_numpy()
+    if isinstance(df, pl_DataFrame):
+        keys = (
+            frame.select(id_col)
+            .with_row_index("__row")
+            .join(uids.to_frame().with_row_index("__code"), on=id_col, how="left")
+        )
+        codes = np.empty(len(frame), dtype=np.int64)
+        codes[keys["__row"].to_numpy()] = keys["__code"].to_numpy()
+    else:
+        # same order as `uids`, much faster than the join
+        codes = pd.factorize(df[id_col], sort=True)[0].astype(np.int64)
     n_series = len(uids)
+    order = sort_order(codes, values)
+    if order is not None:
+        codes, values = codes[order], values[order]
+    if np.any((codes[1:] == codes[:-1]) & (values[1:] == values[:-1])):
+        raise ValueError(_DUPLICATES_MSG.format(id_col=id_col, time_col=time_col))
 
     starts = _resolve_bound(start, "start", codes, values, n_series, unit=unit, tz=tz)
     ends = _resolve_bound(end, "end", codes, values, n_series, unit=unit, tz=tz)
@@ -190,7 +206,7 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
     grid_codes, grid_times = build_grid(
         codes, values, step, unit=unit, tz=tz, starts=starts, ends=ends
     )
-    counts = np.bincount(grid_codes, minlength=n_series)
+    counts = np.diff(np.searchsorted(grid_codes, np.arange(n_series + 1)))
     empty = np.flatnonzero(counts == 0)
     if empty.size:
         names = [uids.item(int(i)) for i in empty[:10]]
@@ -205,12 +221,10 @@ def _grid(df, freq, start, end, id_col: str, time_col: str):
             UserWarning,
             stacklevel=3,
         )
-    grid_ids = nw.from_native(repeat(uids.to_native(), counts), series_only=True)
-    grid_times = nw.from_native(_i8_to_time(grid_times, times), series_only=True)
-    grid = nw.from_dict(
-        {id_col: grid_ids.alias(id_col), time_col: grid_times.alias(time_col)}
-    )
-    return frame, grid
+    grid_ids = uids[grid_codes]
+    grid_ds = nw.from_native(_i8_to_time(grid_times, times), series_only=True)
+    grid = nw.from_dict({id_col: grid_ids.alias(id_col), time_col: grid_ds.alias(time_col)})
+    return frame, grid, (order, codes, values, grid_codes, grid_times)
 
 
 def id_time_grid(
@@ -266,7 +280,7 @@ def id_time_grid(
             a serie has no times between its start and end.
         NotImplementedError: If `freq` isn't supported.
     """
-    frame, grid = _grid(df, freq, start, end, id_col, time_col)
+    frame, grid, _ = _grid(df, freq, start, end, id_col, time_col)
     if grid is None:
         grid = frame.select(id_col, time_col)
     return nw.maybe_reset_index(grid).to_native()
@@ -330,24 +344,25 @@ def fill_gaps(
             a serie has no times between its start and end.
         NotImplementedError: If `freq` isn't supported.
     """
-    frame, grid = _grid(df, freq, start, end, id_col, time_col)
+    frame, grid, rows = _grid(df, freq, start, end, id_col, time_col)
     if grid is None:
         return nw.maybe_reset_index(frame).to_native()
-    # sort back to the grid's order, joins don't promise to keep it
-    res = (
-        grid.with_row_index("__grid_row")
-        .join(
-            frame.with_columns(__in_df=nw.lit(True)), on=[id_col, time_col], how="left"
-        )
-        .sort("__grid_row")
-    )
-    lost = len(frame) - res["__in_df"].count()
+    order, codes, times, grid_codes, grid_times = rows
+    pos = locate(codes, times, grid_codes, grid_times)
+    hit = pos >= 0
+    row = np.arange(pos.size) if order is None else order
+    # input row of each grid row, -1 for a new one
+    src = np.full(grid_codes.size, -1)
+    src[pos[hit]] = row[hit]
+    others = frame.drop(id_col, time_col).to_native()
+    if isinstance(others, pl_DataFrame):
+        others = others.select(pl.all().gather(pl.Series(src).replace(-1, None)))
+    else:
+        others = others.reset_index(drop=True).reindex(src).reset_index(drop=True)
+    res = nw.concat([grid, nw.from_native(others, eager_only=True)], how="horizontal")
+    lost = pos.size - hit.sum()
     if lost:
-        uid, ds = (
-            frame.select(id_col, time_col)
-            .join(grid, on=[id_col, time_col], how="anti")
-            .row(0)
-        )
+        uid, ds = frame.select(id_col, time_col).row(int(row[~hit].min()))
         warnings.warn(
             f"Some values were lost during filling: {lost} input row(s) not on "
             f"the grid of freq {freq!r}, e.g. ({id_col}={uid!r}, {time_col}={ds}). "
@@ -355,4 +370,4 @@ def fill_gaps(
             UserWarning,
             stacklevel=2,
         )
-    return nw.maybe_reset_index(res.drop("__grid_row", "__in_df")).to_native()
+    return nw.maybe_reset_index(res).to_native()
