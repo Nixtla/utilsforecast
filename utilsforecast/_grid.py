@@ -223,8 +223,9 @@ def _wall_grid(
 
 def _to_wall(times: np.ndarray, unit: str, tz) -> np.ndarray:
     """UTC instants -> wall times in `tz`."""
-    idx = pd.DatetimeIndex(times.astype(f"M8[{unit}]")).tz_localize("UTC")
-    return idx.tz_convert(tz).tz_localize(None).asi8
+    inv, uniq = pd.factorize(times)  # instants repeat across series
+    idx = pd.DatetimeIndex(uniq.astype(f"M8[{unit}]")).tz_localize("UTC")
+    return idx.tz_convert(tz).tz_localize(None).asi8[inv]
 
 
 def _to_instants(wall: np.ndarray, unit: str, tz) -> tuple[np.ndarray, np.ndarray]:
@@ -232,14 +233,24 @@ def _to_instants(wall: np.ndarray, unit: str, tz) -> tuple[np.ndarray, np.ndarra
 
     Skipped wall times move forward; both are equal unless the time repeats.
     """
-    idx = pd.DatetimeIndex(wall.astype(f"M8[{unit}]"))
+    # localizing is slow and wall times repeat across series: do each one once
+    inv, uniq = pd.factorize(wall)
+    idx = pd.DatetimeIndex(uniq.astype(f"M8[{unit}]"))
     a, b = (
         idx.tz_localize(
-            tz, ambiguous=np.full(wall.size, dst), nonexistent="shift_forward"
+            tz, ambiguous=np.full(uniq.size, dst), nonexistent="shift_forward"
         ).asi8
         for dst in (True, False)
     )
-    return np.minimum(a, b), np.maximum(a, b)
+    return np.minimum(a, b)[inv], np.maximum(a, b)[inv]
+
+
+def sort_order(codes: np.ndarray, times: np.ndarray) -> Optional[np.ndarray]:
+    """Order that sorts rows by (code, time), or None if they already are."""
+    c0, c1 = codes[:-1], codes[1:]
+    if np.all((c0 < c1) | ((c0 == c1) & (times[:-1] <= times[1:]))):
+        return None
+    return np.lexsort((times, codes))
 
 
 def _all_per_series(sorted_codes: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -264,8 +275,8 @@ def build_grid(
     is set. Returns `(grid_codes, grid_times)` sorted by (code, time); series
     without points are absent.
     """
-    order = np.lexsort((times, codes))
-    sorted_codes, utc = codes[order], times[order]
+    order = sort_order(codes, times)
+    sorted_codes, utc = (codes, times) if order is None else (codes[order], times[order])
     if tz is None or step.kind in ("int", "fixed"):
         grid_codes, grid_times = _wall_grid(sorted_codes, utc, step, unit, starts, ends)
     else:
@@ -344,10 +355,10 @@ def first_off_anchor(
     """Smallest series code whose earliest row is off `step.anchor` (wall time)."""
     if step.anchor is None or unit is None or codes.size == 0:
         return None
-    order = np.lexsort((times, codes))
-    sc = codes[order]
+    order = sort_order(codes, times)
+    sc, st = (codes, times) if order is None else (codes[order], times[order])
     firsts = np.flatnonzero(np.r_[True, sc[1:] != sc[:-1]])
-    phase = times[order][firsts]
+    phase = st[firsts]
     wall = _to_wall(phase, unit, tz) if tz is not None else phase
     idx = pd.DatetimeIndex(wall.astype(f"M8[{unit}]"))
     # idx is on the anchor iff stepping back then forward lands on idx
