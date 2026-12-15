@@ -66,9 +66,12 @@ class StabilitySpec:
             `scale_origin` picks.
         scale_origin: `"previous"` (the older forecast's cutoff) or `"current"`
             (the newer one).
-        check: called once with the paired frame (columns as in
-            `_pair_consecutive`'s `pairs`) on eager input, to warn about the data;
-            skipped on lazy input.
+        check: called once, on eager input only (skipped on lazy input), with the
+            paired frame. It holds the id, time and cutoff columns (the cutoff is
+            the newer forecast's), each prediction column `c` (newer forecast) and
+            `"__ufs_prev_" + c` (older forecast), and the target column when the
+            metric is declared with `uses_target=True`. It returns nothing; use it
+            to warn about the data.
     """
 
     rows: Union[RowFn, Dict[str, RowFn]]

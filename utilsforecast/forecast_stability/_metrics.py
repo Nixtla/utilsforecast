@@ -208,12 +208,8 @@ def _warn_dropped_quantiles(
     for i, cs in enumerate(models.values()):
         pair = Pair([nw.col(_PREV + c) for c in cs], [nw.col(c) for c in cs], None)
         exprs += [
-            (
-                ~at(j)(pair).is_null()
-                & ~nw.col(c).is_null()
-                & ~nw.col(_PREV + c).is_null()
-            ).alias(f"{i}_q{j}")
-            for j, c in enumerate(cs)
+            at(j)(pair).is_finite().fill_null(False).alias(f"{i}_q{j}")
+            for j in range(len(cs))
         ]
     if not exprs:
         return
@@ -226,18 +222,18 @@ def _warn_dropped_quantiles(
         .group_by(id_col, cutoff_col)
         .agg(*(nw.col(n).any() for n in names))
     )
-    exprs = []
+    totals_exprs = []
     for i, cs in enumerate(models.values()):
         ok = [nw.col(f"{i}_q{j}") for j in range(len(cs))]
         partial = nw.any_horizontal(*ok, ignore_nulls=False) & ~nw.all_horizontal(
             *ok, ignore_nulls=False
         )
-        exprs.append(partial.cast(nw.Int64).sum().alias(f"{i}_cutoffs"))
-        exprs += [
+        totals_exprs.append(partial.cast(nw.Int64).sum().alias(f"{i}_cutoffs"))
+        totals_exprs += [
             (partial & ~o).cast(nw.Int64).sum().alias(f"{i}_q{j}")
             for j, o in enumerate(ok)
         ]
-    totals = has.select(*exprs)
+    totals = has.select(*totals_exprs)
     counts = dict(zip(totals.columns, totals.row(0)))
     for i, model in enumerate(models):
         n = counts[f"{i}_cutoffs"]

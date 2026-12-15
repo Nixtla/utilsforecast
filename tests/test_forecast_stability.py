@@ -22,6 +22,7 @@ from utilsforecast.forecast_stability import (
     stability,
     stability_meta,
 )
+from utilsforecast.forecast_stability._metrics import _pinball
 
 warnings.filterwarnings("ignore", message="Unknown section References")
 
@@ -572,7 +573,6 @@ def _ev_with_recomputed_mask(
     cutoff_col="cutoff",
 ):
     """sEV with the original abs_y, which rebuilt EV to find the scored pairs."""
-    from utilsforecast.forecast_stability._metrics import _pinball
 
     qs = np.asarray(quantiles)
 
@@ -671,6 +671,21 @@ def test_smqpc_warns_when_a_cutoff_averages_fewer_quantiles(engine):
         fs.smqpc(_missing_quantile_df(engine), M2, Q2)
         if engine == "polars":
             fs.smqpc(df.lazy(), M2, Q2).collect()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_smqpc_warns_when_a_quantile_forecast_is_infinite(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": "id0",
+            "ds": [1, 2, 3, 2, 3, 4],
+            "cutoff": [0, 0, 0, 1, 1, 1],
+            "lo": [8.0, 8.0, 9.0, np.inf, np.inf, np.inf],
+            "hi": [12.0, 12.0, 11.0, 14.0, 13.0, 12.0],
+        }
+    )
+    with pytest.warns(UserWarning, match=r"smqpc: 1 cutoffs .* quantiles \[0.1\]"):
+        fs.smqpc(_engine(df, engine), M2, Q2)
 
 
 # --- MASC and RMSSC -----------------------------------------------------------
