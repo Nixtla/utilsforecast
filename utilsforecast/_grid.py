@@ -331,3 +331,20 @@ def _tz_grid(sorted_codes, utc, step, unit, tz, starts, ends):
         first[rep] = second[rep]
     # points are >= 1 day apart, so localizing keeps them sorted
     return grid_codes, np.where(use_utc[grid_codes], grid_wall, first)
+
+
+def first_off_anchor(
+    codes: np.ndarray, times: np.ndarray, step: Step, *, unit: Optional[str], tz
+) -> Optional[int]:
+    """Smallest series code whose earliest row is off `step.anchor` (wall time)."""
+    if step.anchor is None or unit is None or codes.size == 0:
+        return None
+    order = np.lexsort((times, codes))
+    sc = codes[order]
+    firsts = np.flatnonzero(np.r_[True, sc[1:] != sc[:-1]])
+    phase = times[order][firsts]
+    wall = _to_wall(phase, unit, tz) if tz is not None else phase
+    idx = pd.DatetimeIndex(wall.astype(f"M8[{unit}]"))
+    # idx is on the anchor iff stepping back then forward lands on idx
+    off = (idx - step.anchor + step.anchor) != idx
+    return int(sc[firsts][off][0]) if off.any() else None

@@ -6,7 +6,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from utilsforecast._grid import build_grid, check_step_fits_unit, parse_freq
+from utilsforecast._grid import (
+    build_grid,
+    check_step_fits_unit,
+    first_off_anchor,
+    parse_freq,
+)
 
 
 @pytest.mark.parametrize(
@@ -244,3 +249,24 @@ def test_santiago_shifted_row_does_not_set_phase_time():
 def test_lord_howe_shifted_row_does_not_win_tie():
     assert g([(0, "2024-10-06T03:00+11:00"), (0, "2024-10-08T02:15+11:00")], "D", tz="Australia/Lord_Howe") == \
         [(0, "2024-10-06T03:00+11:00"), (0, "2024-10-07T02:15+11:00"), (0, "2024-10-08T02:15+11:00")]
+
+
+def test_off_anchor_detected():
+    codes, times = rows_to_arrays([(0, "2024-01-07"), (1, "2024-01-01")])  # Sun, Mon
+    assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
+
+
+def test_on_anchor_and_unanchored():
+    codes, times = rows_to_arrays([(0, "2024-01-01")])
+    assert first_off_anchor(codes, times, parse_freq("MS", "pandas"), unit="ns", tz=None) is None
+    assert first_off_anchor(codes, times, parse_freq("1w", "polars"), unit="ns", tz=None) is None
+
+
+def test_off_anchor_uses_earliest_row_wall_time_smallest_code():
+    # code 2: earliest row is Sun (on), later Mon ignored; codes 1 and 3 off
+    rows = [(3, "2024-01-01"), (2, "2024-01-08"), (2, "2024-01-07"), (1, "2024-01-02")]
+    codes, times = rows_to_arrays(rows)
+    assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz=None) == 1
+    # 2024-01-01 02:00 UTC is Sun 2023-12-31 21:00 in Bogota: on W-SUN in wall time
+    codes, times = rows_to_arrays([(0, "2024-01-01 02:00")])
+    assert first_off_anchor(codes, times, parse_freq("W-SUN", "pandas"), unit="ns", tz="America/Bogota") is None
