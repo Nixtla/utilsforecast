@@ -137,7 +137,7 @@ def _fixed_grid(times_by_id, start, end, step):
     return uids, times
 
 
-def _calendar_grid(times_by_id, all_times, start, end, offset, unit, n):
+def _calendar_grid(times_by_id, all_times, ids, start, end, offset, unit, n):
     """Periods in wall time, labelled like pandas and at each serie's time of day."""
     tz = all_times.tz
     grid_tz = None if tz is None else _get_grid_tz(all_times)
@@ -146,13 +146,30 @@ def _calendar_grid(times_by_id, all_times, start, end, offset, unit, n):
     days = mins.floor("D")
     time_of_day = mins - days
     if grid_tz is not None and str(grid_tz) != "UTC":
-        # a first time on a nonexistent midnight was shifted forward to it
-        midnights = days.tz_localize(
-            grid_tz,
-            ambiguous=np.ones(days.size, dtype=bool),
-            nonexistent="shift_forward",
-        ).tz_localize(None)
-        time_of_day = time_of_day.where(mins != midnights, pd.Timedelta(0))
+        def gap_midnights(days):
+            return days.tz_localize(
+                grid_tz,
+                ambiguous=np.ones(days.size, dtype=bool),
+                nonexistent="shift_forward",
+            ).tz_localize(None)
+
+        # a first time on a nonexistent midnight was shifted forward to it,
+        # the time of day is then the one of the first row on another day
+        shifted = (mins == gap_midnights(days)) & (mins != days)
+        if shifted.any():
+            suspect = times_by_id.index[shifted]
+            rows = pd.DataFrame(
+                {"id": ids, "wall": _to_wall_time(all_times, grid_tz)}
+            )
+            rows = rows[rows["id"].isin(suspect)]
+            row_days = pd.DatetimeIndex(rows["wall"]).floor("D")
+            rows = rows[gap_midnights(row_days) == row_days]
+            first = rows.groupby("id", observed=True)["wall"].min()
+            first = first.reindex(suspect)
+            tod = (first - first.dt.floor("D")).fillna(pd.Timedelta(0))
+            time_of_day = time_of_day.to_numpy().copy()
+            time_of_day[shifted] = tod.to_numpy()
+            time_of_day = pd.TimedeltaIndex(time_of_day)
     explicit_utc_start = grid_tz == "UTC" and isinstance(start, pd.Timestamp)
     grid_start = _align_start_to_utc(start) if explicit_utc_start else start
 
@@ -362,7 +379,7 @@ def id_time_grid(
             )
         else:
             uids, times = _calendar_grid(
-                times_by_id, all_times, start, end, offset, unit, n
+                times_by_id, all_times, df[id_col], start, end, offset, unit, n
             )
     return pd.DataFrame(
         {

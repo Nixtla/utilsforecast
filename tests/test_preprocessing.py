@@ -956,6 +956,15 @@ def test_fill_gaps_pandas_first_and_last_on_nonexistent_midnight():
     _assert_fills_gaps({"a": dates}, "D")
 
 
+@pytest.mark.parametrize("end", ["2024-09-07", "2024-09-08"])
+def test_fill_gaps_pandas_one_am_starting_on_nonexistent_midnight(end):
+    # 01:00 is a real time of day, first (and maybe last) row is on a gap day
+    dates = pd.date_range("2023-09-03 01:00", end + " 01:00", freq="D").tz_localize(
+        "America/Santiago"
+    )
+    _assert_fills_gaps({"a": dates}, "D")
+
+
 def test_fill_gaps_pandas_single_point_on_nonexistent_midnight():
     tz = "America/Santiago"
     a = pd.date_range("2023-09-01", "2023-09-06", freq="D").tz_localize(
