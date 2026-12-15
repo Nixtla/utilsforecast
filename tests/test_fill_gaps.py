@@ -1,0 +1,220 @@
+"""Runs the tables in `fill_gaps_cases.py` on both backends, through `fill_gaps` and
+`id_time_grid`, plus the output-shape and warning checks that aren't table rows."""
+
+import ast
+import re
+import warnings
+
+import numpy as np
+import pandas as pd
+import polars as pl
+import pytest
+from fill_gaps_cases import BACKENDS, CASES, DTYPES, ERRORS, make, norm, to_rows
+
+from utilsforecast.preprocessing import fill_gaps, id_time_grid
+
+FNS = {"fill_gaps": fill_gaps, "id_time_grid": id_time_grid}
+# one part of the lost-row warning: "<n> input row(s) ... e.g. (unique_id=<id>, ds=<time>)"
+LOST_PART = re.compile(r"(\d+) input row\(s\) .*?e\.g\. \(unique_id=(.+?), ds=(.+?)\)")
+
+
+def per_backend(table):
+    """One param per backend that can express the row's freq."""
+    return [
+        pytest.param(b, p.values[0], id=f"{b}-{p.id}")
+        for p in table
+        for i, b in enumerate(BACKENDS)
+        if p.values[0]["freqs"][i] is not None
+    ]
+
+
+def freq_of(c, backend):
+    return c["freqs"][BACKENDS.index(backend)]
+
+
+def call(fn, df, freq, kw):
+    """`fn(df)` and the messages of the warnings it raised."""
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        # the anchor check of freq='C' isn't vectorized in pandas (known, harmless)
+        warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
+        out = fn(df, freq=freq, **kw)
+    assert all(w.category is UserWarning for w in rec)
+    return out, [str(w.message) for w in rec]
+
+
+def dtypes(df, cols=("unique_id", "ds")):
+    if isinstance(df, pl.DataFrame):
+        return [df.schema[c] for c in cols]
+    return [df[c].dtype for c in cols]
+
+
+def check_warnings(msgs, backend, freq, anchor, lost):
+    """At most one anchor and one lost-row warning, and nothing else.
+
+    `anchor` is the series the anchor warning must name (pandas only); `lost` the
+    `(id, time)` of the input rows missing from the output.
+    """
+    anchors = [m for m in msgs if "anchor" in m]
+    losts = [m for m in msgs if "lost" in m]
+    assert len(anchors) + len(losts) == len(msgs), msgs
+    if anchor is None or backend == "polars":
+        assert not anchors
+    else:
+        (msg,) = anchors
+        assert repr(freq) in msg and f"unique_id={anchor!r}" in msg
+        assert "filterwarnings" in msg  # says how to silence it
+    if not lost:
+        assert not losts
+        return
+    (msg,) = losts
+    total = 0
+    for part in msg.split("; "):
+        m = LOST_PART.search(part)
+        assert m, f"no count and example in {part!r}"
+        total += int(m[1])
+        ds = int(m[3]) if re.fullmatch(r"-?\d+", m[3]) else pd.Timestamp(m[3])
+        assert (ast.literal_eval(m[2]), ds) in lost, part
+    assert total == len(lost)
+
+
+# ---------------------------------------------------------------- the tables
+@pytest.mark.parametrize("backend,c", per_backend(CASES))
+def test_case(backend, c):
+    freq = freq_of(c, backend)
+    df = make(backend, c["rows"], c["tz"], c["unit"], c["dtype"])
+    expected = norm(c["expected"], c["tz"])
+    kept = {y for *_, y in expected}
+    inputs = norm(c["rows"], c["tz"])
+    lost = [(u, d) for i, (u, d) in enumerate(inputs) if float(i) not in kept]
+
+    res, msgs = call(fill_gaps, df, freq, c["kw"])
+    assert to_rows(res) == expected
+    assert list(res.columns) == ["unique_id", "ds", "y"]
+    assert dtypes(res) == dtypes(df)
+    if backend == "pandas":
+        assert res.index.equals(pd.RangeIndex(len(res)))
+    check_warnings(msgs, backend, freq, c["anchor"], lost)
+
+    grid, msgs = call(id_time_grid, df, freq, c["kw"])
+    assert to_rows(grid) == [(u, d) for u, d, _ in expected]
+    assert list(grid.columns) == ["unique_id", "ds"]
+    assert dtypes(grid) == dtypes(df)
+    check_warnings(msgs, backend, freq, c["anchor"], lost=[])
+
+
+@pytest.mark.parametrize("fn", FNS)
+@pytest.mark.parametrize("backend,c", per_backend(ERRORS))
+def test_error(fn, backend, c):
+    df = make(backend, c["rows"], c["tz"], c["unit"], c["dtype"])
+    with pytest.raises(c["exc"], match=c["match"]):
+        FNS[fn](df, freq=freq_of(c, backend), **c["kw"])
+
+
+@pytest.mark.parametrize("fn", FNS)
+@pytest.mark.parametrize("times,freq", DTYPES)
+def test_dtype_kept(fn, times, freq):
+    ds = times()
+    lib = pl if isinstance(ds, pl.Series) else pd
+    df = lib.DataFrame({"unique_id": ["a", "a"], "ds": ds, "y": [0.0, 1.0]})
+    out = FNS[fn](df, freq=freq)
+    assert len(out) == 3
+    assert dtypes(out) == dtypes(df)
+
+
+# ---------------------------------------------------------------- output shape
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "ds,freq,tz",
+    [("2024-01-01", "D", None), ("2024-01-01", "D", "Asia/Tokyo"), (1, 1, None)],
+)
+def test_empty_input_keeps_schema(backend, ds, freq, tz):
+    df = make(backend, [("a", ds)], tz).head(0)
+    freq = freq if isinstance(freq, int) or backend == "pandas" else "1d"
+    res = fill_gaps(df, freq=freq)
+    assert len(res) == 0 and list(res.columns) == ["unique_id", "ds", "y"]
+    assert dtypes(res, res.columns) == dtypes(df, df.columns)
+    grid = id_time_grid(df, freq=freq)
+    assert len(grid) == 0 and list(grid.columns) == ["unique_id", "ds"]
+    assert dtypes(grid) == dtypes(df)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_columns_order_and_extra_dtypes(backend):
+    df = pd.DataFrame(
+        {
+            "y": [0.0, 1.0, 2.0],
+            "ds": pd.to_datetime(["2024-01-03", "2024-01-01", "2024-01-01"]),
+            "unique_id": ["b", "b", "a"],
+            "i": np.array([1, 2, 3]),
+            "flag": [True, False, True],
+        },
+        index=[7, 8, 9],
+    )
+    df = df if backend == "pandas" else pl.from_pandas(df)
+    res = fill_gaps(df, freq="D" if backend == "pandas" else "1d")
+    assert list(res.columns) == ["unique_id", "ds", "y", "i", "flag"]
+    assert to_rows(res) == norm(
+        [("a", "2024-01-01", 2.0), ("a", "2024-01-02", None), ("a", "2024-01-03", None),
+         ("b", "2024-01-01", 1.0), ("b", "2024-01-02", None), ("b", "2024-01-03", 0.0)]
+    )  # fmt: skip
+    if backend == "pandas":
+        assert res.index.equals(pd.RangeIndex(6))
+        # pandas reindex rules: int -> float64, bool -> object
+        assert res["i"].dtype == np.float64 and res["flag"].dtype == object
+    else:
+        assert res.schema["i"] == pl.Int64 and res.schema["flag"] == pl.Boolean
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_categorical_ids_keep_dtype_and_drop_unobserved(backend):
+    ids = pd.Categorical(["b", "b", "a"], categories=["c", "b", "a"])
+    ds = pd.to_datetime(["2024-01-01", "2024-01-03", "2024-01-01"])
+    df = pd.DataFrame({"unique_id": ids, "ds": ds, "y": [0.0, 1.0, 2.0]})
+    df = df if backend == "pandas" else pl.from_pandas(df)
+    freq = "D" if backend == "pandas" else "1d"
+    for fn in FNS.values():
+        res = fn(df, freq=freq)
+        assert dtypes(res) == dtypes(df)
+        # sorted in category order
+        assert [str(u) for u, *_ in to_rows(res)] == ["b", "b", "b", "a", "a", "a"]
+
+
+# ---------------------------------------------------------------- lost-row warning
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "times,start,outside,off_grid",
+    [
+        (["2024-01-01", "2024-01-02", "2024-01-03"], "2024-01-02", True, False),
+        (["2024-01-01", "2024-01-01 12:00", "2024-01-02"], "per_serie", False, True),
+        (
+            ["2024-01-01", "2024-01-02", "2024-01-02 12:00", "2024-01-03"],
+            "2024-01-02",
+            True,
+            True,
+        ),
+    ],
+    ids=["outside", "off_grid", "both"],
+)
+def test_lost_warning_says_why(backend, times, start, outside, off_grid):
+    freq = "D" if backend == "pandas" else "1d"
+    df = make(backend, [("a", t) for t in times])
+    _, msgs = call(fill_gaps, df, freq, {"start": start})
+    (msg,) = msgs
+    assert ("outside start/end" in msg) is outside
+    assert (f"not on the grid of freq {freq!r}" in msg) is off_grid
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"y": [np.nan, 1.0], "z": [1.0, 2.0]}],
+    ids=["no_extra_columns", "nan_in_first_extra"],
+)
+def test_lost_warning_checks_rows_not_values(backend, extra):
+    ds = pd.to_datetime(["2024-01-01 05:00", "2024-01-02 00:00"])
+    df = pd.DataFrame({"unique_id": "a", "ds": ds, **extra})
+    df = df if backend == "pandas" else pl.from_pandas(df)
+    _, msgs = call(fill_gaps, df, "D" if backend == "pandas" else "1d", {})
+    (msg,) = msgs
+    assert "1 input row(s)" in msg and "ds=2024-01-02 00:00:00" in msg
