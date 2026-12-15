@@ -160,7 +160,8 @@ def smqpc(
     """Symmetric Multi-Quantile Percentage Change (sMQPC)
 
     The mean of `sqpc` over `quantiles`: each quantile's sQPC is the mean over its
-    own valid pairs at each cutoff, and those are averaged with equal weight.
+    own valid pairs at each cutoff, and those are averaged with equal weight. A cutoff
+    where some quantile has no valid pair averages the remaining ones, with a warning.
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
@@ -187,7 +188,68 @@ def smqpc(
     return StabilitySpec(
         rows={f"q{i}": at(i) for i in range(n)},
         combine=lambda g: nw.mean_horizontal(*(g[f"q{i}"] for i in range(n))),
+        check=lambda pairs: _warn_dropped_quantiles(
+            pairs, models, quantiles, at, id_col, cutoff_col
+        ),
     )
+
+
+def _warn_dropped_quantiles(
+    frame: nw.DataFrame,
+    models: Dict[str, List[str]],
+    qs: np.ndarray,
+    at: Callable,
+    id_col: str,
+    cutoff_col: str,
+) -> None:
+    """Warn, per model, about the cutoffs of `frame` that sMQPC scores without some of `qs`."""
+    models = {m: list(cs) for m, cs in models.items() if len(cs) == len(qs)}
+    exprs = []
+    for i, cs in enumerate(models.values()):
+        pair = Pair([nw.col(_PREV + c) for c in cs], [nw.col(c) for c in cs], None)
+        exprs += [
+            (
+                ~at(j)(pair).is_null()
+                & ~nw.col(c).is_null()
+                & ~nw.col(_PREV + c).is_null()
+            ).alias(f"{i}_q{j}")
+            for j, c in enumerate(cs)
+        ]
+    if not exprs:
+        return
+    # simple aggregations only: a compound group-by expression is slow on pandas
+    names = [
+        f"{i}_q{j}" for i, cs in enumerate(models.values()) for j in range(len(cs))
+    ]
+    has = (
+        frame.select(id_col, cutoff_col, *exprs)
+        .group_by(id_col, cutoff_col)
+        .agg(*(nw.col(n).any() for n in names))
+    )
+    exprs = []
+    for i, cs in enumerate(models.values()):
+        ok = [nw.col(f"{i}_q{j}") for j in range(len(cs))]
+        partial = nw.any_horizontal(*ok, ignore_nulls=False) & ~nw.all_horizontal(
+            *ok, ignore_nulls=False
+        )
+        exprs.append(partial.cast(nw.Int64).sum().alias(f"{i}_cutoffs"))
+        exprs += [
+            (partial & ~o).cast(nw.Int64).sum().alias(f"{i}_q{j}")
+            for j, o in enumerate(ok)
+        ]
+    totals = has.select(*exprs)
+    counts = dict(zip(totals.columns, totals.row(0)))
+    for i, model in enumerate(models):
+        n = counts[f"{i}_cutoffs"]
+        if n:
+            dropped = [float(q) for j, q in enumerate(qs) if counts[f"{i}_q{j}"]]
+            warnings.warn(
+                f"smqpc: {n} cutoffs of model {model!r} were scored without "
+                f"quantiles {dropped} because they had no valid pairs; their sMQPC "
+                "averages the remaining quantiles.",
+                UserWarning,
+                stacklevel=_external_stacklevel(),
+            )
 
 
 def _warn_missing_quantiles(

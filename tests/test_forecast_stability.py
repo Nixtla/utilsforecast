@@ -570,6 +570,34 @@ def test_smqpc_scores_each_quantile_on_its_own_pairs(engine):
     assert revised(res, engine, "m").item() == pytest.approx((lo + hi) / 2)
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_smqpc_warns_when_a_cutoff_averages_fewer_quantiles(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": "id0",
+            "ds": [1, 2, 3, 2, 3, 4],
+            "cutoff": [0, 0, 0, 1, 1, 1],
+            "lo": [8.0, 8.0, 9.0, np.nan, np.nan, np.nan],
+            "hi": [12.0, 12.0, 11.0, 14.0, 13.0, 12.0],
+        }
+    )
+    df = _engine(df, engine)
+    with pytest.warns(
+        UserWarning, match=r"smqpc: 1 cutoffs .* quantiles \[0.1\]"
+    ) as rec:
+        res = fs.smqpc(df, M2, Q2)
+    assert rec[0].filename == __file__
+    # only hi has pairs at the cutoff, so its sQPC is the score
+    assert revised(res, engine, "m").item() == pytest.approx(
+        (200 * 2 / 26 + 200 * 2 / 24) / 2
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fs.smqpc(_missing_quantile_df(engine), M2, Q2)
+        if engine == "polars":
+            fs.smqpc(df.lazy(), M2, Q2).collect()
+
+
 # --- MASC and RMSSC -----------------------------------------------------------
 
 # Serie "a" has cutoffs 3 and 4 (h=3): cutoff 4 revises d5 from 1 to 3
