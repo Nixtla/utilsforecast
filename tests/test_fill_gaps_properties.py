@@ -25,7 +25,7 @@ FREQS = [
     ("ME", "1mo", pd.Timedelta("30D")),
     ("SMS", None, pd.Timedelta("15D")),
     ("B", None, pd.Timedelta("1D")),
-    ("bh", None, pd.Timedelta("1h")),
+    ("bh", None, pd.Timedelta("6h")),  # spans reach back over the DST weekend
     ("BMS", None, pd.Timedelta("30D")),
     ("BME", None, pd.Timedelta("30D")),
     ("h", "1h", pd.Timedelta("1h")),
@@ -40,6 +40,7 @@ FREQS = [
 ]
 TZS = [None, "America/New_York", "Australia/Lord_Howe", "Europe/Berlin"]
 # so that the generated times cross a DST change of each tz
+# (bh: spans reach back over the DST weekend)
 DST_DAY = {
     None: "2024-03-10",
     "America/New_York": "2024-03-10",
