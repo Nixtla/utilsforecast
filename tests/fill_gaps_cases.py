@@ -432,6 +432,7 @@ NO_POINTS = r"don't have any times between their start and end: \['{}'\]"
 ISO = "isn't a valid ISO date"
 
 ERRORS = [
+    err(DAILY, ("Dd", None), {}, ValueError, "Invalid frequency", id="pandas_freq_typo"),
     # no grid point between start and end: names the series
     err(DAILY, ("D", "1d"), {"end": "2024-01-01"}, ValueError, NO_POINTS.format("a"), id="end_before_data"),
     err(DAILY, ("D", "1d"), {"start": "2024-01-10"}, ValueError, NO_POINTS.format("a"), id="start_after_data"),
@@ -480,7 +481,7 @@ ERRORS = [
     err(DAILY, (CBD(offset=pd.Timedelta("1h")), None), {}, NotImplementedError, "offset", id="CBD_offset"),
     # unsupported freqs
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
-      for f in ("SMS", "SME", "BMS", "BME", "BQS", "BYS", "bh", "WOM-1MON", "xyz")),
+      for f in ("SMS", "SME", "BMS", "BME", "BQS", "BYS", "bh", "WOM-1MON")),
     *(err(DAILY, (None, f), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("1mo1d", "1mo1h", "3x")),
     err(DAILY, (None, "1d12h"), {}, NotImplementedError, "time zone", tz=NY, id="polars_1d12h_tz"),

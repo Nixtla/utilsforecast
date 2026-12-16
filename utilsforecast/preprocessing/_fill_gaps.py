@@ -75,7 +75,9 @@ def fill_gaps(
     """
     frame, grid, src, lost = build_grid(df, freq, start, end, id_col, time_col)
     if grid is None:
-        return nw.maybe_reset_index(frame).to_native()
+        frame = nw.maybe_reset_index(frame)
+        others = [c for c in frame.columns if c not in (id_col, time_col)]
+        return frame.select(id_col, time_col, *others).to_native()
     others = frame.drop(id_col, time_col).to_native()
     others = gather_others(others, src)
     res = nw.concat([grid, nw.from_native(others, eager_only=True)], how="horizontal")

@@ -52,12 +52,7 @@ def _positive(n: int, freq) -> int:
 
 
 def _parse_pandas(freq, original) -> Step:
-    try:
-        offset = to_offset(freq)
-    except ValueError:
-        raise NotImplementedError(
-            f"freq {original!r} is not supported by fill_gaps."
-        ) from None
+    offset = to_offset(freq)
     n = _positive(offset.n, original)
     # Day is a Tick subclass in some pandas versions, so check it first
     if isinstance(offset, _O.Day):

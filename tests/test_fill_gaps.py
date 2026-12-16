@@ -129,11 +129,11 @@ def test_dtype_kept(fn, times, freq):
     [("2024-01-01", "D", None), ("2024-01-01", "D", "Asia/Tokyo"), (1, 1, None)],
 )
 def test_empty_input_keeps_schema(backend, ds, freq, tz):
-    df = make(backend, [("a", ds)], tz).head(0)
+    df = make(backend, [("a", ds)], tz).head(0)[["y", "ds", "unique_id"]]
     freq = freq if isinstance(freq, int) or backend == "pandas" else "1d"
     res = fill_gaps(df, freq=freq)
     assert len(res) == 0 and list(res.columns) == ["unique_id", "ds", "y"]
-    assert dtypes(res, res.columns) == dtypes(df, df.columns)
+    assert dtypes(res, res.columns) == dtypes(df, ["unique_id", "ds", "y"])
     grid = id_time_grid(df, freq=freq)
     assert len(grid) == 0 and list(grid.columns) == ["unique_id", "ds"]
     assert dtypes(grid) == dtypes(df)

@@ -23,7 +23,7 @@ def _time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[tzinfo]]:
         idx = pd.DatetimeIndex(times)
         return idx.asi8, idx.unit, idx.tz
     values = np.asarray(times.to_numpy())
-    if values.dtype.kind == "u" and values.size and values.max() > _I8.max:
+    if values.dtype.kind == "u" and values.size and values.max() > np.uint64(_I8.max):
         raise ValueError(
             f"Time column {times.name!r} has values above the int64 maximum."
         )
