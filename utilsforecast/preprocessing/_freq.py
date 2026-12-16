@@ -88,7 +88,9 @@ def _parse_pandas(freq, original) -> Step:
         if isinstance(offset, (_O.BYearBegin, _O.BYearEnd)):
             months = 12
         cal = getattr(offset, "calendar", None) or np.busdaycalendar()
-        roll = "first" if isinstance(offset, begin) else "last"
+        roll: Literal["first", "last"] = (
+            "first" if isinstance(offset, begin) else "last"
+        )
         return Step("month", months * n, offset.base, cal, roll=roll)
     kind_n: Optional[tuple[StepKind, int]] = None
     # exact class checks: the business variants subclass these
