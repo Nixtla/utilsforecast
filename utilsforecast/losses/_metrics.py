@@ -906,11 +906,15 @@ def tweedie_deviance(
     Each group's deviance is calculated using the mean_tweedie_deviance function, which
     measures the deviation between actual and predicted values under the Tweedie distribution.
 
-    The `power` parameter defines the specific compound distribution:
-      - 1: Poisson
-      - (1, 2): Compound Poisson-Gamma
-      - 2: Gamma
-      - >2: Inverse Gaussian
+    The `power` parameter defines the specific compound distribution and the valid domain:
+      - 0: Normal (squared error), any target and predictions
+      - 1: Poisson, target >= 0 and predictions > 0
+      - (1, 2): Compound Poisson-Gamma, target >= 0 and predictions > 0
+      - 2: Gamma, target > 0 and predictions > 0
+      - >2: Positive stable (3 is Inverse Gaussian), target > 0 and predictions > 0
+
+    Powers in (0, 1) and negative powers are rejected. The domain is only checked
+    for eager dataframes; lazy frames are not validated.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
@@ -927,10 +931,10 @@ def tweedie_deviance(
         [1] https://en.wikipedia.org/wiki/Tweedie_distribution
 
     """
-    if power < 0:
-        raise ValueError("Power must be non-negative.")
+    if power < 0 or 0 < power < 1:
+        raise ValueError(f"Tweedie power must be 0 or >= 1, got {power}.")
     frame = _eager(df)
-    if frame is not None:
+    if frame is not None and power > 0:
         if power >= 2 and (frame[target_col] <= 0).any():
             raise ValueError(
                 f"Power {power} requires all target values to be strictly positive."
@@ -939,7 +943,7 @@ def tweedie_deviance(
             raise ValueError(
                 f"Power {power} requires all target values to be non-negative."
             )
-        if power > 0 and any((frame[m] <= 0).any() for m in models):
+        if any((frame[m] <= 0).any() for m in models):
             raise ValueError(
                 "All predictions must be strictly positive for Tweedie deviance."
             )
@@ -957,7 +961,7 @@ def tweedie_deviance(
             return 2 * (ratio - ratio.log() - 1)
         # every term of the unit deviance carries the factor of 2
         return 2 * (
-            y.clip(0) ** (2 - power) / ((1 - power) * (2 - power))
+            y ** (2 - power) / ((1 - power) * (2 - power))
             + pred ** (2 - power) / (2 - power)
             - y * pred ** (1 - power) / (1 - power)
         )
