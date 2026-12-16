@@ -10,7 +10,9 @@ from pandas.tseries.frequencies import to_offset
 
 StepKind = Literal["int", "fixed", "day", "month", "bday"]
 
-_UNIT_NANOS = {"ns": 1, "us": 10**3, "ms": 10**6, "s": 10**9}
+DAY_NANOS = 86_400 * 10**9
+I8 = np.iinfo(np.int64)
+UNIT_NANOS = {"ns": 1, "us": 10**3, "ms": 10**6, "s": 10**9}
 # polars interval: optional sign, then one or more <int><unit> parts, e.g. "1h30m"
 _POLARS_RE = re.compile(r"^[+-]?(\d+(ns|us|ms|mo|s|m|h|d|w|q|y))+$")
 _POLARS_PART = re.compile(r"(\d+)(ns|us|ms|mo|s|m|h|d|w|q|y)")
@@ -65,7 +67,12 @@ def _parse_pandas(freq, original) -> Step:
             raise NotImplementedError(
                 f"freq {original!r} has an offset, which fill_gaps doesn't support."
             )
-        return Step("bday", n, offset.base, getattr(offset, "calendar", None) or np.busdaycalendar())
+        return Step(
+            "bday",
+            n,
+            offset.base,
+            getattr(offset, "calendar", None) or np.busdaycalendar(),
+        )
     kind_n: Optional[tuple[StepKind, int]] = None
     # exact class checks: the business variants subclass these
     cls = type(offset)
@@ -97,7 +104,9 @@ def _parse_polars(freq: str) -> Step:
             f"freq {freq!r} is not supported by fill_gaps: a compound interval "
             "can't combine mo, q or y with other units."
         )
-    total = sum(n * (_DAY_NANOS * m if u == "day" else m) for n, (u, m) in parts)
+    total = sum(
+        n * (DAY_NANOS * mult if kind == "day" else mult) for n, (kind, mult) in parts
+    )
     naive_only = any(kind == "day" for _, (kind, _) in parts)
     return Step("fixed", _positive(sign * total, freq), naive_only=naive_only)
 
@@ -115,12 +124,12 @@ def parse_freq(
 
 def check_step_fits_unit(step: Step, unit: str) -> None:
     """Raise if a fixed step isn't a whole multiple of the datetime `unit`."""
-    if step.kind != "fixed" or step.n % _UNIT_NANOS[unit] == 0:
+    if step.kind != "fixed" or step.n % UNIT_NANOS[unit] == 0:
         return
     name = next(
         (
             f"{step.n // v}{k}"
-            for k, v in reversed(_UNIT_NANOS.items())
+            for k, v in reversed(UNIT_NANOS.items())
             if step.n % v == 0
         ),
         f"{step.n}ns",
@@ -128,7 +137,3 @@ def check_step_fits_unit(step: Step, unit: str) -> None:
     raise ValueError(
         f"freq step {name} is finer than the {unit!r} resolution of the time column."
     )
-
-
-_DAY_NANOS = 86_400 * 10**9
-_I8 = np.iinfo(np.int64)

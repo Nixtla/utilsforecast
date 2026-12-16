@@ -6,21 +6,21 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from ._freq import _DAY_NANOS, _UNIT_NANOS, Step
-from ._tz import _per_distinct, _shift_targets, _to_instants, _to_wall
+from ._freq import DAY_NANOS, UNIT_NANOS, Step
+from ._tz import per_distinct, shift_targets, to_instants, to_wall
 
 _I8_MAX = np.iinfo(np.int64).max
 
 
 # ---------------------------------------------------------------- per-series reductions
 # Rows come in any order; `codes` are 0..k-1 and every series has rows.
-def _group_min(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
+def group_min(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
     out = np.full(k, _I8_MAX)
     np.minimum.at(out, codes, values)
     return out
 
 
-def _group_max(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
+def group_max(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
     out = np.full(k, -_I8_MAX - 1)
     np.maximum.at(out, codes, values)
     return out
@@ -39,7 +39,7 @@ def _group_mode(
     value_id, uniq = pd.factorize(values)
     pair_id, pairs = pd.factorize(codes * uniq.size + value_id)
     count = np.bincount(pair_id)
-    first = _group_min(pair_id, times, pairs.size)
+    first = group_min(pair_id, times, pairs.size)
     pair_code, pair_value = np.divmod(pairs, uniq.size)
     best = np.lexsort((first, -count, pair_code))
     head = np.r_[True, pair_code[best][1:] != pair_code[best][:-1]]
@@ -101,7 +101,9 @@ class _BDays:
         return np.busday_count(self.d0[c], days, busdaycal=self.cal) // self.n
 
     def point(self, c, k):
-        days = np.busday_offset(self.d0[c], k * self.n, busdaycal=self.cal).astype(np.int64)
+        days = np.busday_offset(self.d0[c], k * self.n, busdaycal=self.cal).astype(
+            np.int64
+        )
         return days * self.day + self.tod[c]
 
 
@@ -111,10 +113,10 @@ class _Months:
         self.tod, self.day = tod, day
 
     def index(self, c, t):
-        return (_per_distinct(_days_to_months, t // self.day) - self.m0[c]) // self.n
+        return (per_distinct(_days_to_months, t // self.day) - self.m0[c]) // self.n
 
     def point(self, c, k):
-        first, length = _per_distinct(_month_span, self.m0[c] + k * self.n)
+        first, length = per_distinct(_month_span, self.m0[c] + k * self.n)
         # clamped from the series' day every time, never cumulatively
         dom = np.where(self.month_end[c], length, np.minimum(self.dom[c], length))
         return (first + dom - 1) * self.day + self.tod[c]
@@ -131,7 +133,7 @@ class _Zoned:
     def wall(self, c, t):
         if self.use_utc.all():
             return t
-        local = _to_wall(t, self.unit, self.tz)
+        local = to_wall(t, self.unit, self.tz)
         return np.where(self.use_utc[c], t, local) if self.use_utc.any() else local
 
     def index(self, c, t):
@@ -140,7 +142,7 @@ class _Zoned:
     def point(self, c, k):
         out = self.inner.point(c, k)
         if not self.use_utc.all():
-            first = _to_instants(out, self.unit, self.tz)[0]
+            first = to_instants(out, self.unit, self.tz)[0]
             out = np.where(self.use_utc[c], out, first) if self.use_utc.any() else first
         if len(self.fold):
             cand = np.flatnonzero(
@@ -170,11 +172,18 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     if step.kind == "bday":
         # count from the first business day on or after the epoch; a row on a
         # non-business day counts as the next business day
-        e = np.busday_offset(np.datetime64(0, "D"), 0, roll="forward", busdaycal=step.cal)
-        x = _per_distinct(lambda d: np.busday_count(e, d.astype("M8[D]"), busdaycal=step.cal), days)
+        e = np.busday_offset(
+            np.datetime64(0, "D"), 0, roll="forward", busdaycal=step.cal
+        )
+        x = per_distinct(
+            lambda d: np.busday_count(e, d.astype("M8[D]"), busdaycal=step.cal), days
+        )
         r = _group_mode(codes, x % step.n, order, k)
-        return _BDays(np.busday_offset(e, r, busdaycal=step.cal), step.n, tod, day, step.cal)
-    months, dom, last_day = _per_distinct(_month_parts, days)
+        return _BDays(
+            np.busday_offset(e, r, busdaycal=step.cal), step.n, tod, day, step.cal
+        )
+    # month residue and day of month are each the per-series mode, chosen independently
+    months, dom, last_day = per_distinct(_month_parts, days)
     m0 = _group_mode(codes, months % step.n, order, k)
     dom = _group_mode(codes, dom, order, k)
     # month-end mode: every row is on the last day of its month
@@ -184,11 +193,11 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
 def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
     """Calendar axis on a tz-aware column: pick each series' clock (spec D5)."""
     k = first.size
-    day = _DAY_NANOS // _UNIT_NANOS[unit]
+    day = DAY_NANOS // UNIT_NANOS[unit]
     # rows share instants across series: do the tz work once per instant
     tid, uniq = pd.factorize(utc)
-    local_u = _to_wall(uniq, unit, tz)
-    target_u = _shift_targets(uniq, local_u, unit, tz)
+    local_u = to_wall(uniq, unit, tz)
+    target_u = shift_targets(uniq, local_u, unit, tz)
     local = local_u[tid]
     tod = local % day
     # shift targets don't vote on the time of day, unless a series has nothing else
@@ -201,7 +210,7 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
     # rule 1: every row is on the mode time, or was DST-shifted from it
     odd = np.flatnonzero(tod != mode[codes])
     moved = (
-        _to_instants(local[odd] - tod[odd] + mode[codes[odd]], unit, tz)[0] == utc[odd]
+        to_instants(local[odd] - tod[odd] + mode[codes[odd]], unit, tz)[0] == utc[odd]
     )
     rule1 = np.bincount(codes[odd[~moved]], minlength=k) == 0
     # rule 2: every row on one UTC time of day
@@ -218,7 +227,7 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
         tz,
     )
     # a repeated wall time takes the second occurrence only if the series has it
-    early_u, late_u = _to_instants(local_u, unit, tz)
+    early_u, late_u = to_instants(local_u, unit, tz)
     late_u = (late_u == uniq) & (early_u != uniq)
     if late_u.any():
         rows = np.flatnonzero(late_u[tid] & ~use_utc[codes])
@@ -236,8 +245,8 @@ def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
         return _Even(first, step.n)
     assert unit is not None
     if step.kind == "fixed":
-        return _Even(first, step.n // _UNIT_NANOS[unit])
-    day = _DAY_NANOS // _UNIT_NANOS[unit]
+        return _Even(first, step.n // UNIT_NANOS[unit])
+    day = DAY_NANOS // UNIT_NANOS[unit]
     if tz is None:
         return _calendar(step, codes, times, times, day)
     return _zoned(step, codes, times, first, unit, tz)
@@ -249,7 +258,7 @@ def first_off_anchor(
     """Smallest series code whose first grid point `points` is off `step.anchor` (wall time)."""
     if step.anchor is None or unit is None:
         return None
-    wall = _to_wall(points, unit, tz) if tz is not None else points
+    wall = to_wall(points, unit, tz) if tz is not None else points
     uniq, inv = np.unique(wall, return_inverse=True)
     idx = pd.DatetimeIndex(uniq.astype(f"M8[{unit}]"))
     with warnings.catch_warnings():

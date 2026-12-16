@@ -8,10 +8,10 @@ import numpy as np
 import pandas as pd
 
 from ..compat import pl, pl_DataFrame, pl_Series
-from ._freq import _I8
+from ._freq import I8
 
 
-def _time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[tzinfo]]:
+def time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[tzinfo]]:
     """Times as int64: raw ints, or epoch values in their unit (UTC if tz-aware)."""
     if isinstance(times, pl_Series):
         if times.dtype == pl.Date:
@@ -23,7 +23,7 @@ def _time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[tzinfo]]:
         idx = pd.DatetimeIndex(times)
         return idx.asi8, idx.unit, idx.tz
     values = np.asarray(times.to_numpy())
-    if values.dtype.kind == "u" and values.size and values.max() > np.uint64(_I8.max):
+    if values.dtype.kind == "u" and values.size and values.max() > np.uint64(I8.max):
         raise ValueError(
             f"Time column {times.name!r} has values above the int64 maximum."
         )
@@ -31,8 +31,8 @@ def _time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[tzinfo]]:
 
 
 def _i8_to_time(values: np.ndarray, like):
-    """Inverse of `_time_to_i8`, with the exact dtype of `like`."""
-    _, unit, tz = _time_to_i8(like.head(0))
+    """Inverse of `time_to_i8`, with the exact dtype of `like`."""
+    _, unit, tz = time_to_i8(like.head(0))
     if unit is not None:
         values = values.view(f"M8[{unit}]")
     if isinstance(like, pl_Series):
@@ -46,7 +46,7 @@ def _i8_to_time(values: np.ndarray, like):
     return out.astype(like.dtype)
 
 
-def _series_codes(df, id_col: str):
+def series_codes(df, id_col: str):
     """Sorted unique ids and each row's position in them."""
     if isinstance(df, pl_DataFrame):
         # frame-level unique and join run on all cores, Series.unique doesn't

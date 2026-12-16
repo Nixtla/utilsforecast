@@ -7,11 +7,11 @@ import numpy as np
 
 from ..compat import pl, pl_DataFrame, pl_Series
 from ..validation import validate_format, validate_freq
-from ._axes import _group_max, _group_min, first_off_anchor, make_axis
-from ._bounds import _resolve_bound, check_int_bounds
+from ._axes import first_off_anchor, group_max, group_min, make_axis
+from ._bounds import check_int_bounds, resolve_bound
 from ._build import expand, k_range, place
-from ._frames import _series_codes, _time_to_i8, grid_frame
-from ._freq import _DAY_NANOS, check_step_fits_unit, parse_freq
+from ._frames import grid_frame, series_codes, time_to_i8
+from ._freq import DAY_NANOS, check_step_fits_unit, parse_freq
 
 
 class AnchorWarning(UserWarning):
@@ -39,7 +39,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     # numpy integers count as Python ints; the shared check only knows those
     validate_freq(times, freq=int(freq) if isinstance(freq, np.integer) else freq)
     step = parse_freq(freq, "polars" if isinstance(df, pl_DataFrame) else "pandas")
-    values, unit, tz = _time_to_i8(times)
+    values, unit, tz = time_to_i8(times)
     if step.naive_only and tz is not None:
         raise NotImplementedError(
             f"freq {freq!r} mixes days with smaller units, which isn't supported on a column with a time zone."
@@ -47,7 +47,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     if unit is not None:
         check_step_fits_unit(step, unit)
         is_date = isinstance(times, pl_Series) and times.dtype == pl.Date
-        if is_date and step.kind == "fixed" and step.n % _DAY_NANOS:
+        if is_date and step.kind == "fixed" and step.n % DAY_NANOS:
             raise ValueError(
                 f"freq {freq!r} isn't a whole number of days but the time column has type Date."
             )
@@ -55,15 +55,15 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     if len(frame) == 0:
         return frame, None, None, None
 
-    uids, codes = _series_codes(df, id_col)
-    first = _group_min(codes, values, len(uids))
+    uids, codes = series_codes(df, id_col)
+    first = group_min(codes, values, len(uids))
     last = (
-        _group_max(codes, values, len(uids))
+        group_max(codes, values, len(uids))
         if end == "per_serie"
         else np.array([values.max()])
     )
-    starts = _resolve_bound(start, "start", first, unit=unit, tz=tz)
-    ends = _resolve_bound(
+    starts = resolve_bound(start, "start", first, unit=unit, tz=tz)
+    ends = resolve_bound(
         end, "end", np.broadcast_to(last, first.shape), unit=unit, tz=tz
     )
     if unit is None:
@@ -78,8 +78,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     if empty.size:
         names = [uids.item(int(i)) for i in empty[:10]]
         raise ValueError(
-            f"{_EMPTY_SERIES_MSG}: {names}. "
-            f"Check that their times match freq {freq!r}."
+            f"{_EMPTY_SERIES_MSG}: {names}. Check that their times match freq {freq!r}."
         )
     off = first_off_anchor(
         grid_times[np.cumsum(counts) - counts], step, unit=unit, tz=tz

@@ -1,3 +1,5 @@
+"""Public `id_time_grid`: the grid of ids and times, without the data."""
+
 from datetime import date, datetime
 from typing import Union
 
@@ -15,7 +17,7 @@ def id_time_grid(
     id_col: str = "unique_id",
     time_col: str = "ds",
 ) -> DFType:
-    """Generate all expected combiations of ids and times.
+    """Generate all expected combinations of ids and times.
 
     Each serie's grid starts from its own first timestamp and steps by `freq` in
     both directions. Bounds only limit the range, they never shift the grid.
@@ -26,8 +28,9 @@ def id_time_grid(
     going to the earliest row; a serie whose rows are all on month ends stays
     on month ends. On a timezone-aware column these grids follow the local
     clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-    local one. The anchor in `freq` (e.g. the 'SUN'
-    in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
+    local one. A serie whose rows never cross a DST change fits both clocks and
+    uses the local one, so its filled rows can differ from a longer serie's that
+    uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
     a warning.
 
     Args:

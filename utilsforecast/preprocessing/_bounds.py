@@ -7,8 +7,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from ._freq import _DAY_NANOS, _I8, _UNIT_NANOS
-from ._tz import _to_instants
+from ._freq import DAY_NANOS, I8, UNIT_NANOS
+from ._tz import to_instants
 
 _FULL_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -16,7 +16,7 @@ _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 def _to_unit(value: int, src: str, dst: str, ceil: bool) -> int:
     """Convert an epoch value between units, rounding inexact ones as asked."""
-    a, b = _UNIT_NANOS[src], _UNIT_NANOS[dst]
+    a, b = UNIT_NANOS[src], UNIT_NANOS[dst]
     if a >= b:
         return value * (a // b)
     return -(-value // (b // a)) if ceil else value // (b // a)
@@ -50,7 +50,7 @@ def _bound_to_i8(bound, which: str, *, unit: Optional[str], tz) -> int:
 
     def checked(value: int) -> int:
         # int64 min is NaT; no clamping, like integer bounds
-        if not _I8.min < value <= _I8.max:
+        if not I8.min < value <= I8.max:
             raise ValueError(
                 f"`{which}` {bound!r} is outside the range of the time column's "
                 f"type datetime[{unit}]."
@@ -68,18 +68,18 @@ def _bound_to_i8(bound, which: str, *, unit: Optional[str], tz) -> int:
         )
     wall = _to_unit(int(ts.asm8.view(np.int64)), ts.unit, unit, ceil=is_start)
     if whole_day and not is_start:
-        wall += _DAY_NANOS // _UNIT_NANOS[unit] - 1
+        wall += DAY_NANOS // UNIT_NANOS[unit] - 1
     wall = checked(wall)
     if tz is None:
         return wall
     # a skipped wall time moves forward; a repeated one is the first occurrence,
     # the second for fold=1, and a whole-day end covers both
-    first, second = _to_instants(np.array([wall]), unit, tz)
+    first, second = to_instants(np.array([wall]), unit, tz)
     later = (whole_day and not is_start) or (not whole_day and ts.fold == 1)
     return int((second if later else first)[0])
 
 
-def _resolve_bound(
+def resolve_bound(
     bound, which: str, edge: np.ndarray, *, unit: Optional[str], tz
 ) -> np.ndarray:
     """Inclusive int64 bound per series; `edge` is each series' first or last time."""
@@ -96,7 +96,7 @@ def check_int_bounds(times, start, end, starts, ends) -> None:
     dtype = np.asarray(times.head(0).to_numpy()).dtype
     info = np.iinfo(dtype)
     for which, bound, resolved in (("start", start, starts), ("end", end, ends)):
-        if not info.min <= resolved[0] <= min(info.max, _I8.max):
+        if not info.min <= resolved[0] <= min(info.max, I8.max):
             raise ValueError(
                 f"`{which}` {bound!r} is outside the range of the time "
                 f"column's type {dtype}."

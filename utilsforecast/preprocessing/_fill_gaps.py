@@ -1,3 +1,5 @@
+"""Public `fill_gaps`: complete each serie's grid and gather the other columns onto it."""
+
 import warnings
 from datetime import date, datetime
 from typing import Union
@@ -28,8 +30,9 @@ def fill_gaps(
     going to the earliest row; a serie whose rows are all on month ends stays
     on month ends. On a timezone-aware column these grids follow the local
     clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-    local one. The anchor in `freq` (e.g. the 'SUN'
-    in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
+    local one. A serie whose rows never cross a DST change fits both clocks and
+    uses the local one, so its filled rows can differ from a longer serie's that
+    uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
     a warning.
     Input rows that aren't on the grid are dropped with a warning.
 
@@ -76,8 +79,9 @@ def fill_gaps(
     frame, grid, src, lost = build_grid(df, freq, start, end, id_col, time_col)
     if grid is None:
         frame = nw.maybe_reset_index(frame)
-        others = [c for c in frame.columns if c not in (id_col, time_col)]
-        return frame.select(id_col, time_col, *others).to_native()
+        return frame.select(
+            id_col, time_col, *frame.drop(id_col, time_col).columns
+        ).to_native()
     others = frame.drop(id_col, time_col).to_native()
     others = gather_others(others, src)
     res = nw.concat([grid, nw.from_native(others, eager_only=True)], how="horizontal")
