@@ -32,8 +32,8 @@ def fill_gaps(
     clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
     local one. A serie whose rows never cross a DST change fits both clocks and
     uses the local one, so its filled rows can differ from a longer serie's that
-    uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
-    a warning.
+    uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move
+    the grid. A serie that doesn't start on it raises an `AnchorWarning`.
     Input rows that aren't on the grid are dropped with a warning.
 
     Args:
