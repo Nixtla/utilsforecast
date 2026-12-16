@@ -895,6 +895,41 @@ class ProcessedDF(NamedTuple):
     sort_idxs: Optional[np.ndarray]
 
 
+def _counts_by_sorted_id(
+    ids: Series, sort_idxs: Optional[np.ndarray]
+) -> Tuple[Series, np.ndarray]:
+    """Sorted unique ids and their counts, given the indices that sort them.
+
+    Once the ids are sorted each id is a single run, so the runs give the unique ids
+    and their sizes without hashing the ids."""
+    if isinstance(ids, pd.Series):
+        if isinstance(ids.dtype, pd.CategoricalDtype):
+            # sorted by their codes, as in maybe_compute_sort_indices
+            values = ids.cat.codes.to_numpy()
+        elif isinstance(ids.dtype, np.dtype):
+            values = ids.to_numpy()
+        else:
+            values = ids.array
+        if sort_idxs is not None:
+            values = values.take(sort_idxs)
+        id_changed = np.asarray(values[1:] != values[:-1], dtype=bool)
+    else:
+        values = ids
+        if values.dtype in (pl.Categorical, pl.Enum):
+            values = values.to_physical()
+        if sort_idxs is not None:
+            values = values.gather(sort_idxs)
+        id_changed = (values[1:] != values[:-1]).to_numpy()
+    starts = np.flatnonzero(np.append(len(ids) > 0, id_changed))
+    sizes = np.diff(np.append(starts, len(ids)))
+    if sort_idxs is not None:
+        starts = sort_idxs[starts]
+    uids = take_rows(ids, starts)
+    if isinstance(uids, pd.Series):
+        uids = uids.reset_index(drop=True)
+    return uids, sizes
+
+
 def process_df(
     df: DataFrame,
     id_col: str,
@@ -918,15 +953,6 @@ def process_df(
     # validations
     validate_format(df, id_col, time_col, target_col)
 
-    # ids
-    id_counts = counts_by_id(df, id_col)
-    uids = id_counts[id_col]
-
-    # indices
-    sizes = id_counts["counts"].to_numpy()
-    indptr = np.append(0, sizes.cumsum()).astype(np.int32)
-    last_idxs = indptr[1:] - 1
-
     # data
     data = value_cols_to_numpy(df, id_col, time_col, target_col)
 
@@ -934,6 +960,14 @@ def process_df(
     sort_idxs = maybe_compute_sort_indices(df, id_col, time_col)
     if sort_idxs is not None:
         data = data[sort_idxs]
+
+    # ids
+    uids, sizes = _counts_by_sorted_id(df[id_col], sort_idxs)
+
+    # indices
+    indptr = np.append(0, sizes.cumsum()).astype(np.int32)
+    last_idxs = indptr[1:] - 1
+    if sort_idxs is not None:
         last_idxs = sort_idxs[last_idxs]
     times = df[time_col].to_numpy()[last_idxs]
     return ProcessedDF(uids, times, data, indptr, sort_idxs)

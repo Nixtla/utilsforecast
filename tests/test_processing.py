@@ -1780,3 +1780,70 @@ def test_maybe_compute_sort_indices_pandas(monkeypatch, layout, id_dtype, time_d
     expected = ufp.maybe_compute_sort_indices(df, "unique_id", "ds")
     assert res.dtype == expected.dtype
     np.testing.assert_array_equal(res, expected)
+
+
+def _process_df_counting_unsorted_frame(df, id_col, time_col, target_col):
+    # previous implementation: counts the ids on the original (unsorted) frame
+    id_counts = ufp.counts_by_id(df, id_col)
+    sizes = id_counts["counts"].to_numpy()
+    indptr = np.append(0, sizes.cumsum()).astype(np.int32)
+    last_idxs = indptr[1:] - 1
+    data = ufp.value_cols_to_numpy(df, id_col, time_col, target_col)
+    sort_idxs = ufp.maybe_compute_sort_indices(df, id_col, time_col)
+    if sort_idxs is not None:
+        data = data[sort_idxs]
+        last_idxs = sort_idxs[last_idxs]
+    times = df[time_col].to_numpy()[last_idxs]
+    return id_counts[id_col], times, data, indptr, sort_idxs
+
+
+@pytest.mark.parametrize("layout", _SORT_LAYOUTS)
+@pytest.mark.parametrize("id_dtype", ["str", "pyarrow_str", "cat", "int"])
+@pytest.mark.parametrize("target_col", ["y", None])
+def test_process_df_matches_counting_unsorted_frame(
+    engine, layout, id_dtype, target_col
+):
+    rows, _ = _SORT_LAYOUTS[layout]
+    if id_dtype == "int":
+        ids = pd.Series([i for i, _ in rows], dtype="int64")
+    else:
+        ids = pd.Series([f"id_{i}" for i, _ in rows])
+        if id_dtype == "pyarrow_str":
+            ids = ids.astype("string[pyarrow]")
+        elif id_dtype == "cat":
+            # unused categories and a category order that isn't the string order
+            ids = ids.astype(pd.CategoricalDtype([f"id_{i}" for i in range(14)][::-1]))
+    n = len(rows)
+    df = pd.DataFrame(
+        {
+            "unique_id": ids,
+            "ds": pd.Timestamp("2000-01-01")
+            + pd.to_timedelta([t for _, t in rows], unit="D"),
+            "y": np.arange(n, dtype=np.float64),
+            "x": np.arange(n, dtype=np.float64)[::-1],
+        }
+    )
+    if engine == "polars":
+        if id_dtype == "pyarrow_str":
+            pytest.skip("pyarrow strings are a pandas dtype")
+        if id_dtype == "cat":
+            ids = pl.Series([f"id_{i}" for i, _ in rows], dtype=pl.Categorical)
+            df = pl.from_pandas(df.drop(columns="unique_id")).with_columns(
+                unique_id=ids
+            )
+        else:
+            df = pl.from_pandas(df)
+    res = process_df(df, "unique_id", "ds", target_col)
+    expected = _process_df_counting_unsorted_frame(df, "unique_id", "ds", target_col)
+    if engine == "pandas":
+        pd.testing.assert_series_equal(res.uids, expected[0])
+    else:
+        pl.testing.assert_series_equal(res.uids, expected[0])
+    for got, exp in zip(res[1:-1], expected[1:-1]):
+        assert got.dtype == exp.dtype
+        np.testing.assert_array_equal(got, exp)
+    if expected[-1] is None:
+        assert res.sort_idxs is None
+    else:
+        assert res.sort_idxs.dtype == expected[-1].dtype
+        np.testing.assert_array_equal(res.sort_idxs, expected[-1])
