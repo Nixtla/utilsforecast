@@ -11,7 +11,12 @@ def per_distinct(fn, values: np.ndarray):
 
     Calendar and tz conversions are slow, and series share most of their times.
     """
-    inv, uniq = pd.factorize(values)
+    lo, hi = (int(values.min()), int(values.max())) if values.size else (0, -1)
+    if hi - lo < values.size:
+        # a dense range (days, months): index into it instead of hashing
+        inv, uniq = values - lo, np.arange(lo, hi + 1)
+    else:
+        inv, uniq = pd.factorize(values)
     out = fn(uniq)
     return tuple(o[inv] for o in out) if isinstance(out, tuple) else out[inv]
 

@@ -14,16 +14,22 @@ _I8_MAX = np.iinfo(np.int64).max
 
 # ---------------------------------------------------------------- per-series reductions
 # Rows come in any order; `codes` are 0..k-1 and every series has rows.
-def group_min(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
-    out = np.full(k, _I8_MAX)
-    np.minimum.at(out, codes, values)
+def _group_reduce(ufunc, init, codes, values, k):
+    if codes.size and (codes[1:] >= codes[:-1]).all():
+        # rows already grouped in code order (the usual case): reduce slices, no scatter
+        heads = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])
+        return ufunc.reduceat(values, heads)
+    out = np.full(k, init)
+    ufunc.at(out, codes, values)
     return out
+
+
+def group_min(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
+    return _group_reduce(np.minimum, _I8_MAX, codes, values, k)
 
 
 def group_max(codes: np.ndarray, values: np.ndarray, k: int) -> np.ndarray:
-    out = np.full(k, -_I8_MAX - 1)
-    np.maximum.at(out, codes, values)
-    return out
+    return _group_reduce(np.maximum, -_I8_MAX - 1, codes, values, k)
 
 
 def _group_all(codes: np.ndarray, mask: np.ndarray, k: int) -> np.ndarray:
@@ -37,6 +43,15 @@ def _group_mode(
     if (values == values[0]).all():
         return np.full(k, values[0])
     value_id, uniq = pd.factorize(values)
+    if k * uniq.size <= codes.size:
+        # few distinct values: count on a dense (series, value) table, no sort
+        key = codes * uniq.size + value_id
+        count = np.bincount(key, minlength=k * uniq.size).reshape(k, uniq.size)
+        first = np.full(k * uniq.size, _I8_MAX)
+        np.minimum.at(first, key, times)
+        first = first.reshape(k, uniq.size)
+        first[count < count.max(axis=1, keepdims=True)] = _I8_MAX
+        return uniq[first.argmin(axis=1)]
     pair_id, pairs = pd.factorize(codes * uniq.size + value_id)
     count = np.bincount(pair_id)
     first = group_min(pair_id, times, pairs.size)

@@ -275,3 +275,70 @@ def test_warnings_point_at_the_caller(fn):
         FNS[fn](make("pandas", rows), freq="W-SUN")
     assert len(rec) == (2 if fn == "fill_gaps" else 1)
     assert all(w.filename == __file__ for w in rec)
+
+
+# ---------------------------------------------------------------- fast paths
+def _mode_by_hand(codes, values, times, k):
+    out = []
+    for c in range(k):
+        rows = [(v, t) for cc, v, t in zip(codes, values, times) if cc == c]
+        count = {v: sum(w == v for w, _ in rows) for v, _ in rows}
+        best = max(count.values())
+        out.append(min((t, v) for v, t in rows if count[v] == best)[1])
+    return out
+
+
+@pytest.mark.parametrize("n_values", [2, 40])  # dense table / pair factorize
+def test_group_mode_ties_go_to_earliest_time(n_values):
+    from utilsforecast.preprocessing._axes import _group_mode
+
+    rng = np.random.default_rng(n_values)
+    codes = rng.integers(0, 5, 400)
+    values = rng.integers(0, n_values, 400)
+    times = rng.permutation(400)
+    got = _group_mode(codes, values, times, 5)
+    assert list(got) == _mode_by_hand(codes, values, times, 5)
+
+
+@pytest.mark.parametrize("fn,ref", [("group_min", np.min), ("group_max", np.max)])
+@pytest.mark.parametrize("grouped", [True, False])
+def test_group_reduce_grouped_and_shuffled_rows(fn, ref, grouped):
+    from utilsforecast.preprocessing import _axes
+
+    rng = np.random.default_rng(0)
+    codes = rng.integers(0, 6, 100)
+    codes = np.sort(codes) if grouped else codes
+    values = rng.integers(-50, 50, 100)
+    got = getattr(_axes, fn)(codes, values, 6)
+    assert list(got) == [ref(values[codes == c]) for c in range(6)]
+
+
+def test_per_distinct_dense_and_sparse_ranges_match_fn():
+    from utilsforecast.preprocessing._tz import per_distinct
+
+    # dense range (11 is not in the data but fn runs on it) and sparse range
+    for values in (np.array([10, 12, 12, 13]), np.array([5, 10**9, 5])):
+        assert list(per_distinct(lambda u: u * 2, values)) == list(values * 2)
+    assert per_distinct(lambda u: u, np.array([], dtype=np.int64)).size == 0
+
+
+@pytest.mark.parametrize(
+    "ids", [["b", "a", "b", "c"], [3, 1, 3, 2], pd.Categorical(["b", "a", "b", "c"])]
+)
+def test_series_codes_polars_matches_pandas(ids):
+    from utilsforecast.preprocessing._frames import series_codes
+
+    pdf = pd.DataFrame({"unique_id": ids})
+    pl_uids, pl_codes = series_codes(pl.from_pandas(pdf), "unique_id")
+    pd_uids, pd_codes = series_codes(pdf, "unique_id")
+    assert list(pl_codes) == list(pd_codes)
+    assert [str(u) for u in pl_uids.to_list()] == [str(u) for u in pd_uids.to_list()]
+
+
+def test_polars_uint32_row_index_as_numpy_index():
+    # many series: codes come from polars' UInt32 row index
+    n = 5000
+    ids = [f"s{i:05d}" for i in range(n)]
+    df = pl.DataFrame({"unique_id": ids[::-1] * 2, "ds": [1] * n + [3] * n, "y": 1.0})
+    res = fill_gaps(df, freq=1)
+    assert len(res) == 3 * n and res["unique_id"].is_sorted()

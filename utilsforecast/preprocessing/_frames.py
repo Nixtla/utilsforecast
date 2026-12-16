@@ -50,17 +50,26 @@ def _i8_to_time(values: np.ndarray, like):
 def series_codes(df, id_col: str):
     """Sorted unique ids and each row's position in them."""
     if isinstance(df, pl_DataFrame):
-        # frame-level unique and join run on all cores, Series.unique doesn't
-        uids = df.select(id_col).unique().sort(id_col)
-        # the join's row order isn't guaranteed (maintain_order needs polars>=1.17)
-        joined = (
+        ids = df[id_col]
+        if ids.dtype.is_integer() and ids.null_count() == 0:
+            # numpy factorizes ints faster than a polars group_by
+            codes, uniques = pd.factorize(ids.to_numpy(), sort=True)
+            uids = pl_Series(id_col, uniques, dtype=ids.dtype)
+            return nw.from_native(uids, series_only=True), codes.astype(np.int64)
+        # group_by runs on all cores; its row order isn't guaranteed, so map rows back
+        groups = (
             df.select(id_col)
             .with_row_index("__row")
-            .join(uids.with_row_index("__code"), on=id_col, how="left")
+            .group_by(id_col)
+            .agg("__row")
+            .sort(id_col)
         )
+        rows = groups["__row"]
         codes = np.empty(len(df), dtype=np.int64)
-        codes[joined["__row"].to_numpy()] = joined["__code"].to_numpy()
-        return nw.from_native(uids[id_col], series_only=True), codes
+        codes[rows.explode().to_numpy()] = np.repeat(
+            np.arange(len(groups)), rows.list.len().to_numpy()
+        )
+        return nw.from_native(groups[id_col], series_only=True), codes
     codes, uniques = pd.factorize(df[id_col], sort=True)
     uids = pd.Series(uniques, name=id_col, dtype=df[id_col].dtype)
     return nw.from_native(uids, series_only=True), codes.astype(np.int64, copy=False)
