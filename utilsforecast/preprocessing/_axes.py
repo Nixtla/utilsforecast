@@ -228,8 +228,10 @@ class _BHours:
 class _Zoned:
     """A wall-clock axis on a tz-aware column; each series steps in the tz or in UTC."""
 
-    def __init__(self, inner, use_utc, unit, tz):
+    def __init__(self, inner, use_utc, unit, tz, exact=False):
         self.inner, self.use_utc, self.unit, self.tz = inner, use_utc, unit, tz
+        # exact: a grid point on a skipped wall time is an error, not shifted forward
+        self.exact = exact
         # (series, k, instant) of points whose repeated wall time takes the 2nd occurrence
         self.fold = pd.DataFrame({"c": [], "k": [], "t": []}, dtype=np.int64)
 
@@ -342,6 +344,8 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
         use_utc,
         unit,
         tz,
+        # business hours are wall times: pandas raises on a skipped one
+        exact=step.kind == "bhour",
     )
     # a repeated wall time takes the second occurrence only if the series has it
     early_u, late_u = to_instants(local_u, unit, tz)
@@ -367,6 +371,17 @@ def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
     if tz is None:
         return _calendar(step, codes, times, times, day)
     return _zoned(step, codes, times, first, unit, tz)
+
+
+def first_skipped(axis, c, k, t) -> Optional[int]:
+    """First grid point `t` whose wall time isn't its slot, on an exact axis.
+
+    Only a skipped wall time differs: it was shifted forward to an instant.
+    """
+    if not (isinstance(axis, _Zoned) and axis.exact):
+        return None
+    bad = np.flatnonzero(axis.wall(c, t) != axis.inner.point(c, k))
+    return int(bad[0]) if bad.size else None
 
 
 def first_off_anchor(

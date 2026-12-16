@@ -516,6 +516,9 @@ ERRORS = [
     # Cairo skips Fri 2024-04-26 00:00-01:00, inside a window opening at 00:00
     err([("a", "2024-04-25T22:00"), ("a", "2024-04-26T02:00")], (BH(start="00:00", end="23:00"), None), {}, ValueError,
         r"Series 'a': the business-hour window contains a time the clock skips", tz="Africa/Cairo", id="BH_dst_gap"),
+    # the skipped 00:00 is the window's only slot that day: no neighbour to collide with
+    err([("a", "2024-04-25T00:00"), ("a", "2024-04-29T00:00")], (BH(start="00:00", end="01:00"), None), {}, ValueError,
+        r"Series 'a': the business-hour window contains a time the clock skips", tz="Africa/Cairo", id="BH_dst_gap_only_slot"),
     # unsupported freqs
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("WOM-1MON",)),

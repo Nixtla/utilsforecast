@@ -8,7 +8,7 @@ import pandas as pd
 
 from ..compat import pl, pl_DataFrame, pl_Series
 from ..validation import validate_format, validate_freq
-from ._axes import first_off_anchor, group_max, group_min, make_axis
+from ._axes import first_off_anchor, first_skipped, group_max, group_min, make_axis
 from ._bounds import check_int_bounds, resolve_bound
 from ._build import expand, k_range, place
 from ._frames import grid_frame, series_codes, time_to_i8
@@ -71,19 +71,14 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
         check_int_bounds(times, start, end, starts, ends)
     axis = make_axis(codes, values, first, step, unit=unit, tz=tz)
     k_lo, k_hi = k_range(axis, starts, ends)
-    grid_codes, grid_times, counts = expand(axis, k_lo, k_hi)
-    if step.kind == "bhour" and tz is not None:
-        # a skipped wall hour shifts forward onto the next slot (pandas raises too)
-        same = np.flatnonzero(
-            (grid_times[1:] == grid_times[:-1]) & (grid_codes[1:] == grid_codes[:-1])
+    grid_codes, grid_k, grid_times, counts = expand(axis, k_lo, k_hi)
+    skipped = first_skipped(axis, grid_codes, grid_k, grid_times)
+    if skipped is not None:
+        at = pd.Timestamp(grid_times[skipped], unit=unit, tz="UTC").tz_convert(tz)
+        raise ValueError(
+            f"Series {uids.item(int(grid_codes[skipped]))!r}: the business-hour window "
+            f"contains a time the clock skips at a DST change ({at})."
         )
-        if same.size:
-            i = int(same[0])
-            at = pd.Timestamp(grid_times[i], unit=unit, tz="UTC").tz_convert(tz)
-            raise ValueError(
-                f"Series {uids.item(int(grid_codes[i]))!r}: the business-hour window "
-                f"contains a time the clock skips at a DST change ({at})."
-            )
     src, lost, dup = place(axis, codes, values, k_lo, counts, grid_times)
     if dup:
         raise ValueError(_DUPLICATES_MSG.format(id_col=id_col, time_col=time_col))

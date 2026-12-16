@@ -26,11 +26,11 @@ def k_range(
 
 
 def expand(axis, k_lo: np.ndarray, k_hi: np.ndarray):
-    """Grid points sorted by (series, time), and the number of points per series."""
+    """Grid points sorted by (series, time): their series, k and time, and the number of points per series."""
     counts = np.maximum(k_hi - k_lo + 1, 0)
     codes = np.repeat(np.arange(counts.size), counts)
     k = np.arange(codes.size) + (k_lo - (np.cumsum(counts) - counts))[codes]
-    return codes, axis.point(codes, k), counts
+    return codes, k, axis.point(codes, k), counts
 
 
 def place(axis, codes, times, k_lo, counts, grid_times):
