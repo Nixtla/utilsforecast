@@ -285,6 +285,28 @@ class ScaleContext:
     group_cols: List[str]
 
 
+def _outputs(kind: str, args: Mapping[str, Any]) -> Dict[str, list]:
+    """Prediction columns each output reads (validates quantile counts)."""
+    models = args["models"]
+    if kind == "point":
+        return {m: [m] for m in models}
+    if kind == "quantile":
+        return {k: [v] for k, v in models.items()}
+    if kind == "quantiles":
+        cols = {k: list(v) for k, v in models.items()}
+        if "quantiles" in args:
+            n = len(args["quantiles"])
+            for model, pred_cols in cols.items():
+                if len(pred_cols) != n:
+                    raise ValueError(
+                        f"Got {n} quantiles, but model {model!r} has "
+                        f"{len(pred_cols)} columns: {pred_cols}."
+                    )
+        return cols
+    lv = args["level"]
+    return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
+
+
 class _Call:
     """One call of a declared loss: its arguments and the frame prepared from them."""
 
@@ -296,33 +318,12 @@ class _Call:
         self.id_col, self.target_col = args["id_col"], args["target_col"]
         self.time_col: Any = args.get("time_col")
         self.cutoff_col = args.get("cutoff_col", "cutoff")
-        self.outputs = self._outputs()
+        self.outputs = _outputs(meta.input_kind, args)
         pred_cols = list(dict.fromkeys(c for cs in self.outputs.values() for c in cs))
         frame = _clean(nw.from_native(args["df"]), [self.target_col, *pred_cols])
         self.lazy = isinstance(frame, nw.LazyFrame)
         self.frame = frame
         self.group_cols = _get_group_cols(frame, self.id_col, self.cutoff_col)
-
-    def _outputs(self) -> Dict[str, list]:
-        """Prediction columns each output reads (validates quantile counts)."""
-        kind, models = self.meta.input_kind, self.args["models"]
-        if kind == "point":
-            return {m: [m] for m in models}
-        if kind == "quantile":
-            return {k: [v] for k, v in models.items()}
-        if kind == "quantiles":
-            cols = {k: list(v) for k, v in models.items()}
-            if "quantiles" in self.args:
-                n = len(self.args["quantiles"])
-                for model, pred_cols in cols.items():
-                    if len(pred_cols) != n:
-                        raise ValueError(
-                            f"Got {n} quantiles, but model {model!r} has "
-                            f"{len(pred_cols)} columns: {pred_cols}."
-                        )
-            return cols
-        lv = self.args["level"]
-        return {m: [f"{m}-lo-{lv}", f"{m}-hi-{lv}"] for m in models}
 
     def _pred(self, cols: list) -> Any:
         """`pred` as `rows` sees it."""
@@ -352,39 +353,7 @@ class _Call:
             )
             raw.append(inputs_ok.alias(grp._name("_ok")))
         frame = frame.select(*group_cols, *raw)
-        schema = frame.collect_schema()
-
-        # a mean of no rows is already null, a sum is 0: sums need the count
-        need_counts = spec.agg == "sum" or not skipna
-        masked: list[nw.Expr] = []
-        all_comps, counts = [], []
-        if not skipna:
-            counts.append(nw.len().alias(_N_ROWS))
-        for grp in groups:
-            comps = [grp._name(c) for c in rows]
-            vals = [
-                nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
-                for c in comps
-            ]
-            oks = [v.is_finite() & nw.col(grp._name("_ok")) for v in vals]
-            oks = [ok.fill_null(False) for ok in oks]
-            if not by_component:
-                oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
-            masked += [
-                nw.when(ok).then(v).alias(c) for c, v, ok in zip(comps, vals, oks)
-            ]
-            all_comps += comps
-            if need_counts:
-                any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
-                masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
-                counts.append(nw.col(grp._name("_n")).sum())
-            if not skipna:
-                all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
-                masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
-                counts.append(nw.col(grp._name("_complete")).sum())
-
-        aggs = [getattr(nw.col(*all_comps), spec.agg)(), *counts]
-        g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
+        scale = None
         if spec.scale is not None:
             train = self.args.get("train_df")
             ctx = ScaleContext(
@@ -399,25 +368,91 @@ class _Call:
             if "scale" not in scale.collect_schema():
                 raise ValueError('A Spec scale must return a "scale" column')
             scale = scale.select(*group_cols, nw.col("scale").alias(_SCALE))
-            g = g.join(scale, on=group_cols, how="left")
 
-        combine = spec.combine
-        if combine is None:
-            (only,) = rows  # `Spec` requires a `combine` for several components
-            combine = lambda g_: g_[only]  # noqa: E731
-        out = []
-        for grp, name in zip(groups, self.outputs):
-            value = combine(grp)
-            valid = value.is_finite()
-            if need_counts:
-                valid = valid & (nw.col(grp._name("_n")) > 0)
-            if not skipna:
-                valid = valid & (nw.col(grp._name("_complete")) == nw.col(_N_ROWS))
-            out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
-        result = g.select(*group_cols, *out).sort(*group_cols)
+        g = _aggregate(
+            frame,
+            group_cols,
+            list(self.outputs),
+            list(rows),
+            agg=spec.agg,
+            by_component=by_component,
+            combine=spec.combine,
+            scale=scale,
+            skipna=skipna,
+        )
+        result = g.sort(*group_cols)
         if self.lazy:
             return result.to_native()
         return nw.maybe_reset_index(result.collect()).to_native()
+
+
+def _aggregate(
+    frame: Any,
+    group_cols: list,
+    outputs: list,
+    components: list,
+    *,
+    agg: str,
+    by_component: bool,
+    combine: Optional[Callable[[_Groups], nw.Expr]],
+    scale: Any = None,
+    skipna: bool = True,
+) -> Any:
+    """Mask, aggregate and combine scored rows: one column per output, per group.
+
+    `frame` is lazy and holds `group_cols` and, for output `i`, a column
+    `_Groups(i)._name(c)` per component `c` and `_Groups(i)._name("_ok")` (the
+    row's inputs are present). `scale`, if given, is a lazy frame with
+    `group_cols` and `_SCALE`. Shared with `forecast_stability`.
+    """
+    groups = [_Groups(i) for i in range(len(outputs))]
+    schema = frame.collect_schema()
+
+    # a mean of no rows is already null, a sum is 0: sums need the count
+    need_counts = agg == "sum" or not skipna
+    masked: list[nw.Expr] = []
+    all_comps, counts = [], []
+    if not skipna:
+        counts.append(nw.len().alias(_N_ROWS))
+    for grp in groups:
+        comps = [grp._name(c) for c in components]
+        vals = [
+            nw.col(c) if schema[c].is_float() else nw.col(c).cast(nw.Float64)
+            for c in comps
+        ]
+        oks = [v.is_finite() & nw.col(grp._name("_ok")) for v in vals]
+        oks = [ok.fill_null(False) for ok in oks]
+        if not by_component:
+            oks = [nw.all_horizontal(*oks, ignore_nulls=False)] * len(oks)
+        masked += [nw.when(ok).then(v).alias(c) for c, v, ok in zip(comps, vals, oks)]
+        all_comps += comps
+        if need_counts:
+            any_ok = nw.any_horizontal(*oks, ignore_nulls=False)
+            masked.append(any_ok.cast(nw.Int64).alias(grp._name("_n")))
+            counts.append(nw.col(grp._name("_n")).sum())
+        if not skipna:
+            all_ok = nw.all_horizontal(*oks, ignore_nulls=False)
+            masked.append(all_ok.cast(nw.Int64).alias(grp._name("_complete")))
+            counts.append(nw.col(grp._name("_complete")).sum())
+
+    aggs = [getattr(nw.col(*all_comps), agg)(), *counts]
+    g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
+    if scale is not None:
+        g = g.join(scale, on=group_cols, how="left")
+
+    if combine is None:
+        (only,) = components  # specs require a `combine` for several components
+        combine = lambda g_: g_[only]  # noqa: E731
+    out = []
+    for grp, name in zip(groups, outputs):
+        value = combine(grp)
+        valid = value.is_finite()
+        if need_counts:
+            valid = valid & (nw.col(grp._name("_n")) > 0)
+        if not skipna:
+            valid = valid & (nw.col(grp._name("_complete")) == nw.col(_N_ROWS))
+        out.append(nw.when(valid.fill_null(False)).then(value).alias(name))
+    return g.select(*group_cols, *out)
 
 
 def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
