@@ -22,9 +22,11 @@ def fill_gaps(
     Each serie's grid starts from its own first timestamp and steps by `freq` in
     both directions. Bounds only limit the range, they never shift the grid.
     Hourly and finer frequencies are fixed durations. Daily and coarser ones
-    follow the calendar on the wall clock, at the time of day and day of the
-    month most of the serie's rows have; a serie whose rows are all on month ends
-    stays on month ends. On a timezone-aware column these grids follow the local
+    follow the calendar on the wall clock, and a serie's grid sits where most of
+    its rows are: time of day, day of the month and position within the step
+    (e.g. which weekday for 'W', which month of the quarter for 'QS'), ties
+    going to the earliest row; a serie whose rows are all on month ends stays
+    on month ends. On a timezone-aware column these grids follow the local
     clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
     local one. The anchor in `freq` (e.g. the 'SUN'
     in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises

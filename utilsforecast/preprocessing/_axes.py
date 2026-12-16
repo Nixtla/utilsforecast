@@ -152,28 +152,32 @@ class _Zoned:
         return out
 
 
-def _calendar(step: Step, codes, wall, order, first, day, tod=None):
+def _calendar(step: Step, codes, wall, order, day, tod=None):
     """Axis of a day-or-coarser step on one wall clock.
 
-    `wall` is each row's wall time, `order` a key sorting a series' rows in time
-    and `first` the wall time of each series' earliest row.
+    `wall` is each row's wall time and `order` a key sorting a series' rows in
+    time. Each series sits where most of its rows are: time of day, day of the
+    month and position within the step (ties go to the earliest row).
     """
-    k = first.size
+    k = int(codes.max()) + 1
     if tod is None:
         tod = _group_mode(codes, wall % day, order, k)
-    d0 = first // day
+    days = wall // day
     if step.kind == "day":
-        return _Even(d0 * day + tod, step.n * day)
+        r = _group_mode(codes, days % step.n, order, k)
+        return _Even(r * day + tod, step.n * day)
     if step.kind == "bday":
-        # a phase on a non-business day rolls forward
-        d0 = np.busday_offset(d0.astype("M8[D]"), 0, roll="forward")
-        return _BDays(d0, step.n, tod, day)
-    _, dom, last_day = _per_distinct(_month_parts, wall // day)
+        # count from the first business day on or after the epoch; a row on a
+        # non-business day counts as the next business day
+        e = np.busday_offset(np.datetime64(0, "D"), 0, roll="forward")
+        x = _per_distinct(lambda d: np.busday_count(e, d.astype("M8[D]")), days)
+        r = _group_mode(codes, x % step.n, order, k)
+        return _BDays(np.busday_offset(e, r), step.n, tod, day)
+    months, dom, last_day = _per_distinct(_month_parts, days)
+    m0 = _group_mode(codes, months % step.n, order, k)
     dom = _group_mode(codes, dom, order, k)
     # month-end mode: every row is on the last day of its month
-    return _Months(
-        _days_to_months(d0), step.n, dom, _group_all(codes, last_day, k), tod, day
-    )
+    return _Months(m0, step.n, dom, _group_all(codes, last_day, k), tod, day)
 
 
 def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
@@ -205,10 +209,9 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
     if not rule1.all():
         use_utc = ~rule1 & _group_all(codes, utc % day == first_utc_tod[codes], k)
     wall = np.where(use_utc[codes], utc, local) if use_utc.any() else local
-    first_wall = np.where(use_utc, first, _to_wall(first, unit, tz))
     series_tod = np.where(use_utc, first_utc_tod, mode)
     axis = _Zoned(
-        _calendar(step, codes, wall, utc, first_wall, day, series_tod),
+        _calendar(step, codes, wall, utc, day, series_tod),
         use_utc,
         unit,
         tz,
@@ -235,17 +238,17 @@ def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
         return _Even(first, step.n // _UNIT_NANOS[unit])
     day = _DAY_NANOS // _UNIT_NANOS[unit]
     if tz is None:
-        return _calendar(step, codes, times, times, first, day)
+        return _calendar(step, codes, times, times, day)
     return _zoned(step, codes, times, first, unit, tz)
 
 
 def first_off_anchor(
-    first: np.ndarray, step: Step, *, unit: Optional[str], tz
+    points: np.ndarray, step: Step, *, unit: Optional[str], tz
 ) -> Optional[int]:
-    """Smallest series code whose earliest time `first` is off `step.anchor` (wall time)."""
+    """Smallest series code whose first grid point `points` is off `step.anchor` (wall time)."""
     if step.anchor is None or unit is None:
         return None
-    wall = _to_wall(first, unit, tz) if tz is not None else first
+    wall = _to_wall(points, unit, tz) if tz is not None else points
     uniq, inv = np.unique(wall, return_inverse=True)
     idx = pd.DatetimeIndex(uniq.astype(f"M8[{unit}]"))
     with warnings.catch_warnings():

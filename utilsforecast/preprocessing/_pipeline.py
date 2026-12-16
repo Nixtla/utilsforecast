@@ -65,7 +65,9 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     if empty.size:
         names = [uids.item(int(i)) for i in empty[:10]]
         raise ValueError(f"{_EMPTY_SERIES_MSG}: {names}.")
-    off = first_off_anchor(first, step, unit=unit, tz=tz)
+    off = first_off_anchor(
+        grid_times[np.cumsum(counts) - counts], step, unit=unit, tz=tz
+    )
     if off is not None:
         warnings.warn(
             f"Some series don't start on the anchor of freq {freq!r}, "
