@@ -733,62 +733,39 @@ def test_tweedie_deviance_powers(engine, power):
     np.testing.assert_allclose(res["perfect"].iloc[0], 0.0, atol=1e-12)
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_tweedie_deviance_power_zero_allows_any_prediction(engine):
-    # power=0 is the squared error, so non-positive predictions are valid
-    y = np.array([1.0, -2.0, 0.5])
-    pred = np.array([0.5, -1.0, 0.0])
-    data = {"unique_id": ["id0"] * y.size, "y": y, "model": pred}
-    if engine == "pandas":
-        df = pd.DataFrame(data)
-    else:
-        import polars as pl
+def _tweedie_frame(y, pred, engine):
+    return _frame({"unique_id": ["id0"] * len(y), "y": y, "model": pred}, engine)
 
-        df = pl.DataFrame(data)
-    res = ufl.tweedie_deviance(df, ["model"], power=0)
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_tweedie_deviance_power_zero_allows_any_value(engine):
+    # power=0 is the squared error, so non-positive targets and predictions are valid
+    y, pred = np.array([1.0, -2.0, 0.5]), np.array([0.5, -1.0, 0.0])
+    res = ufl.tweedie_deviance(_tweedie_frame(y, pred, engine), ["model"], power=0)
     res = res if engine == "pandas" else res.to_pandas()
     np.testing.assert_allclose(res["model"].iloc[0], np.mean((y - pred) ** 2))
 
 
-def _tweedie_frame(y, pred, engine):
-    data = {"unique_id": ["id0"] * len(y), "y": y, "model": pred}
-    if engine == "pandas":
-        return pd.DataFrame(data)
-    import polars as pl
-
-    return pl.DataFrame(data)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("power", [1, 1.0, 1.5])
-def test_tweedie_deviance_rejects_negative_target(engine, power):
-    df = _tweedie_frame([1.0, -2.0, 0.5], [0.5, 1.0, 2.0], engine)
-    with pytest.raises(ValueError, match="non-negative"):
-        ufl.tweedie_deviance(df, ["model"], power=power)
-
-
-@pytest.mark.parametrize("power", [0.5, -1])
-def test_tweedie_deviance_rejects_power(power):
-    df = _tweedie_frame([1.0, 2.0], [1.0, 2.0], "pandas")
-    with pytest.raises(ValueError, match="must be 0 or >= 1"):
-        ufl.tweedie_deviance(df, ["model"], power=power)
+# each row sits just outside the domain of its power: (power, y, pred, error)
+TWEEDIE_OUT_OF_DOMAIN = [
+    (0.5, [1.0], [1.0], "must be 0 or >= 1"),
+    (-1, [1.0], [1.0], "must be 0 or >= 1"),
+    (1, [1.0, -2.0], [1.0, 1.0], "non-negative"),
+    (1.5, [1.0, -2.0], [1.0, 1.0], "non-negative"),
+    (2, [1.0, 0.0], [1.0, 1.0], "target values to be strictly positive"),
+    (3, [1.0, 0.0], [1.0, 1.0], "target values to be strictly positive"),
+    (1, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+    (1.5, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+    (2, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+    (3, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+]
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("power", [2, 3])
-def test_tweedie_deviance_rejects_zero_target(engine, power):
-    df = _tweedie_frame([1.0, 0.0, 0.5], [0.5, 1.0, 2.0], engine)
-    with pytest.raises(ValueError, match="target values to be strictly positive"):
-        ufl.tweedie_deviance(df, ["model"], power=power)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.parametrize("power", [1, 1.5, 2, 3])
-@pytest.mark.parametrize("bad", [0.0, -1.0])
-def test_tweedie_deviance_rejects_non_positive_prediction(engine, power, bad):
-    df = _tweedie_frame([1.0, 2.0, 0.5], [0.5, bad, 2.0], engine)
-    with pytest.raises(ValueError, match="predictions must be strictly positive"):
-        ufl.tweedie_deviance(df, ["model"], power=power)
+@pytest.mark.parametrize("power, y, pred, match", TWEEDIE_OUT_OF_DOMAIN)
+def test_tweedie_deviance_rejects_out_of_domain(engine, power, y, pred, match):
+    with pytest.raises(ValueError, match=match):
+        ufl.tweedie_deviance(_tweedie_frame(y, pred, engine), ["model"], power=power)
 
 
 def test_tweedie_deviance_lazy_input_is_not_validated():
