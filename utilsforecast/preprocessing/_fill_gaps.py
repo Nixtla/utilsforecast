@@ -6,7 +6,7 @@ import narwhals as nw
 
 from ..compat import DFType
 from ._frames import gather_others
-from ._pipeline import build_grid
+from ._pipeline import DroppedRowsWarning, build_grid
 
 
 def fill_gaps(
@@ -99,7 +99,7 @@ def fill_gaps(
             )
         warnings.warn(
             f"Some values were lost during filling: {'; '.join(parts)}.",
-            UserWarning,
+            DroppedRowsWarning,
             stacklevel=2,
         )
     return nw.maybe_reset_index(res).to_native()

@@ -13,6 +13,15 @@ from ._build import expand, k_range, place
 from ._frames import _series_codes, _time_to_i8, grid_frame
 from ._freq import _DAY_NANOS, check_step_fits_unit, parse_freq
 
+
+class AnchorWarning(UserWarning):
+    """A series' first time is off the anchor of the frequency."""
+
+
+class DroppedRowsWarning(UserWarning):
+    """Input rows were dropped because they are off the grid or outside start/end."""
+
+
 _EMPTY_SERIES_MSG = "Some series don't have any times between their start and end"
 _DUPLICATES_MSG = "Series contain duplicate timestamps. Each (`{id_col}`, `{time_col}`) pair must be unique."
 
@@ -68,7 +77,10 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     empty = np.flatnonzero(counts == 0)
     if empty.size:
         names = [uids.item(int(i)) for i in empty[:10]]
-        raise ValueError(f"{_EMPTY_SERIES_MSG}: {names}.")
+        raise ValueError(
+            f"{_EMPTY_SERIES_MSG}: {names}. "
+            f"Check that their times match freq {freq!r}."
+        )
     off = first_off_anchor(
         grid_times[np.cumsum(counts) - counts], step, unit=unit, tz=tz
     )
@@ -77,8 +89,9 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             f"Some series don't start on the anchor of freq {freq!r}, "
             f"e.g. {id_col}={uids.item(off)!r}. Their grid follows their own dates. "
             "To silence this warning use "
-            "warnings.filterwarnings('ignore', message='.*anchor.*').",
-            UserWarning,
+            "warnings.filterwarnings('ignore', category=AnchorWarning) "
+            "(imported from utilsforecast.preprocessing).",
+            AnchorWarning,
             stacklevel=3,
         )
     grid = grid_frame(uids, grid_codes, grid_times, times, id_col, time_col)

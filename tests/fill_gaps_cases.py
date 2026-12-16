@@ -442,6 +442,7 @@ ERRORS = [
     err([("a", "2024-01-01"), ("a", "2024-01-03")], ("D", "1d"), {"start": "2024-01-03 12:00"}, ValueError, NO_POINTS.format("a"), id="start_inside_last_period"),
     err([("a", "2024-01-01T00:00Z"), ("a", "2024-01-02T00:00Z")], ("D", "1d"), {"start": "2024-01-02"}, ValueError, NO_POINTS.format("a"), id="start_after_utc_clock_data", tz=NY),
     err([("a", 1), ("a", 2), ("a", 4)], (1, 1), {"start": 5}, ValueError, NO_POINTS.format("a"), id="int_start_after_data"),
+    err(DAILY, ("D", "1d"), {"start": "2024-01-02T06:00", "end": "2024-01-02T18:00"}, ValueError, r"match freq '(D|1d)'", id="empty_series_names_freq"),
     # bound types
     err(DAILY, ("D", "1d"), {"start": pd.Timestamp("2024-01-01", tz="Asia/Tokyo")}, ValueError, "timezone-aware but the time column has no timezone", id="aware_bound_naive_col"),
     err(DAILY, ("D", "1d"), {"start": "2024-01-01T00:00+09:00"}, ValueError, "timezone-aware but the time column has no timezone", id="aware_str_bound_naive_col"),
