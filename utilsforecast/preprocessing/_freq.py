@@ -8,9 +8,10 @@ import numpy as np
 import pandas as pd
 from pandas.tseries.frequencies import to_offset
 
-StepKind = Literal["int", "fixed", "day", "month", "bday", "semimonth"]
+StepKind = Literal["int", "fixed", "day", "month", "bday", "semimonth", "bhour"]
 
-DAY_NANOS = 86_400 * 10**9
+HOUR_NANOS = 3600 * 10**9
+DAY_NANOS = 24 * HOUR_NANOS
 I8 = np.iinfo(np.int64)
 UNIT_NANOS = {"ns": 1, "us": 10**3, "ms": 10**6, "s": 10**9}
 # polars interval: optional sign, then one or more <int><unit> parts, e.g. "1h30m"
@@ -38,10 +39,11 @@ class Step:
     kind: StepKind
     # int: integer step | fixed: nanoseconds | day: days (week = 7n)
     # month: months (quarter 3n, year 12n) | bday: business days | semimonth: half-months
+    # bhour: business hours
     n: int
-    # only for anchored pandas freqs: W-*, MS, ME, QS-*, QE-*, YS-*, YE-*, SMS, SME, B
+    # only for anchored pandas freqs: W-*, MS, ME, QS-*, QE-*, YS-*, YE-*, SMS, SME, B, BH
     anchor: Optional[pd.offsets.BaseOffset] = None
-    # bday and rolled month: numpy calendar (holidays/weekmask)
+    # bday, bhour and rolled month: numpy calendar (holidays/weekmask)
     cal: Optional[np.busdaycalendar] = None
     # polars compound with d/w parts: a fixed step only on a naive column
     naive_only: bool = False
@@ -50,12 +52,35 @@ class Step:
     # semimonth: n half-months; day_of_month of the mid-month point, and whether it ends the month
     dom: int = 0
     end: bool = False
+    # bhour: business hours (open, close) as nanoseconds since midnight
+    window: Optional[tuple[int, int]] = None
 
 
 def _positive(n: int, freq) -> int:
     if n <= 0:
         raise ValueError(f"freq must be positive, got {freq!r}.")
     return n
+
+
+def _business_hour(offset, n: int, original) -> Step:
+    def unsupported(why: str):
+        return NotImplementedError(
+            f"freq {original!r} is not supported by fill_gaps: {why}."
+        )
+
+    if len(offset.start) > 1:
+        raise unsupported("it has several business-hour windows")
+    if offset.offset:
+        raise unsupported("it has an offset")
+    open_, close = (
+        (t.hour * 3600 + t.minute * 60 + t.second) * 10**9 + t.microsecond * 1000
+        for t in (offset.start[0], offset.end[0])
+    )
+    if close <= open_:
+        raise unsupported("its window is overnight")
+    if open_ % HOUR_NANOS or close % HOUR_NANOS:
+        raise unsupported("its window isn't whole hours")
+    return Step("bhour", n, offset.base, np.busdaycalendar(), window=(open_, close))
 
 
 def _parse_pandas(freq, original) -> Step:
@@ -66,6 +91,11 @@ def _parse_pandas(freq, original) -> Step:
         return Step("day", n)
     if isinstance(offset, _O.Tick):
         return Step("fixed", offset.nanos)  # nanos already includes n
+    # CustomBusinessHour subclasses BusinessHour
+    if isinstance(offset, _O.CustomBusinessHour):
+        raise NotImplementedError(f"freq {original!r} is not supported by fill_gaps.")
+    if isinstance(offset, _O.BusinessHour):
+        return _business_hour(offset, n, original)
     # CustomBusinessDay subclasses BusinessDay; its calendar carries holidays and weekmask
     if isinstance(offset, _O.BusinessDay):
         if offset.offset:

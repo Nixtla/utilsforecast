@@ -25,6 +25,7 @@ FREQS = [
     ("ME", "1mo", pd.Timedelta("30D")),
     ("SMS", None, pd.Timedelta("15D")),
     ("B", None, pd.Timedelta("1D")),
+    ("bh", None, pd.Timedelta("1h")),
     ("BMS", None, pd.Timedelta("30D")),
     ("BME", None, pd.Timedelta("30D")),
     ("h", "1h", pd.Timedelta("1h")),
@@ -69,9 +70,12 @@ def quiet(fn, *args, **kwargs):
     return out, [str(w.message) for w in rec]
 
 
-def origin_of(step, tz):
+def origin_of(freq, step, tz):
     if isinstance(step, int):
         return 0
+    if freq == "bh":
+        # rows must fall in business hours: 09:00 on the Monday after the (Sunday) DST day
+        return pd.Timestamp(DST_DAY[tz]) + pd.Timedelta("1D9h")
     return DST_DAY[tz] if step < pd.Timedelta("1D") else WEEK_BEFORE[tz]
 
 
@@ -92,7 +96,7 @@ def test_bounds_only_filter_the_grid(pd_f, _pl_f, step, tz, seed):
     one = 1 if is_int else pd.Timedelta(1, "ns")
     # one row at a random time; the grid extends from it in both directions
     quarter = 1 if is_int else pd.Timedelta("15min")
-    first = times_of(origin_of(step, tz), quarter, [rng.integers(0, 288)], tz)[0]
+    first = times_of(origin_of(pd_f, step, tz), quarter, [rng.integers(0, 288)], tz)[0]
     df = pd.DataFrame({"unique_id": ["a"], "ds": [first], "y": [0.0]})
     lo, hi = first - 12 * step, first + 12 * step
     full, _ = quiet(id_time_grid, df, pd_f, start=lo, end=hi)
@@ -120,7 +124,7 @@ def lost_count(msgs):
 @pytest.mark.parametrize("pd_f,pl_f,step,tz,seed", PARAMS)
 def test_random_frames(pd_f, pl_f, step, tz, seed):
     rng = np.random.default_rng(100 + seed)
-    origin = origin_of(step, tz)
+    origin = origin_of(pd_f, step, tz)
     # times on a fine lattice: some land on each series' grid, some don't
     noise = 1 if isinstance(step, int) else 4
     n = 30

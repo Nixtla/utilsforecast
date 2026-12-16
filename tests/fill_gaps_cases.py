@@ -114,6 +114,7 @@ def err(rows, freqs, kw, exc, match, *, id, tz=None, unit=None, dtype=None):
 # fmt: off
 # ---------------------------------------------------------------- expected grids
 CBD = pd.offsets.CustomBusinessDay
+BH = pd.offsets.BusinessHour
 CASES = [
     # --- basics: phase = first row, every step kind
     case([("a", "2024-01-01"), ("a", "2024-01-03")], ("D", "1d"), {}, None,
@@ -136,6 +137,16 @@ CASES = [
          [("a", "2024-01-15", 0.0), ("a", "2024-01-31", None), ("a", "2024-02-15", None), ("a", "2024-02-29", 1.0)], id="SME_leap"),
     case([("a", "2024-01-15"), ("a", "2024-02-15")], ("2SMS", None), {}, None,
          [("a", "2024-01-15", 0.0), ("a", "2024-02-15", 1.0)], id="2SMS"),
+    case([("a", "2024-01-05T15:00"), ("a", "2024-01-08T10:00")], ("bh", None), {}, None,
+         [("a", "2024-01-05T15:00", 0.0), ("a", "2024-01-05T16:00", None), ("a", "2024-01-08T09:00", None), ("a", "2024-01-08T10:00", 1.0)], id="BH_over_weekend"),
+    case([("a", "2024-01-05T09:00"), ("a", "2024-01-05T13:00")], ("2bh", None), {}, None,
+         [("a", "2024-01-05T09:00", 0.0), ("a", "2024-01-05T11:00", None), ("a", "2024-01-05T13:00", 1.0)], id="2BH"),
+    case([("a", "2024-01-05T16:00"), ("a", "2024-01-06T10:00"), ("a", "2024-01-08T09:00")], ("bh", None), {}, None,
+         [("a", "2024-01-05T16:00", 0.0), ("a", "2024-01-08T09:00", 2.0)], id="BH_weekend_row_dropped"),
+    case([("a", "2024-01-05T11:00"), ("a", "2024-01-08T08:00")], (BH(start="08:00", end="12:00"), None), {}, None,
+         [("a", "2024-01-05T11:00", 0.0), ("a", "2024-01-08T08:00", 1.0)], id="BH_custom_window"),
+    case([("a", "2024-03-08T16:00"), ("a", "2024-03-11T09:00")], ("bh", None), {}, NY,
+         [("a", "2024-03-08T16:00", 0.0), ("a", "2024-03-11T09:00", 1.0)], id="BH_across_dst_new_york"),
     case([("a", "2024-01-01"), ("a", "2024-03-01")], ("MS", "1mo"), {}, None,
          [("a", "2024-01-01", 0.0), ("a", "2024-02-01", None), ("a", "2024-03-01", 1.0)], id="MS"),
     case([("a", "2024-01-01"), ("a", "2024-07-01")], ("3MS", "3mo"), {}, None,
@@ -499,9 +510,12 @@ ERRORS = [
     err([("a", "2024-01-01"), ("a", "2024-01-01 12:00"), ("a", "2024-01-01 12:00"), ("a", "2024-01-02")], ("D", "1d"), {}, ValueError, re.escape(DUP_MSG), id="duplicate_off_grid"),
     err([("a", 2**63), ("a", 2**63 + 2)], (1, 1), {}, ValueError, "above the int64 maximum", id="uint64_above_int64_max", dtype="uint64"),
     err(DAILY, (CBD(offset=pd.Timedelta("1h")), None), {}, NotImplementedError, "offset", id="CBD_offset"),
+    err(DAILY, (BH(start="22:00", end="06:00"), None), {}, NotImplementedError, "overnight", id="BH_overnight"),
+    err(DAILY, (BH(start="09:30", end="17:00"), None), {}, NotImplementedError, "whole hours", id="BH_not_whole_hours"),
+    err(DAILY, (pd.offsets.CustomBusinessHour(), None), {}, NotImplementedError, "CustomBusinessHour", id="CBH"),
     # unsupported freqs
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
-      for f in ("bh", "WOM-1MON")),
+      for f in ("WOM-1MON",)),
     *(err(DAILY, (None, f), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("1mo1d", "1mo1h", "3x")),
     err(DAILY, (None, "1d12h"), {}, NotImplementedError, "time zone", tz=NY, id="polars_1d12h_tz"),

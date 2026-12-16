@@ -188,6 +188,43 @@ class _SemiMonths:
         return (first + dom - 1) * self.day + self.tod[c]
 
 
+class _BHours:
+    """Business hours: hour h after opening on business day d is slot d * hours + h.
+
+    Days count from the first business day on or after the epoch; point k is
+    slot h0 + k * n.
+    """
+
+    def __init__(self, h0, n, open_, hours, cal, day):
+        self.h0, self.n, self.open_, self.hours, self.cal, self.day = (
+            h0,
+            n,
+            open_,
+            hours,
+            cal,
+            day,
+        )
+        self.hour = day // 24
+        self.e = np.busday_offset(
+            np.datetime64(0, "D"), 0, roll="forward", busdaycal=cal
+        )
+
+    def slot(self, t):
+        """The last slot at or before `t`: a time outside business hours takes the one before."""
+        d = (t // self.day).astype("M8[D]")
+        h = np.clip((t % self.day - self.open_) // self.hour, -1, self.hours - 1)
+        h = np.where(np.is_busday(d, busdaycal=self.cal), h, -1)
+        return np.busday_count(self.e, d, busdaycal=self.cal) * self.hours + h
+
+    def index(self, c, t):
+        return (per_distinct(self.slot, t) - self.h0[c]) // self.n
+
+    def point(self, c, k):
+        d, h = np.divmod(self.h0[c] + k * self.n, self.hours)
+        days = np.busday_offset(self.e, d, busdaycal=self.cal).astype(np.int64)
+        return days * self.day + self.open_ + h * self.hour
+
+
 class _Zoned:
     """A wall-clock axis on a tz-aware column; each series steps in the tz or in UTC."""
 
@@ -229,6 +266,14 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     month and position within the step (ties go to the earliest row).
     """
     k = int(codes.max()) + 1
+    if step.kind == "bhour":
+        assert step.window is not None
+        open_, close = (w // (DAY_NANOS // day) for w in step.window)
+        axis = _BHours(
+            None, step.n, open_, (close - open_) // (day // 24), step.cal, day
+        )
+        axis.h0 = _group_mode(codes, per_distinct(axis.slot, wall) % step.n, order, k)
+        return axis
     if tod is None:
         tod = _group_mode(codes, wall % day, order, k)
     days = wall // day
@@ -287,7 +332,8 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
     # rule 2: every row on one UTC time of day
     first_utc_tod = first % day
     use_utc = np.zeros(k, dtype=bool)
-    if not rule1.all():
+    # business hours are wall times: never step in UTC
+    if not rule1.all() and step.kind != "bhour":
         use_utc = ~rule1 & _group_all(codes, utc % day == first_utc_tod[codes], k)
     wall = np.where(use_utc[codes], utc, local) if use_utc.any() else local
     series_tod = np.where(use_utc, first_utc_tod, mode)
