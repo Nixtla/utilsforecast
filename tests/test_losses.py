@@ -7,6 +7,7 @@ import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import mean_tweedie_deviance
 
 import utilsforecast.losses as ufl
 from utilsforecast.data import generate_series
@@ -733,18 +734,63 @@ def test_tweedie_deviance_powers(engine, power):
     np.testing.assert_allclose(res["perfect"].iloc[0], 0.0, atol=1e-12)
 
 
+def _tweedie_frame(y, pred, engine):
+    return _frame({"unique_id": ["id0"] * len(y), "y": y, "model": pred}, engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_tweedie_deviance_power_zero_allows_any_value(engine):
+    # power=0 is the squared error, so non-positive targets and predictions are valid
+    y, pred = np.array([1.0, -2.0, 0.5]), np.array([0.5, -1.0, 0.0])
+    res = ufl.tweedie_deviance(_tweedie_frame(y, pred, engine), ["model"], power=0)
+    res = res if engine == "pandas" else res.to_pandas()
+    np.testing.assert_allclose(res["model"].iloc[0], np.mean((y - pred) ** 2))
+
+
+# each row sits just outside the domain of its power: (power, y, pred, error)
+TWEEDIE_OUT_OF_DOMAIN = [
+    (0.5, [1.0], [1.0], "must be 0 or >= 1"),
+    (-1, [1.0], [1.0], "must be 0 or >= 1"),
+    (1, [1.0, -2.0], [1.0, 1.0], "non-negative"),
+    (1.5, [1.0, -2.0], [1.0, 1.0], "non-negative"),
+    (2, [1.0, 0.0], [1.0, 1.0], "target values to be strictly positive"),
+    (3, [1.0, 0.0], [1.0, 1.0], "target values to be strictly positive"),
+    (1, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+    (1.5, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+    (2, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+    (3, [1.0, 1.0], [1.0, 0.0], "predictions must be strictly positive"),
+]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("power, y, pred, match", TWEEDIE_OUT_OF_DOMAIN)
+def test_tweedie_deviance_rejects_out_of_domain(engine, power, y, pred, match):
+    with pytest.raises(ValueError, match=match):
+        ufl.tweedie_deviance(_tweedie_frame(y, pred, engine), ["model"], power=power)
+
+
+def test_tweedie_deviance_lazy_input_is_not_validated():
+    # the domain checks need the data, so lazy frames are not checked (current contract)
+    df = _tweedie_frame([1.0, -2.0, 0.5], [0.5, -1.0, 2.0], "polars").lazy()
+    res = ufl.tweedie_deviance(df, ["model"], power=1.5)
+    assert res.collect().height == 1
+
+
 @pytest.mark.parametrize("power", TWEEDIE_POWERS)
 def test_tweedie_deviance_vs_sklearn(power):
-    sklearn_metrics = pytest.importorskip("sklearn.metrics")
     y, pred = tweedie_sample()
-    if power <= 1:
+    if power == 0:
+        # any target and prediction is in the domain of the squared error
+        y = np.concatenate([y, [-3.0, 0.0, 2.0]])
+        pred = np.concatenate([pred, [-1.0, -2.0, 0.0]])
+    elif power < 2:
         # y == 0 is in the domain for these powers
         y = np.concatenate([y, [0.0, 0.0]])
         pred = np.concatenate([pred, [1.0, 2.0]])
     df = pd.DataFrame({"unique_id": "id0", "y": y, "model": pred})
     np.testing.assert_allclose(
         ufl.tweedie_deviance(df, ["model"], power=power)["model"].iloc[0],
-        sklearn_metrics.mean_tweedie_deviance(y, pred, power=power),
+        mean_tweedie_deviance(y, pred, power=power),
     )
 
 
