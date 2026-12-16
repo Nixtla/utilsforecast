@@ -1,7 +1,7 @@
 """Conversion between dataframes and int64 arrays (private)."""
 
 from datetime import tzinfo
-from typing import Optional
+from typing import Optional, Union
 
 import narwhals as nw
 import numpy as np
@@ -11,7 +11,7 @@ from ..compat import pl, pl_DataFrame, pl_Series
 from ._freq import I8
 
 
-def time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[tzinfo]]:
+def time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[Union[tzinfo, str]]]:
     """Times as int64: raw ints, or epoch values in their unit (UTC if tz-aware)."""
     if isinstance(times, pl_Series):
         if times.dtype == pl.Date:
@@ -38,7 +38,8 @@ def _i8_to_time(values: np.ndarray, like):
     if isinstance(like, pl_Series):
         out = pl_Series(like.name, values)
         if tz is not None:
-            out = out.dt.replace_time_zone("UTC").dt.convert_time_zone(str(tz))
+            assert isinstance(tz, str)  # polars dtypes carry the zone name
+            out = out.dt.replace_time_zone("UTC").dt.convert_time_zone(tz)
         return out.cast(like.dtype)
     out = pd.Series(values, name=like.name)
     if tz is not None:

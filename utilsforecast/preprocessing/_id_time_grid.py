@@ -19,9 +19,8 @@ def id_time_grid(
 ) -> DFType:
     """Generate all expected combinations of ids and times.
 
-    The grid, and the rules for `start` and `end`, are those of `fill_gaps`:
-    each serie's grid steps by `freq` from where its own rows sit, and bounds
-    only limit its range. Unlike `fill_gaps`, no other columns are carried.
+    The grid, and the rules for `start` and `end`, are those of `fill_gaps`.
+    Unlike `fill_gaps`, no other columns are carried.
 
     Args:
         df (pandas or polars DataFrame): Input data
