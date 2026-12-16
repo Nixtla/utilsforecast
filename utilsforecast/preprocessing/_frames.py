@@ -38,7 +38,7 @@ def _i8_to_time(values: np.ndarray, like):
     if isinstance(like, pl_Series):
         out = pl_Series(like.name, values)
         if tz is not None:
-            out = out.dt.replace_time_zone("UTC").dt.convert_time_zone(tz)
+            out = out.dt.replace_time_zone("UTC").dt.convert_time_zone(str(tz))
         return out.cast(like.dtype)
     out = pd.Series(values, name=like.name)
     if tz is not None:
