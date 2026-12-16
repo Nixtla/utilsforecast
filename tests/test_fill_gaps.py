@@ -108,25 +108,25 @@ def test_case(backend, c):
     check_warnings(msgs, cats, backend, freq, c["anchor"], lost=[])
 
 
-@pytest.mark.parametrize("fn", FNS)
 @pytest.mark.parametrize("backend,c", per_backend(ERRORS))
-def test_error(fn, backend, c):
+def test_error(backend, c):
     df = make(backend, c["rows"], c["tz"], c["unit"], c["dtype"])
-    with pytest.raises(c["exc"], match=c["match"]):
-        FNS[fn](df, freq=freq_of(c, backend), **c["kw"])
+    for fn in FNS.values():
+        with pytest.raises(c["exc"], match=c["match"]):
+            fn(df, freq=freq_of(c, backend), **c["kw"])
 
 
-@pytest.mark.parametrize("fn", FNS)
 @pytest.mark.parametrize("times,freq", DTYPES)
-def test_dtype_kept(fn, times, freq):
+def test_dtype_kept(times, freq):
     ds = times()
     lib = pl if isinstance(ds, pl.Series) else pd
     df = lib.DataFrame({"unique_id": ["a", "a"], "ds": ds, "y": [0.0, 1.0]})
-    out = FNS[fn](df, freq=freq)
-    assert dtypes(out) == dtypes(df)
     # a 2-point input with a 1-step gap: first time, the next step, last time
     first, last = list(ds)
-    assert list(out["ds"]) == [first, first + (last - first) / 2, last]
+    for fn in FNS.values():
+        out = fn(df, freq=freq)
+        assert dtypes(out) == dtypes(df)
+        assert list(out["ds"]) == [first, first + (last - first) / 2, last]
 
 
 # ---------------------------------------------------------------- output shape
@@ -175,8 +175,9 @@ def test_columns_order_and_extra_dtypes(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_categorical_ids_keep_dtype_and_drop_unobserved(backend):
-    ids = pd.Categorical(["b", "b", "a"], categories=["c", "b", "a"])
-    ds = pd.to_datetime(["2024-01-01", "2024-01-03", "2024-01-01"])
+    # first seen "a", category order "b" first: the output must follow the categories
+    ids = pd.Categorical(["a", "b", "b"], categories=["c", "b", "a"])
+    ds = pd.to_datetime(["2024-01-01", "2024-01-01", "2024-01-03"])
     df = pd.DataFrame({"unique_id": ids, "ds": ds, "y": [0.0, 1.0, 2.0]})
     df = df if backend == "pandas" else pl.from_pandas(df)
     freq = "D" if backend == "pandas" else "1d"

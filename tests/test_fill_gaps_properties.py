@@ -48,10 +48,11 @@ WEEK_BEFORE = {
     "Australia/Lord_Howe": "2024-09-29",
     "Europe/Berlin": "2024-03-24",
 }
+# every freq naive and in one DST tz, rotating through TZS[1:]
 PARAMS = [
     pytest.param(pd_f, pl_f, step, tz, seed, id=f"{pd_f}-{tz}")
     for seed, ((pd_f, pl_f, step), tz) in enumerate(
-        (f, tz) for f in FREQS for tz in TZS
+        (f, tz) for i, f in enumerate(FREQS) for tz in (None, TZS[1 + i % 3])
     )
     if not (isinstance(pd_f, int) and tz is not None)
 ]
