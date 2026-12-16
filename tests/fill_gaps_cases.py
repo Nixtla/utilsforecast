@@ -113,6 +113,7 @@ def err(rows, freqs, kw, exc, match, *, id, tz=None, unit=None, dtype=None):
 
 # fmt: off
 # ---------------------------------------------------------------- expected grids
+CBD = pd.offsets.CustomBusinessDay
 CASES = [
     # --- basics: phase = first row, every step kind
     case([("a", "2024-01-01"), ("a", "2024-01-03")], ("D", "1d"), {}, None,
@@ -411,6 +412,13 @@ CASES = [
          [("a", "2024-03-01T00:00Z", 2.0), ("a", "2024-04-01T00:00Z", 3.0)], id="utc_month_starts_in_tokyo_start"),
     case([("a", "2024-01-01T00:00Z"), ("a", "2024-01-01T02:00Z"), ("a", "2024-01-01T04:00Z")], ("2h", "2h"), {"start": "2024-01-01 06:30"}, "Asia/Kolkata",
          [("a", "2024-01-01T02:00Z", 1.0), ("a", "2024-01-01T04:00Z", 2.0)], id="fixed_step_start_keeps_phase"),
+    # CustomBusinessDay honors holidays and weekmask
+    case([("a", "2024-01-05"), ("a", "2024-01-10")], (CBD(holidays=["2024-01-08"]), None), {}, None,
+         [("a", "2024-01-05", 0.0), ("a", "2024-01-09", None), ("a", "2024-01-10", 1.0)], id="CBD_holiday"),
+    case([("a", "2024-01-04"), ("a", "2024-01-09")], (CBD(weekmask="Sun Mon Tue Wed Thu"), None), {}, None,
+         [("a", "2024-01-04", 0.0), ("a", "2024-01-07", None), ("a", "2024-01-08", None), ("a", "2024-01-09", 1.0)], id="CBD_weekmask"),
+    case([("a", "2024-01-05"), ("a", "2024-01-08"), ("a", "2024-01-10")], (CBD(holidays=["2024-01-08"]), None), {}, None,
+         [("a", "2024-01-05", 0.0), ("a", "2024-01-09", None), ("a", "2024-01-10", 2.0)], id="CBD_row_on_holiday_dropped"),
 ]
 
 # ---------------------------------------------------------------- errors
@@ -465,6 +473,7 @@ ERRORS = [
     # data
     err([("a", "2024-01-01"), ("a", "2024-01-01"), ("a", "2024-01-03")], ("D", "1d"), {}, ValueError, re.escape(DUP_MSG), id="duplicate_timestamps"),
     err([("a", 2**63), ("a", 2**63 + 2)], (1, 1), {}, ValueError, "above the int64 maximum", id="uint64_above_int64_max", dtype="uint64"),
+    err(DAILY, (CBD(offset=pd.Timedelta("1h")), None), {}, NotImplementedError, "offset", id="CBD_offset"),
     # unsupported freqs
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("SMS", "SME", "BMS", "BME", "BQS", "BYS", "bh", "WOM-1MON", "xyz")),

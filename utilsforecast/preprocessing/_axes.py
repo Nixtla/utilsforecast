@@ -93,14 +93,15 @@ class _Even:
 
 
 class _BDays:
-    def __init__(self, d0, n, tod, day):
-        self.d0, self.n, self.tod, self.day = d0, n, tod, day
+    def __init__(self, d0, n, tod, day, cal):
+        self.d0, self.n, self.tod, self.day, self.cal = d0, n, tod, day, cal
 
     def index(self, c, t):
-        return np.busday_count(self.d0[c], (t // self.day).astype("M8[D]")) // self.n
+        days = (t // self.day).astype("M8[D]")
+        return np.busday_count(self.d0[c], days, busdaycal=self.cal) // self.n
 
     def point(self, c, k):
-        days = np.busday_offset(self.d0[c], k * self.n).astype(np.int64)
+        days = np.busday_offset(self.d0[c], k * self.n, busdaycal=self.cal).astype(np.int64)
         return days * self.day + self.tod[c]
 
 
@@ -169,10 +170,10 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     if step.kind == "bday":
         # count from the first business day on or after the epoch; a row on a
         # non-business day counts as the next business day
-        e = np.busday_offset(np.datetime64(0, "D"), 0, roll="forward")
-        x = _per_distinct(lambda d: np.busday_count(e, d.astype("M8[D]")), days)
+        e = np.busday_offset(np.datetime64(0, "D"), 0, roll="forward", busdaycal=step.cal)
+        x = _per_distinct(lambda d: np.busday_count(e, d.astype("M8[D]"), busdaycal=step.cal), days)
         r = _group_mode(codes, x % step.n, order, k)
-        return _BDays(np.busday_offset(e, r), step.n, tod, day)
+        return _BDays(np.busday_offset(e, r, busdaycal=step.cal), step.n, tod, day, step.cal)
     months, dom, last_day = _per_distinct(_month_parts, days)
     m0 = _group_mode(codes, months % step.n, order, k)
     dom = _group_mode(codes, dom, order, k)

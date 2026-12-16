@@ -39,6 +39,8 @@ class Step:
     n: int
     # only for anchored pandas freqs: W-*, MS, ME, QS-*, QE-*, YS-*, YE-*, B
     anchor: Optional[pd.offsets.BaseOffset] = None
+    # bday only: numpy calendar (CustomBusinessDay holidays/weekmask)
+    cal: Optional[np.busdaycalendar] = None
 
 
 def _positive(n: int, freq) -> int:
@@ -60,9 +62,13 @@ def _parse_pandas(freq, original) -> Step:
         return Step("day", n)
     if isinstance(offset, _O.Tick):
         return Step("fixed", offset.nanos)  # nanos already includes n
-    # a "C" string always has the default weekmask and no holidays
+    # CustomBusinessDay subclasses BusinessDay; its calendar carries holidays and weekmask
     if isinstance(offset, _O.BusinessDay):
-        return Step("bday", n, offset.base)
+        if offset.offset:
+            raise NotImplementedError(
+                f"freq {original!r} has an offset, which fill_gaps doesn't support."
+            )
+        return Step("bday", n, offset.base, getattr(offset, "calendar", None) or np.busdaycalendar())
     kind_n: Optional[tuple[StepKind, int]] = None
     # exact class checks: the business variants subclass these
     cls = type(offset)
