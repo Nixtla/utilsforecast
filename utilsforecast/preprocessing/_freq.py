@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from pandas.tseries.frequencies import to_offset
 
-StepKind = Literal["int", "fixed", "day", "month", "bday"]
+StepKind = Literal["int", "fixed", "day", "month", "bday", "semimonth"]
 
 DAY_NANOS = 86_400 * 10**9
 I8 = np.iinfo(np.int64)
@@ -37,9 +37,9 @@ _O = pd.offsets
 class Step:
     kind: StepKind
     # int: integer step | fixed: nanoseconds | day: days (week = 7n)
-    # month: months (quarter 3n, year 12n) | bday: business days
+    # month: months (quarter 3n, year 12n) | bday: business days | semimonth: half-months
     n: int
-    # only for anchored pandas freqs: W-*, MS, ME, QS-*, QE-*, YS-*, YE-*, B
+    # only for anchored pandas freqs: W-*, MS, ME, QS-*, QE-*, YS-*, YE-*, SMS, SME, B
     anchor: Optional[pd.offsets.BaseOffset] = None
     # bday and rolled month: numpy calendar (holidays/weekmask)
     cal: Optional[np.busdaycalendar] = None
@@ -47,6 +47,9 @@ class Step:
     naive_only: bool = False
     # business month/quarter/year begin or end: first or last business day of the month
     roll: Optional[Literal["first", "last"]] = None
+    # semimonth: n half-months; day_of_month of the mid-month point, and whether it ends the month
+    dom: int = 0
+    end: bool = False
 
 
 def _positive(n: int, freq) -> int:
@@ -74,6 +77,15 @@ def _parse_pandas(freq, original) -> Step:
             n,
             offset.base,
             getattr(offset, "calendar", None) or np.busdaycalendar(),
+        )
+    # SemiMonthBegin/End subclass nothing handled above
+    if isinstance(offset, (_O.SemiMonthBegin, _O.SemiMonthEnd)):
+        return Step(
+            "semimonth",
+            n,
+            offset.base,
+            dom=offset.day_of_month,
+            end=isinstance(offset, _O.SemiMonthEnd),
         )
     # business month, quarter and year begin/end: a month step on the first or last business day
     begin = (

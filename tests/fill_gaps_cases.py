@@ -128,6 +128,14 @@ CASES = [
          [("a", "2024-01-01", 0.0)], id="single_row"),
     case([("a", "2024-01-01")], ("D", "1d"), {"end": "2024-01-03"}, None,
          [("a", "2024-01-01", 0.0), ("a", "2024-01-02", None), ("a", "2024-01-03", None)], id="single_row_explicit_end"),
+    case([("a", "2024-01-01"), ("a", "2024-02-15")], ("SMS", None), {}, None,
+         [("a", "2024-01-01", 0.0), ("a", "2024-01-15", None), ("a", "2024-02-01", None), ("a", "2024-02-15", 1.0)], id="SMS"),
+    case([("a", "2024-01-01"), ("a", "2024-02-01")], ("SMS-20", None), {}, None,
+         [("a", "2024-01-01", 0.0), ("a", "2024-01-20", None), ("a", "2024-02-01", 1.0)], id="SMS-20"),
+    case([("a", "2024-01-15"), ("a", "2024-02-29")], ("SME", None), {}, None,
+         [("a", "2024-01-15", 0.0), ("a", "2024-01-31", None), ("a", "2024-02-15", None), ("a", "2024-02-29", 1.0)], id="SME_leap"),
+    case([("a", "2024-01-15"), ("a", "2024-02-15")], ("2SMS", None), {}, None,
+         [("a", "2024-01-15", 0.0), ("a", "2024-02-15", 1.0)], id="2SMS"),
     case([("a", "2024-01-01"), ("a", "2024-03-01")], ("MS", "1mo"), {}, None,
          [("a", "2024-01-01", 0.0), ("a", "2024-02-01", None), ("a", "2024-03-01", 1.0)], id="MS"),
     case([("a", "2024-01-01"), ("a", "2024-07-01")], ("3MS", "3mo"), {}, None,
@@ -493,7 +501,7 @@ ERRORS = [
     err(DAILY, (CBD(offset=pd.Timedelta("1h")), None), {}, NotImplementedError, "offset", id="CBD_offset"),
     # unsupported freqs
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
-      for f in ("SMS", "SME", "bh", "WOM-1MON")),
+      for f in ("bh", "WOM-1MON")),
     *(err(DAILY, (None, f), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("1mo1d", "1mo1h", "3x")),
     err(DAILY, (None, "1d12h"), {}, NotImplementedError, "time zone", tz=NY, id="polars_1d12h_tz"),

@@ -23,6 +23,7 @@ FREQS = [
     ("W", "1w", pd.Timedelta("7D")),
     ("MS", "1mo", pd.Timedelta("30D")),
     ("ME", "1mo", pd.Timedelta("30D")),
+    ("SMS", None, pd.Timedelta("15D")),
     ("B", None, pd.Timedelta("1D")),
     ("BMS", None, pd.Timedelta("30D")),
     ("BME", None, pd.Timedelta("30D")),

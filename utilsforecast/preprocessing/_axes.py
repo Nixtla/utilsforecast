@@ -152,6 +152,42 @@ class _Months:
         return (first + dom - 1) * self.day + self.tod[c]
 
 
+def _half_month(days: np.ndarray, dom: int, end: bool) -> np.ndarray:
+    """Half-month index 2 * month + second_half of each day."""
+    months, day_of_month, _ = _month_parts(days)
+    return 2 * months + ((day_of_month > dom) if end else (day_of_month >= dom))
+
+
+class _SemiMonths:
+    """Half-month h = 2 * month + second_half; point k is half h0 + k * n."""
+
+    def __init__(self, h0, n, dom, end, tod, day):
+        self.h0, self.n, self.dom, self.end, self.tod, self.day = (
+            h0,
+            n,
+            dom,
+            end,
+            tod,
+            day,
+        )
+
+    def index(self, c, t):
+        h = per_distinct(lambda d: _half_month(d, self.dom, self.end), t // self.day)
+        return (h - self.h0[c]) // self.n
+
+    def point(self, c, k):
+        h = self.h0[c] + k * self.n
+        first, length = per_distinct(_month_span, h // 2)
+        second = h % 2 == 1
+        # begin: the 1st or dom; end: dom or the last day
+        dom = (
+            np.where(second, length, self.dom)
+            if self.end
+            else np.where(second, self.dom, 1)
+        )
+        return (first + dom - 1) * self.day + self.tod[c]
+
+
 class _Zoned:
     """A wall-clock axis on a tz-aware column; each series steps in the tz or in UTC."""
 
@@ -212,6 +248,10 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
         return _BDays(
             np.busday_offset(e, r, busdaycal=step.cal), step.n, tod, day, step.cal
         )
+    if step.kind == "semimonth":
+        h = per_distinct(lambda d: _half_month(d, step.dom, step.end), days)
+        h0 = _group_mode(codes, h % step.n, order, k)
+        return _SemiMonths(h0, step.n, step.dom, step.end, tod, day)
     # month residue and day of month are each the per-series mode, chosen independently
     months, dom, last_day = per_distinct(_month_parts, days)
     m0 = _group_mode(codes, months % step.n, order, k)
