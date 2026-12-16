@@ -326,7 +326,7 @@ def test_to_instants_dense_range_across_dst_gap():
     from utilsforecast.preprocessing._tz import to_instants
 
     # every second from 01:00 to 03:30 on 2024-03-10 in New York: 02:xx doesn't exist
-    start = pd.Timestamp("2024-03-10 01:00").as_unit("s").value
+    start = int(np.datetime64("2024-03-10T01:00:00", "s").astype("int64"))
     wall = np.arange(start, start + 9000)  # dense: per_distinct skips factorize
     first, second = to_instants(wall, "s", "America/New_York")
     ref = (
@@ -335,6 +335,7 @@ def test_to_instants_dense_range_across_dst_gap():
         .asi8
     )
     assert (first == ref).all() and (second == ref).all()
+    assert len(np.unique(first)) < wall.size  # the skipped 02:xx hour collapsed
 
 
 @pytest.mark.parametrize(
