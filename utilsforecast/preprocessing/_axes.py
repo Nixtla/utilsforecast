@@ -134,22 +134,19 @@ class _Months:
 
     def point(self, c, k):
         first, length = per_distinct(_month_span, self.m0[c] + k * self.n)
-        if self.roll == "first":
-            d = np.busday_offset(
-                first.astype("M8[D]"), 0, roll="forward", busdaycal=self.cal
-            )
-            return d.astype(np.int64) * self.day + self.tod[c]
-        if self.roll == "last":
-            d = np.busday_offset(
-                (first + length - 1).astype("M8[D]"),
+        if self.roll is None:
+            # clamped from the series' day every time, never cumulatively
+            dom = np.where(self.month_end[c], length, np.minimum(self.dom[c], length))
+            days = first + dom - 1
+        else:
+            last = self.roll == "last"
+            days = np.busday_offset(
+                (first + length - 1 if last else first).astype("M8[D]"),
                 0,
-                roll="backward",
+                roll="backward" if last else "forward",
                 busdaycal=self.cal,
-            )
-            return d.astype(np.int64) * self.day + self.tod[c]
-        # clamped from the series' day every time, never cumulatively
-        dom = np.where(self.month_end[c], length, np.minimum(self.dom[c], length))
-        return (first + dom - 1) * self.day + self.tod[c]
+            ).astype(np.int64)
+        return days * self.day + self.tod[c]
 
 
 def _half_month(days: np.ndarray, dom: int, end: bool) -> np.ndarray:
@@ -162,14 +159,12 @@ class _SemiMonths:
     """Half-month h = 2 * month + second_half; point k is half h0 + k * n."""
 
     def __init__(self, h0, n, dom, end, tod, day):
-        self.h0, self.n, self.dom, self.end, self.tod, self.day = (
-            h0,
-            n,
-            dom,
-            end,
-            tod,
-            day,
-        )
+        self.h0 = h0
+        self.n = n
+        self.dom = dom
+        self.end = end
+        self.tod = tod
+        self.day = day
 
     def index(self, c, t):
         h = per_distinct(lambda d: _half_month(d, self.dom, self.end), t // self.day)
@@ -188,41 +183,43 @@ class _SemiMonths:
         return (first + dom - 1) * self.day + self.tod[c]
 
 
-class _BHours:
-    """Business hours: hour h after opening on business day d is slot d * hours + h.
+def _first_bday(cal) -> np.datetime64:
+    """First business day on or after the epoch: business days count from it."""
+    return np.busday_offset(np.datetime64(0, "D"), 0, roll="forward", busdaycal=cal)
 
-    Days count from the first business day on or after the epoch; point k is
-    slot h0 + k * n.
+
+def _bhour_slots(t, open_, hours, cal, day):
+    """Slot of each time; a time outside business hours takes the slot before.
+
+    Hour h after opening on business day d is slot d * hours + h.
     """
+    d = (t // day).astype("M8[D]")
+    h = np.clip((t % day - open_) // (day // 24), -1, hours - 1)
+    h = np.where(np.is_busday(d, busdaycal=cal), h, -1)
+    return np.busday_count(_first_bday(cal), d, busdaycal=cal) * hours + h
+
+
+class _BHours:
+    """Business hours: point k is slot h0 + k * n (see `_bhour_slots`)."""
 
     def __init__(self, h0, n, open_, hours, cal, day):
-        self.h0, self.n, self.open_, self.hours, self.cal, self.day = (
-            h0,
-            n,
-            open_,
-            hours,
-            cal,
-            day,
-        )
-        self.hour = day // 24
-        self.e = np.busday_offset(
-            np.datetime64(0, "D"), 0, roll="forward", busdaycal=cal
-        )
+        self.h0 = h0
+        self.n = n
+        self.open_ = open_
+        self.hours = hours
+        self.cal = cal
+        self.day = day
 
-    def slot(self, t):
-        """The last slot at or before `t`: a time outside business hours takes the one before."""
-        d = (t // self.day).astype("M8[D]")
-        h = np.clip((t % self.day - self.open_) // self.hour, -1, self.hours - 1)
-        h = np.where(np.is_busday(d, busdaycal=self.cal), h, -1)
-        return np.busday_count(self.e, d, busdaycal=self.cal) * self.hours + h
+    def slots(self, t):
+        return _bhour_slots(t, self.open_, self.hours, self.cal, self.day)
 
     def index(self, c, t):
-        return (per_distinct(self.slot, t) - self.h0[c]) // self.n
+        return (per_distinct(self.slots, t) - self.h0[c]) // self.n
 
     def point(self, c, k):
         d, h = np.divmod(self.h0[c] + k * self.n, self.hours)
-        days = np.busday_offset(self.e, d, busdaycal=self.cal).astype(np.int64)
-        return days * self.day + self.open_ + h * self.hour
+        days = np.busday_offset(_first_bday(self.cal), d, busdaycal=self.cal)
+        return days.astype(np.int64) * self.day + self.open_ + h * (self.day // 24)
 
 
 class _Zoned:
@@ -271,11 +268,12 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     if step.kind == "bhour":
         assert step.window is not None
         open_, close = (w // (DAY_NANOS // day) for w in step.window)
-        axis = _BHours(
-            None, step.n, open_, (close - open_) // (day // 24), step.cal, day
+        hours = (close - open_) // (day // 24)
+        slots = per_distinct(
+            lambda t: _bhour_slots(t, open_, hours, step.cal, day), wall
         )
-        axis.h0 = _group_mode(codes, per_distinct(axis.slot, wall) % step.n, order, k)
-        return axis
+        h0 = _group_mode(codes, slots % step.n, order, k)
+        return _BHours(h0, step.n, open_, hours, step.cal, day)
     if tod is None:
         tod = _group_mode(codes, wall % day, order, k)
     days = wall // day
@@ -285,9 +283,7 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     if step.kind == "bday":
         # count from the first business day on or after the epoch; a row on a
         # non-business day counts as the next business day
-        e = np.busday_offset(
-            np.datetime64(0, "D"), 0, roll="forward", busdaycal=step.cal
-        )
+        e = _first_bday(step.cal)
         x = per_distinct(
             lambda d: np.busday_count(e, d.astype("M8[D]"), busdaycal=step.cal), days
         )
