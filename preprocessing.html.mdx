@@ -11,25 +11,14 @@ id_time_grid(df, freq, start='per_serie', end='global', id_col='unique_id', time
 
 Generate all expected combiations of ids and times.
 
-Each serie's grid starts from its own first timestamp and steps by `freq` in
-both directions. Bounds only limit the range, they never shift the grid.
-Hourly and finer frequencies are fixed durations. Daily and coarser ones
-follow the calendar on the wall clock, at the time of day and day of the
-month most of the serie's rows have; a serie whose rows are all on month ends
-stays on month ends. On a timezone-aware column these grids follow the local
-clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-local one. The anchor in `freq` (e.g. the 'SUN'
-in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
-a warning.
-
 **Parameters:**
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input data | *required*
-`freq` | <code>[str](#str) or [int](#int)</code> | Series' frequency. A pandas offset alias for pandas dataframes, a polars interval for polars ones, or a positive integer for integer time columns. | *required*
-`start` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Earliest time of each serie's grid. * 'per_serie' uses each serie's first timestamp * 'global' uses the first timestamp seen in the data * A date, or a string with only a date such as '2000-01-01', is 00:00 of that day * A datetime, or a string with a time such as '2000-01-01 06:00', is that exact time * An integer, for integer time columns Strings must hold at least a full ISO date (YYYY-MM-DD). Timezone-naive values are wall times in the time column's timezone. A wall time the clock skips moves forward to the next valid time, and a repeated one is the first occurrence, or the second for a datetime with fold=1. A timezone-aware value requires a timezone-aware time column. Defaults to "per_serie". | <code>'per_serie'</code>
-`end` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Latest time of each serie's grid. * 'per_serie' uses each serie's last timestamp * 'global' uses the last timestamp seen in the data * A date, or a string with only a date such as '2000-01-01', is the whole day * A datetime, or a string with a time such as '2000-01-01 06:00', is that exact time * An integer, for integer time columns Same parsing rules as `start`. Defaults to "global". | <code>'global'</code>
+`freq` | <code>[str](#str) or [int](#int)</code> | Series' frequency | *required*
+`start` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Initial timestamp for the series. * 'per_serie' uses each serie's first timestamp * 'global' uses the first timestamp seen in the data * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)   Timezone-naive timestamps are taken as wall times in the time column's timezone.   A wall time the clock skips moves forward to the next valid time, and a repeated   one is the first occurrence, or the second for a datetime with fold=1.   With polars and a frequency in days, weeks, months, quarters or years, a skipped start raises. Defaults to "per_serie". | <code>'per_serie'</code>
+`end` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Final timestamp for the series. * 'per_serie' uses each serie's last timestamp * 'global' uses the last timestamp seen in the data * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)   Timezone-naive timestamps are taken as wall times in the time column's timezone.   A wall time the clock skips moves forward to the next valid time, and a repeated   one is the first occurrence, or the second for a datetime with fold=1. Defaults to "global". | <code>'global'</code>
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `time_col` | <code>[str](#str)</code> | Column that identifies each timestamp. Defaults to 'ds'. | <code>'ds'</code>
 
@@ -37,14 +26,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[DFType](#utilsforecast.compat.DFType)</code> | pandas or polars DataFrame: Dataframe with expected ids and times, sorted by id and time. The id and time columns keep their types.
-
-**Raises:**
-
-Type | Description
----- | -----------
-<code>[ValueError](#ValueError)</code> | If the inputs are invalid, there are duplicate (id, time) pairs or a serie has no times between its start and end.
-<code>[NotImplementedError](#NotImplementedError)</code> | If `freq` isn't supported.
+<code>[DFType](#utilsforecast.compat.DFType)</code> | pandas or polars DataFrame: Dataframe with expected ids and times.
 
 
 ### `fill_gaps`
@@ -55,26 +37,14 @@ fill_gaps(df, freq, start='per_serie', end='global', id_col='unique_id', time_co
 
 Enforce start and end datetimes for dataframe.
 
-Each serie's grid starts from its own first timestamp and steps by `freq` in
-both directions. Bounds only limit the range, they never shift the grid.
-Hourly and finer frequencies are fixed durations. Daily and coarser ones
-follow the calendar on the wall clock, at the time of day and day of the
-month most of the serie's rows have; a serie whose rows are all on month ends
-stays on month ends. On a timezone-aware column these grids follow the local
-clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-local one. The anchor in `freq` (e.g. the 'SUN'
-in 'W-SUN') doesn't move the grid, a serie that doesn't start on it raises
-a warning.
-Input rows that aren't on the grid are dropped with a warning.
-
 **Parameters:**
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input data | *required*
-`freq` | <code>[str](#str) or [int](#int)</code> | Series' frequency. A pandas offset alias for pandas dataframes, a polars interval for polars ones, or a positive integer for integer time columns. | *required*
-`start` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Earliest time of each serie's grid. * 'per_serie' uses each serie's first timestamp * 'global' uses the first timestamp seen in the data * A date, or a string with only a date such as '2000-01-01', is 00:00 of that day * A datetime, or a string with a time such as '2000-01-01 06:00', is that exact time * An integer, for integer time columns Strings must hold at least a full ISO date (YYYY-MM-DD). Timezone-naive values are wall times in the time column's timezone. A wall time the clock skips moves forward to the next valid time, and a repeated one is the first occurrence, or the second for a datetime with fold=1. A timezone-aware value requires a timezone-aware time column. Defaults to "per_serie". | <code>'per_serie'</code>
-`end` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Latest time of each serie's grid. * 'per_serie' uses each serie's last timestamp * 'global' uses the last timestamp seen in the data * A date, or a string with only a date such as '2000-01-01', is the whole day * A datetime, or a string with a time such as '2000-01-01 06:00', is that exact time * An integer, for integer time columns Same parsing rules as `start`. Defaults to "global". | <code>'global'</code>
+`freq` | <code>[str](#str) or [int](#int)</code> | Series' frequency | *required*
+`start` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Initial timestamp for the series. * 'per_serie' uses each serie's first timestamp * 'global' uses the first timestamp seen in the data * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)   Timezone-naive timestamps are taken as wall times in the time column's timezone.   A wall time the clock skips moves forward to the next valid time, and a repeated   one is the first occurrence, or the second for a datetime with fold=1.   With polars and a frequency in days, weeks, months, quarters or years, a skipped start raises. Defaults to "per_serie". | <code>'per_serie'</code>
+`end` | <code>([str](#str), [int](#int), [date](#datetime.date) or [datetime](#datetime.datetime))</code> | Final timestamp for the series. * 'per_serie' uses each serie's last timestamp * 'global' uses the last timestamp seen in the data * Can also be a specific timestamp or integer, e.g. '2000-01-01', 2000 or datetime(2000, 1, 1)   Timezone-naive timestamps are taken as wall times in the time column's timezone.   A wall time the clock skips moves forward to the next valid time, and a repeated   one is the first occurrence, or the second for a datetime with fold=1. Defaults to "global". | <code>'global'</code>
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `time_col` | <code>[str](#str)</code> | Column that identifies each timestamp. Defaults to 'ds'. | <code>'ds'</code>
 
@@ -82,12 +52,5 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[DFType](#utilsforecast.compat.DFType)</code> | pandas or polars DataFrame: Dataframe with gaps filled, sorted by id and time, with columns `[id_col, time_col, *other columns]` and, for pandas, a new RangeIndex. The id and time columns keep their types. New rows have nulls in the other columns, so pandas casts their ints to float and their bools to object.
-
-**Raises:**
-
-Type | Description
----- | -----------
-<code>[ValueError](#ValueError)</code> | If the inputs are invalid, there are duplicate (id, time) pairs or a serie has no times between its start and end.
-<code>[NotImplementedError](#NotImplementedError)</code> | If `freq` isn't supported.
+<code>[DFType](#utilsforecast.compat.DFType)</code> | pandas or polars DataFrame: Dataframe with gaps filled.
 
