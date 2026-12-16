@@ -190,23 +190,24 @@ def test_categorical_ids_keep_dtype_and_drop_unobserved(backend):
 # ---------------------------------------------------------------- lost-row warning
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
-    "times,start,outside,off_grid",
+    "times,kw,outside,off_grid",
     [
-        (["2024-01-01", "2024-01-02", "2024-01-03"], "2024-01-02", True, False),
-        (["2024-01-01", "2024-01-01 12:00", "2024-01-02"], "per_serie", False, True),
+        (["2024-01-01", "2024-01-02", "2024-01-03"], {"start": "2024-01-02"}, True, False),
+        (["2024-01-01", "2024-01-02", "2024-01-03"], {"end": "2024-01-02"}, True, False),
+        (["2024-01-01", "2024-01-01 12:00", "2024-01-02"], {"start": "per_serie"}, False, True),
         (
             ["2024-01-01", "2024-01-02", "2024-01-02 12:00", "2024-01-03"],
-            "2024-01-02",
+            {"start": "2024-01-02"},
             True,
             True,
         ),
     ],
-    ids=["outside", "off_grid", "both"],
+    ids=["outside", "outside_end", "off_grid", "both"],
 )
-def test_lost_warning_says_why(backend, times, start, outside, off_grid):
+def test_lost_warning_says_why(backend, times, kw, outside, off_grid):
     freq = "D" if backend == "pandas" else "1d"
     df = make(backend, [("a", t) for t in times])
-    _, msgs, _cats = call(fill_gaps, df, freq, {"start": start})
+    _, msgs, _cats = call(fill_gaps, df, freq, kw)
     (msg,) = msgs
     assert ("outside start/end" in msg) is outside
     assert (f"not on the grid of freq {freq!r}" in msg) is off_grid
@@ -247,3 +248,14 @@ def test_warning_classes_filter_independently(backend):
     assert cats() == both
     assert cats(AnchorWarning) == {DroppedRowsWarning}
     assert cats(DroppedRowsWarning) == both - {DroppedRowsWarning}
+
+
+@pytest.mark.parametrize("fn", FNS)
+def test_warnings_point_at_the_caller(fn):
+    # pandas W-SUN on Mondays: the anchor warning; the noon row is off the grid
+    rows = [("a", "2024-01-01"), ("a", "2024-01-08"), ("a", "2024-01-09 12:00")]
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        FNS[fn](make("pandas", rows), freq="W-SUN")
+    assert len(rec) == (2 if fn == "fill_gaps" else 1)
+    assert all(w.filename == __file__ for w in rec)

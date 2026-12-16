@@ -26,19 +26,27 @@ FREQS = [
     ("B", None, pd.Timedelta("1D")),
     ("h", "1h", pd.Timedelta("1h")),
     ("90min", "90m", pd.Timedelta("90min")),
+    ("2YE", "2y", pd.Timedelta("730D")),
+    ("3YS", "3y", pd.Timedelta("1095D")),
+    ("20D", "20d", pd.Timedelta("20D")),
+    ("30s", "30s", pd.Timedelta("30s")),
+    ("s", "1s", pd.Timedelta("1s")),
+    ("ms", "1ms", pd.Timedelta("1ms")),
     (2, 2, 2),
 ]
-TZS = [None, "America/New_York", "Australia/Lord_Howe"]
+TZS = [None, "America/New_York", "Australia/Lord_Howe", "Europe/Berlin"]
 # so that the generated times cross a DST change of each tz
 DST_DAY = {
     None: "2024-03-10",
     "America/New_York": "2024-03-10",
     "Australia/Lord_Howe": "2024-10-06",
+    "Europe/Berlin": "2024-03-31",
 }
 WEEK_BEFORE = {
     None: "2024-03-03",
     "America/New_York": "2024-03-03",
     "Australia/Lord_Howe": "2024-09-29",
+    "Europe/Berlin": "2024-03-24",
 }
 PARAMS = [
     pytest.param(pd_f, pl_f, step, tz, seed, id=f"{pd_f}-{tz}")
