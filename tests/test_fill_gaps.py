@@ -322,6 +322,21 @@ def test_per_distinct_dense_and_sparse_ranges_match_fn():
     assert per_distinct(lambda u: u, np.array([], dtype=np.int64)).size == 0
 
 
+def test_to_instants_dense_range_across_dst_gap():
+    from utilsforecast.preprocessing._tz import to_instants
+
+    # every second from 01:00 to 03:30 on 2024-03-10 in New York: 02:xx doesn't exist
+    start = pd.Timestamp("2024-03-10 01:00").as_unit("s").value
+    wall = np.arange(start, start + 9000)  # dense: per_distinct skips factorize
+    first, second = to_instants(wall, "s", "America/New_York")
+    ref = (
+        pd.DatetimeIndex(wall.astype("M8[s]"))
+        .tz_localize("America/New_York", nonexistent="shift_forward")
+        .asi8
+    )
+    assert (first == ref).all() and (second == ref).all()
+
+
 @pytest.mark.parametrize(
     "ids", [["b", "a", "b", "c"], [3, 1, 3, 2], pd.Categorical(["b", "a", "b", "c"])]
 )
@@ -336,9 +351,14 @@ def test_series_codes_polars_matches_pandas(ids):
 
 
 def test_polars_uint32_row_index_as_numpy_index():
-    # many series: codes come from polars' UInt32 row index
+    from utilsforecast.preprocessing._frames import series_codes
+
+    # many series, reversed: codes come from polars' UInt32 row index
     n = 5000
     ids = [f"s{i:05d}" for i in range(n)]
-    df = pl.DataFrame({"unique_id": ids[::-1] * 2, "ds": [1] * n + [3] * n, "y": 1.0})
-    res = fill_gaps(df, freq=1)
-    assert len(res) == 3 * n and res["unique_id"].is_sorted()
+    pdf = pd.DataFrame({"unique_id": ids[::-1] * 2, "ds": [1] * n + [3] * n, "y": 1.0})
+    pl_uids, pl_codes = series_codes(pl.from_pandas(pdf), "unique_id")
+    pd_uids, pd_codes = series_codes(pdf, "unique_id")
+    assert (pl_codes == pd_codes).all() and pl_uids.to_list() == pd_uids.to_list()
+    res = fill_gaps(pl.from_pandas(pdf), freq=1)
+    assert to_rows(res) == to_rows(fill_gaps(pdf, freq=1))

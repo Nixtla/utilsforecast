@@ -14,7 +14,9 @@ _I8_MAX = np.iinfo(np.int64).max
 
 # ---------------------------------------------------------------- per-series reductions
 # Rows come in any order; `codes` are 0..k-1 and every series has rows.
-def _group_reduce(ufunc, init, codes, values, k):
+def _group_reduce(
+    ufunc: np.ufunc, init: int, codes: np.ndarray, values: np.ndarray, k: int
+) -> np.ndarray:
     if codes.size and (codes[1:] >= codes[:-1]).all():
         # rows already grouped in code order (the usual case): reduce slices, no scatter
         heads = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])
