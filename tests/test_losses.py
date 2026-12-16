@@ -7,6 +7,7 @@ import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import mean_tweedie_deviance
 
 import utilsforecast.losses as ufl
 from utilsforecast.data import generate_series
@@ -735,7 +736,6 @@ def test_tweedie_deviance_powers(engine, power):
 
 @pytest.mark.parametrize("power", TWEEDIE_POWERS)
 def test_tweedie_deviance_vs_sklearn(power):
-    sklearn_metrics = pytest.importorskip("sklearn.metrics")
     y, pred = tweedie_sample()
     if power <= 1:
         # y == 0 is in the domain for these powers
@@ -744,7 +744,7 @@ def test_tweedie_deviance_vs_sklearn(power):
     df = pd.DataFrame({"unique_id": "id0", "y": y, "model": pred})
     np.testing.assert_allclose(
         ufl.tweedie_deviance(df, ["model"], power=power)["model"].iloc[0],
-        sklearn_metrics.mean_tweedie_deviance(y, pred, power=power),
+        mean_tweedie_deviance(y, pred, power=power),
     )
 
 
