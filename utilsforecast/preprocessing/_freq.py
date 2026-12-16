@@ -108,7 +108,7 @@ def _parse_pandas(freq, original) -> Step:
             offset.base,
             getattr(offset, "calendar", None) or np.busdaycalendar(),
         )
-    # SemiMonthBegin/End subclass nothing handled above
+    # SemiMonthBegin/End don't subclass any offset checked above, so none of them catches it first
     if isinstance(offset, (_O.SemiMonthBegin, _O.SemiMonthEnd)):
         return Step(
             "semimonth",
