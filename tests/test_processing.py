@@ -1847,3 +1847,65 @@ def test_process_df_matches_counting_unsorted_frame(
     else:
         assert res.sort_idxs.dtype == expected[-1].dtype
         np.testing.assert_array_equal(res.sort_idxs, expected[-1])
+
+
+@pytest.mark.parametrize("layout", _SORT_LAYOUTS)
+@pytest.mark.parametrize(
+    "id_dtype", ["str", "pyarrow_str", "cat", "int", "int32", "float", "bool"]
+)
+@pytest.mark.parametrize("time_dtype", ["int", "datetime", "tz", "pyarrow_date"])
+def test_factorized_sort_indices_match_lexsort(
+    monkeypatch, layout, id_dtype, time_dtype
+):
+    rows, _ = _SORT_LAYOUTS[layout]
+    int_ids = np.array([i for i, _ in rows], dtype="int64")
+    if id_dtype in ("int", "int32"):
+        ids = pd.Series(int_ids, dtype=id_dtype + ("64" if id_dtype == "int" else ""))
+    elif id_dtype == "float":
+        ids = pd.Series(int_ids - 5.5)
+    elif id_dtype == "bool":
+        ids = pd.Series(int_ids % 2 == 0)
+    else:
+        ids = pd.Series([f"id_{i}" for i in int_ids], dtype=object)
+        if id_dtype == "pyarrow_str":
+            ids = ids.astype("string[pyarrow]")
+        elif id_dtype == "cat":
+            ids = ids.astype(pd.CategoricalDtype([f"id_{i}" for i in range(14)][::-1]))
+    times = pd.Series([t for _, t in rows], dtype="int64")
+    if time_dtype != "int":
+        times = pd.Timestamp("2000-01-01") + pd.to_timedelta(times, unit="D")
+    if time_dtype == "tz":
+        times = times.dt.tz_localize("US/Eastern")
+    elif time_dtype == "pyarrow_date":
+        times = times.astype("date32[pyarrow]")
+    df = pd.DataFrame({"unique_id": ids, "ds": times})
+    sort_idxs, sizes = ufp._compute_sort_indices(df, "unique_id", "ds")
+    monkeypatch.setattr(ufp, "_pandas_factorized_sort_indices", lambda *_: None)
+    expected_idxs, _ = ufp._compute_sort_indices(df, "unique_id", "ds")
+    if expected_idxs is None:
+        assert sort_idxs is None
+        return
+    assert sort_idxs.dtype == expected_idxs.dtype
+    np.testing.assert_array_equal(sort_idxs, expected_idxs)
+    if sizes is not None:
+        np.testing.assert_array_equal(
+            sizes, ufp._counts_by_sorted_id(df["unique_id"], expected_idxs)
+        )
+
+
+@pytest.mark.parametrize("null_col", ["unique_id", "ds"])
+def test_factorized_sort_indices_null_fallback(null_col):
+    df = pd.DataFrame(
+        {
+            "unique_id": [3.0, 1.0, 2.0, 1.0, 3.0],
+            "ds": pd.to_datetime(
+                ["2000-01-02", "2000-01-01", "2000-01-01", "2000-01-02", "2000-01-01"]
+            ),
+        }
+    )
+    df.loc[2, null_col] = None
+    assert ufp._pandas_factorized_sort_indices(df["unique_id"], df["ds"]) is None
+    np.testing.assert_array_equal(
+        ufp.maybe_compute_sort_indices(df, "unique_id", "ds"),
+        np.lexsort((df["ds"].to_numpy(), df["unique_id"].to_numpy())),
+    )
