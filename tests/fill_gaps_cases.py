@@ -144,6 +144,10 @@ CASES = [
          [("a", "2024-01-01 00:07", 0.0), ("a", "2024-01-01 00:17", None), ("a", "2024-01-01 00:27", 1.0)], id="10min_at_07"),
     case([("a", "2024-01-01 00:00"), ("a", "2024-01-01 03:00")], (None, "1h30m"), {}, None,
          [("a", "2024-01-01 00:00", 0.0), ("a", "2024-01-01 01:30", None), ("a", "2024-01-01 03:00", 1.0)], id="polars_compound_fixed"),
+    case([("a", "2024-01-01"), ("a", "2024-01-04")], (None, "1d12h"), {}, None,
+         [("a", "2024-01-01", 0.0), ("a", "2024-01-02T12:00", None), ("a", "2024-01-04", 1.0)], id="polars_1d12h"),
+    case([("a", "2024-01-01"), ("a", "2024-01-19")], (None, "1w2d"), {}, None,
+         [("a", "2024-01-01", 0.0), ("a", "2024-01-10", None), ("a", "2024-01-19", 1.0)], id="polars_1w2d"),
     case([("a", "2024-01-02"), ("a", "2024-01-16")], ("W-TUE", "1w"), {}, None,
          [("a", "2024-01-02", 0.0), ("a", "2024-01-09", None), ("a", "2024-01-16", 1.0)], id="W-TUE_on_tuesdays"),
     case([("a", "2024-01-05"), ("a", "2024-01-09")], ("B", None), {}, None,
@@ -478,7 +482,8 @@ ERRORS = [
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("SMS", "SME", "BMS", "BME", "BQS", "BYS", "bh", "WOM-1MON", "xyz")),
     *(err(DAILY, (None, f), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
-      for f in ("1d12h", "1h1d", "1mo1h", "3x")),
+      for f in ("1mo1d", "1mo1h", "3x")),
+    err(DAILY, (None, "1d12h"), {}, NotImplementedError, "time zone", tz=NY, id="polars_1d12h_tz"),
 ]
 # fmt: on
 

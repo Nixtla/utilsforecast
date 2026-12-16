@@ -41,6 +41,8 @@ class Step:
     anchor: Optional[pd.offsets.BaseOffset] = None
     # bday only: numpy calendar (CustomBusinessDay holidays/weekmask)
     cal: Optional[np.busdaycalendar] = None
+    # polars compound with d/w parts: a fixed step only on a naive column
+    naive_only: bool = False
 
 
 def _positive(n: int, freq) -> int:
@@ -93,15 +95,16 @@ def _parse_polars(freq: str) -> Step:
     if len(parts) == 1:
         n, (kind, mult) = parts[0]
         return Step(kind, _positive(sign * n, freq) * mult)
-    # a compound interval is one fixed step only if all its parts are fixed units
-    if any(kind != "fixed" for _, (kind, _) in parts):
+    # a compound interval is one fixed step if it has no mo/q/y part; d and w
+    # are 24h and 7*24h, which is only right on a column without a time zone
+    if any(kind == "month" for _, (kind, _) in parts):
         raise NotImplementedError(
             f"freq {freq!r} is not supported by fill_gaps: a compound interval "
-            "can only combine ns, us, ms, s, m and h."
+            "can't combine mo, q or y with other units."
         )
-    return Step(
-        "fixed", _positive(sign * sum(n * mult for n, (_, mult) in parts), freq)
-    )
+    total = sum(n * (_DAY_NANOS * m if u == "day" else m) for n, (u, m) in parts)
+    naive_only = any(kind == "day" for _, (kind, _) in parts)
+    return Step("fixed", _positive(sign * total, freq), naive_only=naive_only)
 
 
 def parse_freq(

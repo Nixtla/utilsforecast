@@ -31,6 +31,10 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     validate_freq(times, freq=int(freq) if isinstance(freq, np.integer) else freq)
     step = parse_freq(freq, "polars" if isinstance(df, pl_DataFrame) else "pandas")
     values, unit, tz = _time_to_i8(times)
+    if step.naive_only and tz is not None:
+        raise NotImplementedError(
+            f"freq {freq!r} mixes days with smaller units, which isn't supported on a column with a time zone."
+        )
     if unit is not None:
         check_step_fits_unit(step, unit)
         is_date = isinstance(times, pl_Series) and times.dtype == pl.Date
