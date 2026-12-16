@@ -630,6 +630,12 @@ def evaluate(
                 )
             }
             result = fn(df=df, **kwargs)
+            if agg_fn is not None and isinstance(meta, StabilityMeta):
+                # a series' first cutoff has no previous cutoff to compare with, so its
+                # null score isn't a missing one and must not poison the aggregate
+                result = nw.from_native(result)
+                first = nw.col(cutoff_col) == nw.col(cutoff_col).min().over(id_col)
+                result = result.filter(~first).to_native()
             results_per_metric.append(ufp.assign_columns(result, "metric", out_name))
     if isinstance(df, pd.DataFrame):
         df = pd.concat(results_per_metric).reset_index(drop=True)

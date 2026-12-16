@@ -1152,3 +1152,51 @@ def test_distributed_evaluate_rejects_stability_metrics():
     df, _ = _cv()
     with pytest.raises(NotImplementedError, match="stability"):
         evaluate(dd.from_pandas(df, npartitions=2), [fs.forecast_percentage_change])
+
+
+def _staggered_df(engine, bad=None):
+    """Series a, b have cutoffs 0..3; series c only 2..3, so cutoff 2 is c's first."""
+    rows = [
+        (uid, c + k + 1, c, np.nan if (uid, c) == bad else b + c**2 + k)
+        for uid, first, b in [("a", 0, 10.0), ("b", 0, 20.0), ("c", 2, 30.0)]
+        for c in range(first, 4)
+        for k in range(2)
+    ]
+    df = pd.DataFrame(rows, columns=["unique_id", "ds", "cutoff", "model"])
+    return _engine(df.assign(y=df["ds"].astype(float)), engine)
+
+
+def _fpc(df, **kw):
+    """forecast_percentage_change from evaluate, as pandas."""
+    res = evaluate(df, [fs.forecast_percentage_change], **kw)
+    return nw.from_native(res).to_pandas()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "kw", [dict(agg_fn="mean"), dict(agg_fn="weighted_mean", weights="auto")]
+)
+def test_evaluate_agg_ignores_first_cutoff_of_each_series(engine, kw):
+    df = _staggered_df(engine)
+    per_series = _fpc(df).set_index(["unique_id", "cutoff"])["model"]
+    res = _fpc(df, skipna=False, **kw).set_index("cutoff")["model"]
+    assert 0 not in res.index
+    # equal weights for every series here, so both aggregations are the plain mean
+    assert res[2] == pytest.approx((per_series["a", 2] + per_series["b", 2]) / 2)
+    assert res[3] == pytest.approx(per_series.xs(3, level="cutoff").mean())
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_agg_keeps_genuine_missing_scores(engine):
+    df = _staggered_df(engine, bad=("a", 3))
+    res = _fpc(df, agg_fn="mean", skipna=False).set_index("cutoff")["model"]
+    assert np.isnan(res[3])
+    assert not np.isnan(res[2])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_without_agg_keeps_first_cutoff_rows(engine):
+    res = _fpc(_staggered_df(engine))
+    assert len(res) == 10
+    first = res[(res["unique_id"] == "c") & (res["cutoff"] == 2)]
+    assert first["model"].isna().all()

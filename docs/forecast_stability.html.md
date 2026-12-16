@@ -12,7 +12,9 @@ next cutoff, over the $N$ pairs of a series.
 
 Every metric returns one row per series and cutoff, like the losses in
 `utilsforecast.losses`. A row scores the revisions made at that cutoff, so the
-first cutoff of each series is null. A missing cutoff is skipped: the
+first cutoff of each series is null. `evaluate` with `agg_fn` leaves these
+rows out, so a series starting at a later cutoff doesn't make that cutoff's
+aggregate missing when `skipna=False`. A missing cutoff is skipped: the
 forecasts are compared with the previous available cutoff on the dates both
 forecast, with a warning. Lazy polars input gives a lazy result and skips the
 checks that would read the data (the uneven-cutoff warning, the error when no
