@@ -513,6 +513,9 @@ ERRORS = [
     err(DAILY, (BH(start="22:00", end="06:00"), None), {}, NotImplementedError, "overnight", id="BH_overnight"),
     err(DAILY, (BH(start="09:30", end="17:00"), None), {}, NotImplementedError, "whole hours", id="BH_not_whole_hours"),
     err(DAILY, (pd.offsets.CustomBusinessHour(), None), {}, NotImplementedError, "CustomBusinessHour", id="CBH"),
+    # Cairo skips Fri 2024-04-26 00:00-01:00, inside a window opening at 00:00
+    err([("a", "2024-04-25T22:00"), ("a", "2024-04-26T02:00")], (BH(start="00:00", end="23:00"), None), {}, ValueError,
+        r"Series 'a': the business-hour window contains a time the clock skips", tz="Africa/Cairo", id="BH_dst_gap"),
     # unsupported freqs
     *(err(DAILY, (f, None), {}, NotImplementedError, f"freq '{f}' is not supported", id=f"unsupported_{f}")
       for f in ("WOM-1MON",)),

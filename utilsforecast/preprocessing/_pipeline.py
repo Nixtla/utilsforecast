@@ -4,6 +4,7 @@ import warnings
 
 import narwhals as nw
 import numpy as np
+import pandas as pd
 
 from ..compat import pl, pl_DataFrame, pl_Series
 from ..validation import validate_format, validate_freq
@@ -71,6 +72,18 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     axis = make_axis(codes, values, first, step, unit=unit, tz=tz)
     k_lo, k_hi = k_range(axis, starts, ends)
     grid_codes, grid_times, counts = expand(axis, k_lo, k_hi)
+    if step.kind == "bhour" and tz is not None:
+        # a skipped wall hour shifts forward onto the next slot (pandas raises too)
+        same = np.flatnonzero(
+            (grid_times[1:] == grid_times[:-1]) & (grid_codes[1:] == grid_codes[:-1])
+        )
+        if same.size:
+            i = int(same[0])
+            at = pd.Timestamp(grid_times[i], unit=unit, tz="UTC").tz_convert(tz)
+            raise ValueError(
+                f"Series {uids.item(int(grid_codes[i]))!r}: the business-hour window "
+                f"contains a time the clock skips at a DST change ({at})."
+            )
     src, lost, dup = place(axis, codes, values, k_lo, counts, grid_times)
     if dup:
         raise ValueError(_DUPLICATES_MSG.format(id_col=id_col, time_col=time_col))
