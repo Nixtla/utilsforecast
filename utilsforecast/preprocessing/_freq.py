@@ -41,10 +41,12 @@ class Step:
     n: int
     # only for anchored pandas freqs: W-*, MS, ME, QS-*, QE-*, YS-*, YE-*, B
     anchor: Optional[pd.offsets.BaseOffset] = None
-    # bday only: numpy calendar (CustomBusinessDay holidays/weekmask)
+    # bday and rolled month: numpy calendar (holidays/weekmask)
     cal: Optional[np.busdaycalendar] = None
     # polars compound with d/w parts: a fixed step only on a naive column
     naive_only: bool = False
+    # business month/quarter/year begin or end: first or last business day of the month
+    roll: Optional[Literal["first", "last"]] = None
 
 
 def _positive(n: int, freq) -> int:
@@ -73,6 +75,21 @@ def _parse_pandas(freq, original) -> Step:
             offset.base,
             getattr(offset, "calendar", None) or np.busdaycalendar(),
         )
+    # business month, quarter and year begin/end: a month step on the first or last business day
+    begin = (
+        _O.BusinessMonthBegin,
+        _O.BQuarterBegin,
+        _O.BYearBegin,
+        _O.CustomBusinessMonthBegin,
+    )
+    end = (_O.BusinessMonthEnd, _O.BQuarterEnd, _O.BYearEnd, _O.CustomBusinessMonthEnd)
+    if isinstance(offset, begin + end):
+        months = 3 if isinstance(offset, (_O.BQuarterBegin, _O.BQuarterEnd)) else 1
+        if isinstance(offset, (_O.BYearBegin, _O.BYearEnd)):
+            months = 12
+        cal = getattr(offset, "calendar", None) or np.busdaycalendar()
+        roll = "first" if isinstance(offset, begin) else "last"
+        return Step("month", months * n, offset.base, cal, roll=roll)
     kind_n: Optional[tuple[StepKind, int]] = None
     # exact class checks: the business variants subclass these
     cls = type(offset)

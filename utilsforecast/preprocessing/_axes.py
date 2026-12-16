@@ -125,15 +125,28 @@ class _BDays:
 
 
 class _Months:
-    def __init__(self, m0, n, dom, month_end, tod, day):
+    def __init__(self, m0, n, dom, month_end, tod, day, roll=None, cal=None):
         self.m0, self.n, self.dom, self.month_end = m0, n, dom, month_end
-        self.tod, self.day = tod, day
+        self.tod, self.day, self.roll, self.cal = tod, day, roll, cal
 
     def index(self, c, t):
         return (per_distinct(_days_to_months, t // self.day) - self.m0[c]) // self.n
 
     def point(self, c, k):
         first, length = per_distinct(_month_span, self.m0[c] + k * self.n)
+        if self.roll == "first":
+            d = np.busday_offset(
+                first.astype("M8[D]"), 0, roll="forward", busdaycal=self.cal
+            )
+            return d.astype(np.int64) * self.day + self.tod[c]
+        if self.roll == "last":
+            d = np.busday_offset(
+                (first + length - 1).astype("M8[D]"),
+                0,
+                roll="backward",
+                busdaycal=self.cal,
+            )
+            return d.astype(np.int64) * self.day + self.tod[c]
         # clamped from the series' day every time, never cumulatively
         dom = np.where(self.month_end[c], length, np.minimum(self.dom[c], length))
         return (first + dom - 1) * self.day + self.tod[c]
@@ -204,7 +217,8 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     m0 = _group_mode(codes, months % step.n, order, k)
     dom = _group_mode(codes, dom, order, k)
     # month-end mode: every row is on the last day of its month
-    return _Months(m0, step.n, dom, _group_all(codes, last_day, k), tod, day)
+    month_end = _group_all(codes, last_day, k)
+    return _Months(m0, step.n, dom, month_end, tod, day, step.roll, step.cal)
 
 
 def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
