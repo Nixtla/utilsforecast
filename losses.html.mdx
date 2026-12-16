@@ -933,11 +933,15 @@ Compute the Tweedie deviance loss for one or multiple models, grouped by an iden
 Each group's deviance is calculated using the mean_tweedie_deviance function, which
 measures the deviation between actual and predicted values under the Tweedie distribution.
 
-The `power` parameter defines the specific compound distribution:
-  - 1: Poisson
-  - (1, 2): Compound Poisson-Gamma
-  - 2: Gamma
-  - >2: Inverse Gaussian
+The `power` parameter defines the specific compound distribution and the valid domain:
+  - 0: Normal (squared error), any target and predictions
+  - 1: Poisson, target >= 0 and predictions > 0
+  - (1, 2): Compound Poisson-Gamma, target >= 0 and predictions > 0
+  - 2: Gamma, target > 0 and predictions > 0
+  - >2: Positive stable (3 is Inverse Gaussian), target > 0 and predictions > 0
+
+Powers in (0, 1) and negative powers are rejected. The domain is only checked
+for eager dataframes; lazy frames are not validated.
 
 **Parameters:**
 
