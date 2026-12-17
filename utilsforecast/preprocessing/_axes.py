@@ -359,7 +359,7 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
 def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
     """The grid of every series, from its rows. `first` is each series' earliest time."""
     if step.kind == "int":
-        return _Even(first, step.n)
+        return _Even(_group_mode(codes, times % step.n, times, first.size), step.n)
     assert unit is not None
     if step.kind == "fixed":
         size = step.n // UNIT_NANOS[unit]
