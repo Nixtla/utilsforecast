@@ -541,6 +541,8 @@ ERRORS = [
     err([("a", "2024-01-01"), ("a", "2024-01-01 12:00"), ("a", "2024-01-01 12:00"), ("a", "2024-01-02")], ("D", "1d"), {}, ValueError, re.escape(DUP_MSG), id="duplicate_off_grid"),
     err([("a", 2**63), ("a", 2**63 + 2)], (1, 1), {}, ValueError, "above the int64 maximum", id="uint64_above_int64_max", dtype="uint64"),
     err(DAILY, (CBD(offset=pd.Timedelta("1h")), None), {}, NotImplementedError, "offset", id="CBD_offset"),
+    err(DAILY, (pd.offsets.CustomBusinessMonthBegin(offset=pd.Timedelta(days=1)), None), {}, NotImplementedError, "offset", id="CBMS_offset"),
+    err(DAILY, (pd.offsets.CustomBusinessMonthEnd(offset=pd.Timedelta(days=1)), None), {}, NotImplementedError, "offset", id="CBME_offset"),
     err(DAILY, (BH(start="22:00", end="06:00"), None), {}, NotImplementedError, "overnight", id="BH_overnight"),
     err(DAILY, (BH(start="09:30", end="17:00"), None), {}, NotImplementedError, "whole hours", id="BH_not_whole_hours"),
     err(DAILY, (BH(start="09:00", end="17:30"), None), {}, NotImplementedError, "whole hours", id="BH_close_not_whole_hours"),

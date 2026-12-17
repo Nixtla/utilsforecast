@@ -23,18 +23,18 @@ def fill_gaps(
 
     Each serie's grid steps by `freq` in both directions and sits where most of
     its rows are, ties going to the earliest row. Bounds only limit the range,
-    they never shift the grid. Hourly and finer frequencies are fixed durations.
-    Daily and coarser ones follow the calendar on the wall clock, and their grid
-    also sits on the most common time of day, day of the month and position
-    within the step (e.g. which weekday for 'W', which month of the quarter for
-    'QS'); a serie whose rows are all on month ends stays
-    on month ends. On a timezone-aware column these grids follow the local
+    they never shift the grid. Hourly and finer frequencies are fixed durations,
+    except business hours ('bh'). Daily and coarser ones follow the calendar on
+    the wall clock, and their grid also sits on the most common time of day, day
+    of the month and position within the step (e.g. which weekday for 'W', which
+    month of the quarter for 'QS'); a serie whose rows are all on month ends
+    stays on month ends. On a timezone-aware column these grids follow the local
     clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
     local one. A serie whose rows never cross a DST change fits both clocks and
     uses the local one, so its filled rows can differ from a longer serie's that
     uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move
-    the grid. A serie that doesn't start on it raises an `AnchorWarning`.
-    Input rows that aren't on the grid are dropped with a warning.
+    the grid. A serie that doesn't start on it warns with an `AnchorWarning`.
+    Input rows that aren't on the grid are dropped with a `DroppedRowsWarning`.
 
     Args:
         df (pandas or polars DataFrame): Input data
@@ -73,7 +73,8 @@ def fill_gaps(
 
     Raises:
         ValueError: If the inputs are invalid, there are duplicate (id, time) pairs or
-            a serie has no times between its start and end.
+            a serie has no times between its start and end, or, with business hours
+            ('bh'), a grid time falls in a time the clock skips at a DST change.
         NotImplementedError: If `freq` isn't supported.
     """
     frame, grid, src, lost = build_grid(df, freq, start, end, id_col, time_col)

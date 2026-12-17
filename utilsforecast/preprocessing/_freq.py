@@ -126,6 +126,10 @@ def _parse_pandas(freq, original) -> Step:
     )
     end = (_O.BusinessMonthEnd, _O.BQuarterEnd, _O.BYearEnd, _O.CustomBusinessMonthEnd)
     if isinstance(offset, begin + end):
+        if getattr(offset, "offset", None):
+            raise NotImplementedError(
+                f"freq {original!r} has an offset, which fill_gaps doesn't support."
+            )
         months = 3 if isinstance(offset, (_O.BQuarterBegin, _O.BQuarterEnd)) else 1
         if isinstance(offset, (_O.BYearBegin, _O.BYearEnd)):
             months = 12
