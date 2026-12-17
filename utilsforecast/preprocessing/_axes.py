@@ -362,7 +362,8 @@ def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
         return _Even(first, step.n)
     assert unit is not None
     if step.kind == "fixed":
-        return _Even(first, step.n // UNIT_NANOS[unit])
+        size = step.n // UNIT_NANOS[unit]
+        return _Even(_group_mode(codes, times % size, times, first.size), size)
     day = DAY_NANOS // UNIT_NANOS[unit]
     if tz is None:
         return _calendar(step, codes, times, times, day)
