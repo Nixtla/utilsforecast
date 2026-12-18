@@ -44,6 +44,57 @@ _EMPTY_SERIES_MSG = "Some series don't have any times between their start and en
 _DUPLICATES_MSG = "Series contain duplicate timestamps. Each (`{id_col}`, `{time_col}`) pair must be unique."
 
 
+def _warn_inferences(
+    freq, id_col, uids, codes, firsts, step, axis, choices, *, unit, tz
+):
+    """Warn about the parts of each serie's grid chosen from its rows."""
+    off = first_off_anchor(firsts, step, axis, unit=unit, tz=tz)
+    if off is not None:
+        warnings.warn(
+            f"Some series don't start on the anchor of freq {freq!r}, "
+            f"e.g. {id_col}={uids.item(off)!r}. Their grid follows their own dates. "
+            + _SILENCE.format("AnchorWarning"),
+            AnchorWarning,
+            stacklevel=4,
+        )
+    bads = [np.bincount(codes[ch.off], minlength=len(uids)) for ch in choices]
+    mixed = np.zeros(len(uids), dtype=bool)
+    for bad in bads:
+        mixed |= bad > 0
+    if mixed.any():
+        c = int(np.flatnonzero(mixed)[0])
+        n = int(np.count_nonzero(codes == c))
+        if unit is None:
+            through = firsts[c]
+        else:
+            through = pd.Timestamp(firsts[c], unit=unit, tz="UTC" if tz else None)
+            through = through.tz_convert(tz) if tz else through
+        parts = [
+            f"{ch.decision} (chose {ch.show(c) if ch.show else f'the grid through {through}'}; "
+            f"{bad[c]} of {n} rows disagree)"
+            for ch, bad in zip(choices, bads)
+            if bad[c]
+        ]
+        warnings.warn(
+            f"The rows of {mixed.sum()} series disagree on where their grid sits, "
+            f"e.g. {id_col}={uids.item(c)!r}: {', '.join(parts)}. Each serie's grid "
+            "follows most of its rows. " + _SILENCE.format("MixedPhaseWarning"),
+            MixedPhaseWarning,
+            stacklevel=4,
+        )
+    use_utc = getattr(axis, "use_utc", None)  # only on a timezone-aware column
+    if use_utc is not None and use_utc.any():
+        warnings.warn(
+            f"The grid of {use_utc.sum()} series follows the UTC clock, not the local "
+            f"one ({tz}), "
+            f"e.g. {id_col}={uids.item(int(np.flatnonzero(use_utc)[0]))!r}: their "
+            "rows share a UTC time of day but not a local one. "
+            + _SILENCE.format("ClockWarning"),
+            ClockWarning,
+            stacklevel=4,
+        )
+
+
 def build_grid(df, freq, start, end, id_col: str, time_col: str):
     """Validate the input and build the grid.
 
@@ -106,51 +157,9 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             f"{_EMPTY_SERIES_MSG}: {names}. Check that their times match freq {freq!r}."
         )
     firsts = grid_times[np.cumsum(counts) - counts]
-    off = first_off_anchor(firsts, step, axis, unit=unit, tz=tz)
-    if off is not None:
-        warnings.warn(
-            f"Some series don't start on the anchor of freq {freq!r}, "
-            f"e.g. {id_col}={uids.item(off)!r}. Their grid follows their own dates. "
-            + _SILENCE.format("AnchorWarning"),
-            AnchorWarning,
-            stacklevel=3,
-        )
-    bads = [np.bincount(codes[ch.off], minlength=len(uids)) for ch in choices]
-    mixed = np.zeros(len(uids), dtype=bool)
-    for bad in bads:
-        mixed |= bad > 0
-    if mixed.any():
-        c = int(np.flatnonzero(mixed)[0])
-        n = int(np.count_nonzero(codes == c))
-        if unit is None:
-            through = firsts[c]
-        else:
-            through = pd.Timestamp(firsts[c], unit=unit, tz="UTC" if tz else None)
-            through = through.tz_convert(tz) if tz else through
-        parts = [
-            f"{ch.decision} (chose {ch.show(c) if ch.show else f'the grid through {through}'}; "
-            f"{bad[c]} of {n} rows disagree)"
-            for ch, bad in zip(choices, bads)
-            if bad[c]
-        ]
-        warnings.warn(
-            f"The rows of {mixed.sum()} series disagree on where their grid sits, "
-            f"e.g. {id_col}={uids.item(c)!r}: {', '.join(parts)}. Each serie's grid "
-            "follows most of its rows. " + _SILENCE.format("MixedPhaseWarning"),
-            MixedPhaseWarning,
-            stacklevel=3,
-        )
-    use_utc = getattr(axis, "use_utc", None)  # only on a timezone-aware column
-    if use_utc is not None and use_utc.any():
-        warnings.warn(
-            f"The grid of {use_utc.sum()} series follows the UTC clock, not the local "
-            f"one ({tz}), "
-            f"e.g. {id_col}={uids.item(int(np.flatnonzero(use_utc)[0]))!r}: their "
-            "rows share a UTC time of day but not a local one. "
-            + _SILENCE.format("ClockWarning"),
-            ClockWarning,
-            stacklevel=3,
-        )
+    _warn_inferences(
+        freq, id_col, uids, codes, firsts, step, axis, choices, unit=unit, tz=tz
+    )
     grid = grid_frame(uids, grid_codes, grid_times, times, id_col, time_col, unit, tz)
     outside = (values[lost] < starts[codes[lost]]) | (values[lost] > ends[codes[lost]])
     return frame, grid, src, (lost[outside], lost[~outside])
