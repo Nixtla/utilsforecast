@@ -86,7 +86,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     )
     if unit is None:
         check_int_bounds(times, start, end, starts, ends)
-    axis, split = make_axis(codes, values, first, step, unit=unit, tz=tz)
+    axis, choices = make_axis(codes, values, first, step, unit=unit, tz=tz)
     k_lo, k_hi = k_range(axis, starts, ends)
     grid_codes, grid_k, grid_times, counts = expand(axis, k_lo, k_hi)
     skipped = first_skipped(axis, grid_codes, grid_k, grid_times)
@@ -115,8 +115,9 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             AnchorWarning,
             stacklevel=3,
         )
+    bads = [np.bincount(codes[ch.off], minlength=len(uids)) for ch in choices]
     mixed = np.zeros(len(uids), dtype=bool)
-    for _, bad, _ in split:
+    for bad in bads:
         mixed |= bad > 0
     if mixed.any():
         c = int(np.flatnonzero(mixed)[0])
@@ -127,9 +128,9 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             through = pd.Timestamp(firsts[c], unit=unit, tz="UTC" if tz else None)
             through = through.tz_convert(tz) if tz else through
         parts = [
-            f"{decision} (chose {show(c) if show else f'the grid through {through}'}; "
+            f"{ch.decision} (chose {ch.show(c) if ch.show else f'the grid through {through}'}; "
             f"{bad[c]} of {n} rows disagree)"
-            for decision, bad, show in split
+            for ch, bad in zip(choices, bads)
             if bad[c]
         ]
         warnings.warn(
