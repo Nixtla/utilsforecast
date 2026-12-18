@@ -28,11 +28,11 @@ def fill_gaps(
     coarser ones follow the calendar on the wall clock, and their grid also sits
     on the most common time of day, day of the month and position within the step
     (e.g. which weekday for 'W', which month of the quarter for 'QS'); a serie
-    whose rows are all on month ends stays on month ends. Frequencies that fix
-    the day of the month themselves ('BMS', 'BME', 'SMS', 'SME', 'CBMS', 'CBME')
-    don't take it from the rows. On a timezone-aware column these grids follow
-    the local clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-    local one. A serie whose rows never cross a DST change fits both clocks and
+    whose rows are all on month ends stays on month ends. Business and
+    semi-month frequencies (e.g. 'BMS', 'BQE', 'BYS', 'SMS', 'CBMS') take the
+    day of the month from the rule, not from the rows. On a timezone-aware
+    column these grids follow the local clock, or UTC for a serie whose rows
+    agree on a UTC time of day but not on a local one. A serie whose rows never cross a DST change fits both clocks and
     uses the local one, so its filled rows can differ from a longer serie's that
     uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move
     the grid. A serie that doesn't start on it warns with an `AnchorWarning`.
