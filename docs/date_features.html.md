@@ -5,7 +5,7 @@ description: Backend-agnostic calendar features
 
 The `utilsforecast.date_features` module provides calendar features that
 compute the same values with the same dtypes for pandas (including pyarrow
-backed, which require pandas>=2) and polars dates. They can be passed to
+backed) and polars dates. They can be passed to
 `utilsforecast.feature_engineering.time_features`.
 
 - Time zone aware dates use their local time, as given by each backend's

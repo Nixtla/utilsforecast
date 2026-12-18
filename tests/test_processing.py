@@ -7,7 +7,6 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from conftest import assert_raises_with_message
-from packaging.version import Version
 from polars import Series as pl_Series
 
 import utilsforecast.processing as ufp
@@ -526,13 +525,6 @@ _PYARROW_DATES = [
     (None, "s", "date32[pyarrow]"),
     (None, "s", "date64[pyarrow]"),
 ]
-_skip_pandas_lt_2 = pytest.mark.skipif(
-    Version(pd.__version__) < Version("2.0"),
-    reason="pyarrow dates are only supported on pandas>=2",
-)
-
-
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 @pytest.mark.parametrize("freq", ["D", "h", "W", "ME", "MS", "QS"])
 @pytest.mark.parametrize("n", [2, np.array([1, 0, 3, -2, 1])])
@@ -552,7 +544,6 @@ def test_offset_times_pyarrow(tz, unit, dtype, freq, n, container):
         pd.testing.assert_index_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 @pytest.mark.parametrize("freq", ["D", "h", "W", "ME", "MS", "QS"])
 def test_time_ranges_pyarrow(tz, unit, dtype, freq):
@@ -567,7 +558,6 @@ def test_time_ranges_pyarrow(tz, unit, dtype, freq):
     pd.testing.assert_series_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize(
     "freq",
     [
@@ -590,7 +580,6 @@ def test_offset_times_pyarrow_dates_sub_daily(freq, n, dtype):
         time_ranges(dates, freq, 2)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_offset_times_pyarrow_with_nulls(tz, unit, dtype):
     times = _PA_TIMES.tz_localize(tz).as_unit(unit)
@@ -603,7 +592,6 @@ def test_offset_times_pyarrow_with_nulls(tz, unit, dtype):
     assert res.isna().tolist() == [False, False, True, True] + [False] * 6
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
 @pytest.mark.parametrize("container", [pd.Series, pd.Index])
 def test_offset_times_pyarrow_tz_aware_around_dst(unit, container):
@@ -622,7 +610,6 @@ def test_offset_times_pyarrow_tz_aware_around_dst(unit, container):
             pd.testing.assert_index_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 def test_offset_times_pyarrow_date64_not_at_midnight():
     dates = pd.Series(
         pa.array([86_400_000 + 500], pa.date64()), dtype="date64[pyarrow]"
@@ -634,7 +621,6 @@ def test_offset_times_pyarrow_date64_not_at_midnight():
         time_ranges(dates, "D", 2)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_time_ranges_pyarrow_zero_periods(tz, unit, dtype):
     starts = pd.Series(_PA_TIMES.tz_localize(tz).as_unit(unit)).astype(dtype)
@@ -642,14 +628,12 @@ def test_time_ranges_pyarrow_zero_periods(tz, unit, dtype):
     pd.testing.assert_series_equal(res, pd.Series([], dtype=starts.dtype))
 
 
-@_skip_pandas_lt_2
 def test_time_ranges_pyarrow_int_freq():
     starts = pd.Series(_PA_TIMES).astype("date32[pyarrow]")
     with pytest.raises(ValueError, match=r"data type: 'date32\[day\]\[pyarrow\]'"):
         time_ranges(starts, 1, 2)
 
 
-@_skip_pandas_lt_2
 def test_offset_times_pyarrow_dates_whole_days():
     dates = pd.Series(_PA_TIMES).astype("date32[pyarrow]")
     res = offset_times(dates, "h", 48)
@@ -657,7 +641,6 @@ def test_offset_times_pyarrow_dates_whole_days():
     pd.testing.assert_series_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz", [None, "America/New_York"])
 def test_offset_times_pyarrow_finer_freq(tz):
     times = pd.Series(_PA_TIMES.tz_localize(tz).as_unit("ms"))
@@ -673,7 +656,6 @@ def test_offset_times_pyarrow_finer_freq(tz):
     pd.testing.assert_series_equal(res, expected.astype(res.dtype))
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_make_future_dataframe_pyarrow(tz, unit, dtype):
     times = _PA_TIMES.tz_localize(tz).as_unit(unit)
@@ -684,7 +666,6 @@ def test_make_future_dataframe_pyarrow(tz, unit, dtype):
     pd.testing.assert_frame_equal(res, expected)
 
 
-@_skip_pandas_lt_2
 @pytest.mark.parametrize("tz, unit, dtype", _PYARROW_DATES)
 def test_backtest_splits_pyarrow(tz, unit, dtype):
     times = _PA_TIMES.tz_localize(tz).as_unit(unit)
@@ -1002,6 +983,12 @@ def test_repeat_objects_np():
     )
 
 
+@pytest.mark.parametrize("counts", [np.array([1, 0, 2]), pl.Series([1, 0, 2])])
+def test_repeat_zero_counts_pl(counts):
+    s = pl.Series("x", ["a", "b", None])
+    pl.testing.assert_series_equal(repeat(s, counts), pl.Series("x", ["a", None, None]))
+
+
 def test_repeat_objects_pl():
     s = pl.Series(["a", "b", "c"], dtype=pl.Categorical)
     pl.testing.assert_series_equal(repeat(s, 2), pl.concat([s, s]).sort())
@@ -1138,6 +1125,20 @@ def test_cast(engine):
         result = cast(series, pl.Int16).to_pandas()
         expected = pd.Series([1, 2, 3], name="x", dtype="int16")
         pd.testing.assert_series_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "last_times, freq",
+    [
+        (pl.Series("ds", [1, 2]), 1),
+        (pl.Series("ds", [datetime.date(2020, 1, 1)] * 2), "1d"),
+        (pl.Series("ds", [dt(2020, 1, 1)] * 2, dtype=pl.Datetime("ns", "UTC")), "1d"),
+    ],
+)
+def test_make_future_dataframe_zero_horizon_pl(last_times, freq):
+    ids = pl.Series("unique_id", ["a", "b"], dtype=pl.Categorical)
+    result = make_future_dataframe(ids, last_times, freq=freq, h=0)
+    pl.testing.assert_frame_equal(result, pl.DataFrame([ids, last_times]).head(0))
 
 
 def test_make_future_dataframe(engine):
@@ -1799,3 +1800,139 @@ def test_maybe_compute_sort_indices_pandas(monkeypatch, layout, id_dtype, time_d
     expected = ufp.maybe_compute_sort_indices(df, "unique_id", "ds")
     assert res.dtype == expected.dtype
     np.testing.assert_array_equal(res, expected)
+
+
+def _process_df_counting_unsorted_frame(df, id_col, time_col, target_col):
+    # previous implementation: counts the ids on the original (unsorted) frame
+    id_counts = ufp.counts_by_id(df, id_col)
+    sizes = id_counts["counts"].to_numpy()
+    indptr = np.append(0, sizes.cumsum()).astype(np.int32)
+    last_idxs = indptr[1:] - 1
+    data = ufp.value_cols_to_numpy(df, id_col, time_col, target_col)
+    sort_idxs = ufp.maybe_compute_sort_indices(df, id_col, time_col)
+    if sort_idxs is not None:
+        data = data[sort_idxs]
+        last_idxs = sort_idxs[last_idxs]
+    times = df[time_col].to_numpy()[last_idxs]
+    return id_counts[id_col], times, data, indptr, sort_idxs
+
+
+@pytest.mark.parametrize("layout", _SORT_LAYOUTS)
+@pytest.mark.parametrize("id_dtype", ["str", "pyarrow_str", "cat", "enum", "int"])
+@pytest.mark.parametrize("target_col", ["y", None])
+def test_process_df_matches_counting_unsorted_frame(
+    engine, layout, id_dtype, target_col
+):
+    if engine == "pandas" and id_dtype == "enum":
+        pytest.skip("enums are a polars dtype")
+    rows, _ = _SORT_LAYOUTS[layout]
+    if id_dtype == "int":
+        ids = pd.Series([i for i, _ in rows], dtype="int64")
+    else:
+        ids = pd.Series([f"id_{i}" for i, _ in rows])
+        if id_dtype == "pyarrow_str":
+            ids = ids.astype("string[pyarrow]")
+        elif id_dtype == "cat":
+            # unused categories and a category order that isn't the string order
+            ids = ids.astype(pd.CategoricalDtype([f"id_{i}" for i in range(14)][::-1]))
+    n = len(rows)
+    df = pd.DataFrame(
+        {
+            "unique_id": ids,
+            "ds": pd.Timestamp("2000-01-01")
+            + pd.to_timedelta([t for _, t in rows], unit="D"),
+            "y": np.arange(n, dtype=np.float64),
+            "x": np.arange(n, dtype=np.float64)[::-1],
+        }
+    )
+    if engine == "polars":
+        if id_dtype == "pyarrow_str":
+            pytest.skip("pyarrow strings are a pandas dtype")
+        if id_dtype in ("cat", "enum"):
+            dtype = {
+                "cat": pl.Categorical,
+                # a category order that isn't the string order
+                "enum": pl.Enum([f"id_{i}" for i in range(14)][::-1]),
+            }[id_dtype]
+            ids = pl.Series([f"id_{i}" for i, _ in rows], dtype=dtype)
+            df = pl.from_pandas(df.drop(columns="unique_id")).with_columns(
+                unique_id=ids
+            )
+        else:
+            df = pl.from_pandas(df)
+    res = process_df(df, "unique_id", "ds", target_col)
+    expected = _process_df_counting_unsorted_frame(df, "unique_id", "ds", target_col)
+    if engine == "pandas":
+        pd.testing.assert_series_equal(res.uids, expected[0])
+    else:
+        pl.testing.assert_series_equal(res.uids, expected[0])
+    for got, exp in zip(res[1:-1], expected[1:-1]):
+        assert got.dtype == exp.dtype
+        np.testing.assert_array_equal(got, exp)
+    if expected[-1] is None:
+        assert res.sort_idxs is None
+    else:
+        assert res.sort_idxs.dtype == expected[-1].dtype
+        np.testing.assert_array_equal(res.sort_idxs, expected[-1])
+
+
+@pytest.mark.parametrize("layout", _SORT_LAYOUTS)
+@pytest.mark.parametrize(
+    "id_dtype", ["str", "pyarrow_str", "cat", "int", "int32", "float", "bool"]
+)
+@pytest.mark.parametrize("time_dtype", ["int", "datetime", "tz", "pyarrow_date"])
+def test_factorized_sort_indices_match_lexsort(
+    monkeypatch, layout, id_dtype, time_dtype
+):
+    rows, _ = _SORT_LAYOUTS[layout]
+    int_ids = np.array([i for i, _ in rows], dtype="int64")
+    if id_dtype in ("int", "int32"):
+        ids = pd.Series(int_ids, dtype=id_dtype + ("64" if id_dtype == "int" else ""))
+    elif id_dtype == "float":
+        ids = pd.Series(int_ids - 5.5)
+    elif id_dtype == "bool":
+        ids = pd.Series(int_ids % 2 == 0)
+    else:
+        ids = pd.Series([f"id_{i}" for i in int_ids], dtype=object)
+        if id_dtype == "pyarrow_str":
+            ids = ids.astype("string[pyarrow]")
+        elif id_dtype == "cat":
+            ids = ids.astype(pd.CategoricalDtype([f"id_{i}" for i in range(14)][::-1]))
+    times = pd.Series([t for _, t in rows], dtype="int64")
+    if time_dtype != "int":
+        times = pd.Timestamp("2000-01-01") + pd.to_timedelta(times, unit="D")
+    if time_dtype == "tz":
+        times = times.dt.tz_localize("US/Eastern")
+    elif time_dtype == "pyarrow_date":
+        times = times.astype("date32[pyarrow]")
+    df = pd.DataFrame({"unique_id": ids, "ds": times})
+    sort_idxs, sizes = ufp._compute_sort_indices(df, "unique_id", "ds")
+    monkeypatch.setattr(ufp, "_pandas_factorized_sort_indices", lambda *_: None)
+    expected_idxs, _ = ufp._compute_sort_indices(df, "unique_id", "ds")
+    if expected_idxs is None:
+        assert sort_idxs is None
+        return
+    assert sort_idxs.dtype == expected_idxs.dtype
+    np.testing.assert_array_equal(sort_idxs, expected_idxs)
+    if sizes is not None:
+        np.testing.assert_array_equal(
+            sizes, ufp._counts_by_sorted_id(df["unique_id"], expected_idxs)
+        )
+
+
+@pytest.mark.parametrize("null_col", ["unique_id", "ds"])
+def test_factorized_sort_indices_null_fallback(null_col):
+    df = pd.DataFrame(
+        {
+            "unique_id": [3.0, 1.0, 2.0, 1.0, 3.0],
+            "ds": pd.to_datetime(
+                ["2000-01-02", "2000-01-01", "2000-01-01", "2000-01-02", "2000-01-01"]
+            ),
+        }
+    )
+    df.loc[2, null_col] = None
+    assert ufp._pandas_factorized_sort_indices(df["unique_id"], df["ds"]) is None
+    np.testing.assert_array_equal(
+        ufp.maybe_compute_sort_indices(df, "unique_id", "ds"),
+        np.lexsort((df["ds"].to_numpy(), df["unique_id"].to_numpy())),
+    )

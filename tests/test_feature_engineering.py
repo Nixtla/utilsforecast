@@ -222,9 +222,6 @@ def test_time_features_object_times_with_none_and_nan_raise():
         time_features(df, freq="D", features=["month"])
 
 
-@pytest.mark.skipif(
-    not dtf._PANDAS_GE_2, reason="pandas<2 doesn't support pyarrow dates"
-)
 def test_time_features_pyarrow_backed(setup_series):
     series, _ = setup_series
     series = series.assign(
@@ -242,9 +239,6 @@ def test_time_features_pyarrow_backed(setup_series):
             )
 
 
-@pytest.mark.skipif(
-    not dtf._PANDAS_GE_2, reason="pandas<2 doesn't support pyarrow dates"
-)
 @pytest.mark.parametrize(
     "arrow_dtype", ["timestamp[ns][pyarrow]", "timestamp[us, tz=UTC][pyarrow]"]
 )

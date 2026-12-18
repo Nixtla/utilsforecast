@@ -29,13 +29,11 @@ from typing import Callable, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from packaging.version import Version
 
 from .compat import pl, pl_Series
 from .processing import _arrow_times_to_numpy
 from .validation import _is_dt_dtype
 
-_PANDAS_GE_2 = Version(pd.__version__) >= Version("2")
 _PER_SECOND = {
     "ms": 10**3,
     "us": 10**6,
@@ -143,14 +141,6 @@ class CalendarFeature:
 def _native_to_datetime64(dates) -> np.ndarray:
     if not isinstance(dates, (pd.Series, pl_Series)):
         dates = pd.Series(dates)
-    if not _PANDAS_GE_2 and hasattr(dates.dtype, "pyarrow_dtype"):
-        import pyarrow as pa
-
-        arrow_type = dates.dtype.pyarrow_dtype
-        if pa.types.is_timestamp(arrow_type) or pa.types.is_date(arrow_type):
-            raise ValueError(
-                "Can't compute calendar features, pyarrow backed dates require pandas>=2."
-            )
     if not _is_dt_dtype(dates):
         raise ValueError(
             f"Can't compute calendar features, dates must be datetimes, got {dates.dtype}."
@@ -167,7 +157,7 @@ def _native_to_datetime64(dates) -> np.ndarray:
 
 def _to_datetime64(dates) -> np.ndarray:
     if isinstance(dates, np.ndarray) and dates.dtype.kind == "M":
-        # pandas<2 casts the dates to nanoseconds, which can't hold every date
+        # pandas doesn't preserve every numpy datetime unit
         datetimes = dates
     else:
         datetimes = _native_to_datetime64(dates)

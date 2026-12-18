@@ -185,6 +185,41 @@ def test_residual_values_with_cutoff_col(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("cutoff_col", [None, "cutoff"])
+def test_horizon_with_missing_actuals(engine, cutoff_col):
+    # four steps are forecasted but the actual of the second one is missing
+    forecasts_df = nw.from_dict(
+        {
+            "unique_id": ["a"] * 4,
+            "ds": [11, 12, 13, 14],
+            "cutoff": [10] * 4,
+            "model0": [10.0, 20.0, 30.0, 40.0],
+        },
+        backend=engine,
+    ).to_native()
+    actuals_df = nw.from_dict(
+        {
+            "unique_id": ["a"] * 3,
+            "ds": [11, 13, 14],
+            "cutoff": [10] * 3,
+            "y": [11.0, 33.0, 44.0],
+        },
+        backend=engine,
+    ).to_native()
+    result = nw.from_native(
+        compute_rectify_residuals(
+            df=actuals_df,
+            forecasts_df=forecasts_df,
+            models=["model0"],
+            cutoff_col=cutoff_col,
+        )
+    )
+    np.testing.assert_array_equal(result["ds"].to_numpy(), [11, 13, 14])
+    np.testing.assert_array_equal(result["horizon"].to_numpy(), [1, 3, 4])
+    np.testing.assert_allclose(result["model0"].to_numpy(), [1.0, 3.0, 4.0])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_align_per_horizon(engine):
     actuals_df, forecasts_df = _make_actuals_and_forecasts(engine=engine, h=5)
     models = ["model0", "model1"]
