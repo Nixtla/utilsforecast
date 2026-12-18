@@ -9,7 +9,6 @@ from typing import Callable, List, Optional, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
-from packaging.version import Version
 
 import utilsforecast.processing as ufp
 
@@ -346,34 +345,6 @@ def time_features(
     return transformed, future
 
 
-def _join_shifted_features(
-    df: DFType, features: DFType, keys: List[str], *, keep_pandas_index: bool = False
-) -> DFType:
-    if isinstance(df, pd.DataFrame) and not keep_pandas_index:
-        return ufp.join(df, features, on=keys, how="left")
-    if isinstance(df, pl_DataFrame) and Version(pl.__version__) >= Version("1.17.0"):
-        return df.join(features, on=keys, how="left", maintain_order="left")
-    # Column merges drop the pandas index, and older Polars joins need an
-    # explicit row position to restore left order.
-    row_col = "__row_index"
-    while row_col in df.columns or row_col in features.columns:
-        row_col += "_"
-    if isinstance(df, pd.DataFrame):
-        indexed = df.copy(deep=False)
-        indexed[row_col] = np.arange(len(df))
-        joined = indexed.merge(features, on=keys, how="left")
-        if not joined[row_col].is_monotonic_increasing:
-            joined = joined.sort_values(row_col, kind="stable")
-        positions = joined.pop(row_col).to_numpy()
-        joined.index = df.index if len(joined) == len(df) else df.index.take(positions)
-        return joined
-    return (
-        ufp.join(df.with_row_index(row_col), features, on=keys, how="left")
-        .sort(row_col, maintain_order=True)
-        .drop(row_col)
-    )
-
-
 def future_exog_to_historic(
     df: DFType,
     freq: Union[str, int],
@@ -403,7 +374,7 @@ def future_exog_to_historic(
     """
     if h == 0:
         return df, type(df)({})
-    keys = [id_col, time_col]
+    keys: List[str] = [id_col, time_col]
     new_feats = ufp.copy_if_pandas(df[[*keys, *features]])
     new_feats = ufp.assign_columns(
         new_feats,
@@ -411,7 +382,13 @@ def future_exog_to_historic(
         ufp.offset_times(new_feats[time_col], freq=freq, n=h),
     )
     df = ufp.drop_columns(df, features)
-    df = _join_shifted_features(df, new_feats, keys, keep_pandas_index=True)
+    if isinstance(df, pd.DataFrame):
+        # merge drops the index; a left merge on unique keys keeps row order
+        index = df.index
+        df = df.merge(new_feats, on=keys, how="left")
+        df.index = index
+    else:
+        df = ufp.join(df, new_feats, on=keys, how="left")
     times_by_id = ufp.group_by_agg(df, id_col, {time_col: "max"}, maintain_order=True)
     times_by_id = ufp.sort(times_by_id, id_col)
     future = ufp.make_future_dataframe(
@@ -422,7 +399,7 @@ def future_exog_to_historic(
         id_col=id_col,
         time_col=time_col,
     )
-    future = _join_shifted_features(future, new_feats, keys)
+    future = ufp.join(future, new_feats, on=keys, how="left")
     return df, future
 
 
@@ -449,8 +426,8 @@ def pipeline(
             for the exogenous regressors.
         features (list of callable): List of features to compute. Must take only
             df, freq, h, id_col and time_col (other arguments must be fixed).
-            For a positive horizon, later transforms replace earlier feature
-            columns with the same name.
+            If h > 0, later transforms replace earlier feature columns with
+            the same name. If h = 0, columns already in df are kept.
         freq (str or int): Frequency of the data. Must be a valid pandas or
             polars offset alias, or an integer.
         h (int, optional): Forecast horizon. Defaults to 0.
@@ -470,8 +447,7 @@ def pipeline(
         f_transformed, f_future = f(
             df=df, freq=freq, h=h, id_col=id_col, time_col=time_col
         )
-        # A zero-horizon no-op can return the input frame directly.
-        if transformed is None or future is None or (h == 0 and transformed is df):
+        if transformed is None or future is None:
             transformed = f_transformed
             future = f_future
             continue

@@ -253,9 +253,7 @@ def test_time_features_pyarrow_backed_strings_and_callables(setup_series, arrow_
 
     features = ["month", "dayofweek", "week", month_end, dtf.day]
     expected, expected_future = time_features(series, freq="D", features=features, h=2)
-    transformed, future = time_features(
-        arrow_series, freq="D", features=features, h=2
-    )
+    transformed, future = time_features(arrow_series, freq="D", features=features, h=2)
     names = ["month", "dayofweek", "week", "month_end", "day"]
     pd.testing.assert_frame_equal(transformed[names], expected[names])
     pd.testing.assert_frame_equal(future[names], expected_future[names])
@@ -503,7 +501,10 @@ def test_pipeline_overlapping_feature(exog_series, exog_backend, shift_last, h):
     shift = partial(future_exog_to_historic, features=["trend"])
     transforms = [trend, shift] if shift_last else [shift, trend]
     transformed, future = pipeline(df, transforms, freq=freq, h=h)
-    expected_transform = shift if shift_last and h else trend
+    # h=0: a leading no-op keeps the existing column, a leading trend overwrites it
+    expected_transform = (
+        shift if (shift_last and h) or (h == 0 and not shift_last) else trend
+    )
     expected, expected_future = expected_transform(df, freq=freq, h=h)
     assert_equal(transformed, expected)
     assert_equal(future, expected_future)
@@ -594,3 +595,14 @@ def test_fourier_drops_redundant_sine(engine):
         assert [f"sin{i}_12" for i in range(1, 6)] == [
             c for c in out.columns if c.startswith("sin")
         ]
+
+
+def test_pipeline_no_horizon_keeps_existing_columns(exog_series, exog_backend):
+    make_frame, freq, assert_equal = exog_backend
+    df = make_frame(exog_series.rename(columns={"price": "trend"}))
+    shift = partial(future_exog_to_historic, features=["trend"])
+    after_noop, _ = pipeline(df, [shift, trend], freq=freq, h=0)
+    after_other, _ = pipeline(
+        df, [partial(fourier, season_length=7, k=1), trend], freq=freq, h=0
+    )
+    assert_equal(after_noop["trend"].to_frame(), after_other["trend"].to_frame())
