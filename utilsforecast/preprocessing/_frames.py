@@ -30,9 +30,8 @@ def time_to_i8(times) -> tuple[np.ndarray, Optional[str], Optional[Union[tzinfo,
     return values.astype(np.int64), None, None
 
 
-def _i8_to_time(values: np.ndarray, like):
+def _i8_to_time(values: np.ndarray, like, unit, tz):
     """Inverse of `time_to_i8`, with the exact dtype of `like`."""
-    _, unit, tz = time_to_i8(like.head(0))
     if unit is not None:
         values = values.view(f"M8[{unit}]")
     if isinstance(like, pl_Series):
@@ -75,11 +74,11 @@ def series_codes(df, id_col: str):
     return nw.from_native(uids, series_only=True), codes.astype(np.int64, copy=False)
 
 
-def grid_frame(uids, grid_codes, grid_times, times, id_col: str, time_col: str):
+def grid_frame(uids, grid_codes, grid_times, times, id_col: str, time_col: str, unit, tz):
     """Grid frame with one row per (id, time), the time with the dtype of `times`."""
     # a fresh RangeIndex: narwhals<2.25 keeps the repeated labels of uids[grid_codes]
     grid_ids = nw.maybe_reset_index(uids[grid_codes])
-    grid_ds = nw.from_native(_i8_to_time(grid_times, times), series_only=True)
+    grid_ds = nw.from_native(_i8_to_time(grid_times, times, unit, tz), series_only=True)
     return nw.from_dict(
         {id_col: grid_ids.alias(id_col), time_col: grid_ds.alias(time_col)}
     )

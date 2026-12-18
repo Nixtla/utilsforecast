@@ -101,6 +101,6 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             AnchorWarning,
             stacklevel=3,
         )
-    grid = grid_frame(uids, grid_codes, grid_times, times, id_col, time_col)
+    grid = grid_frame(uids, grid_codes, grid_times, times, id_col, time_col, unit, tz)
     outside = (values[lost] < starts[codes[lost]]) | (values[lost] > ends[codes[lost]])
     return frame, grid, src, (lost[outside], lost[~outside])
