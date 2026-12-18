@@ -220,7 +220,7 @@ def _compute_sort_indices(
         if factorized is not None:
             return factorized
         if pd.api.types.is_string_dtype(df.dtypes[id_col]):
-            # MultiIndex.argsort is faster than lexsort for strings
+            # ids or times with nulls, which factorize can't order
             sort_idxs = pd.MultiIndex.from_frame(df[[id_col, time_col]]).argsort()
         else:
             sort_idxs = np.lexsort((times, ids))

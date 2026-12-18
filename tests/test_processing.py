@@ -1798,11 +1798,13 @@ def _process_df_counting_unsorted_frame(df, id_col, time_col, target_col):
 
 
 @pytest.mark.parametrize("layout", _SORT_LAYOUTS)
-@pytest.mark.parametrize("id_dtype", ["str", "pyarrow_str", "cat", "int"])
+@pytest.mark.parametrize("id_dtype", ["str", "pyarrow_str", "cat", "enum", "int"])
 @pytest.mark.parametrize("target_col", ["y", None])
 def test_process_df_matches_counting_unsorted_frame(
     engine, layout, id_dtype, target_col
 ):
+    if engine == "pandas" and id_dtype == "enum":
+        pytest.skip("enums are a polars dtype")
     rows, _ = _SORT_LAYOUTS[layout]
     if id_dtype == "int":
         ids = pd.Series([i for i, _ in rows], dtype="int64")
@@ -1826,8 +1828,13 @@ def test_process_df_matches_counting_unsorted_frame(
     if engine == "polars":
         if id_dtype == "pyarrow_str":
             pytest.skip("pyarrow strings are a pandas dtype")
-        if id_dtype == "cat":
-            ids = pl.Series([f"id_{i}" for i, _ in rows], dtype=pl.Categorical)
+        if id_dtype in ("cat", "enum"):
+            dtype = {
+                "cat": pl.Categorical,
+                # a category order that isn't the string order
+                "enum": pl.Enum([f"id_{i}" for i in range(14)][::-1]),
+            }[id_dtype]
+            ids = pl.Series([f"id_{i}" for i, _ in rows], dtype=dtype)
             df = pl.from_pandas(df.drop(columns="unique_id")).with_columns(
                 unique_id=ids
             )
