@@ -73,8 +73,10 @@ def compute_rectify_residuals(
 
     Returns:
         pandas or polars DataFrame: DataFrame with columns
-            [id_col, time_col, 'horizon', *models] where each model column
-            contains the residual (actual - forecast).
+            [id_col, time_col, 'horizon', *models] where 'horizon' is the
+            1-indexed position of the forecast within its series (and cutoff)
+            in forecasts_df and each model column contains the residual
+            (actual - forecast).
     """
     validate_format(df, id_col=id_col, time_col=time_col, target_col=target_col)
     validate_format(forecasts_df, id_col=id_col, time_col=time_col, target_col=None)
@@ -96,8 +98,18 @@ def compute_rectify_residuals(
         actuals_cols.append(cutoff_col)
         forecasts_cols.append(cutoff_col)
     actuals_selected = actuals.select(actuals_cols)
+    # number the forecasts before the join, so a missing actual does not shift
+    # the horizons of the steps after it
+    partition_by = [id_col] if cutoff_col is None else [id_col, cutoff_col]
+    horizon_expr = (
+        nw.col(time_col)
+        .cum_count()
+        .over(*partition_by, order_by=time_col)
+        .cast(nw.Int32)
+        .alias("horizon")
+    )
     merged = actuals_selected.join(
-        forecasts.select(forecasts_cols),
+        forecasts.select(*forecasts_cols, horizon_expr),
         on=join_on,
         how="inner",
     )
@@ -113,21 +125,13 @@ def compute_rectify_residuals(
     residual_exprs = [
         (nw.col(target_col) - nw.col(model)).alias(model) for model in models
     ]
-    partition_by = [id_col] if cutoff_col is None else [id_col, cutoff_col]
-    horizon_expr = (
-        nw.col(time_col)
-        .cum_count()
-        .over(*partition_by, order_by=time_col)
-        .cast(nw.Int32)
-        .alias("horizon")
-    )
     meta_cols = [id_col, time_col]
     if cutoff_col is not None:
         meta_cols.append(cutoff_col)
     sort_cols = [id_col, time_col]
     if cutoff_col is not None:
         sort_cols = [id_col, cutoff_col, time_col]
-    result = merged.select([*meta_cols, horizon_expr, *residual_exprs]).sort(*sort_cols)
+    result = merged.select([*meta_cols, "horizon", *residual_exprs]).sort(*sort_cols)
     return nw.to_native(result)
 
 
