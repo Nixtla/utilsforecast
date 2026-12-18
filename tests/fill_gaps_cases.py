@@ -164,6 +164,9 @@ CASES = [
     case([("a", "2024-03-08T09:00"), ("a", "2024-03-11T10:00")], ("bh", None), {}, NY,
          [("a", "2024-03-08T09:00", 0.0), *((("a", f"2024-03-08T{h:02}:00", None) for h in range(10, 17))),
           ("a", "2024-03-11T09:00", None), ("a", "2024-03-11T10:00", 1.0)], id="BH_never_utc_clock"),
+    # one stray row off the whole hour is dropped; the series' phase is its majority
+    case([("a", "2024-01-02T09:00"), ("a", "2024-01-02T10:00"), ("a", "2024-01-02T11:00"), ("a", "2024-01-02T12:30")], ("bh", None), {}, None,
+         [("a", "2024-01-02T09:00", 0.0), ("a", "2024-01-02T10:00", 1.0), ("a", "2024-01-02T11:00", 2.0), ("a", "2024-01-02T12:00", None)], id="BH_stray_half_hour_row_dropped"),
     case([("a", "2024-01-01"), ("a", "2024-03-01")], ("MS", "1mo"), {}, None,
          [("a", "2024-01-01", 0.0), ("a", "2024-02-01", None), ("a", "2024-03-01", 1.0)], id="MS"),
     case([("a", "2024-01-01"), ("a", "2024-07-01")], ("3MS", "3mo"), {}, None,
@@ -547,6 +550,8 @@ ERRORS = [
     err(DAILY, (pd.offsets.CustomBusinessMonthEnd(offset=pd.Timedelta(days=1)), None), {}, NotImplementedError, "offset", id="CBME_offset"),
     err(DAILY, (BH(start="22:00", end="06:00"), None), {}, NotImplementedError, "overnight", id="BH_overnight"),
     err(DAILY, (BH(start="09:30", end="17:00"), None), {}, NotImplementedError, "whole hours", id="BH_not_whole_hours"),
+    err([("a", "2024-01-02T09:30"), ("a", "2024-01-02T10:30"), ("a", "2024-01-02T11:30")], ("bh", None), {}, NotImplementedError, "whole hours", id="bh_rows_at_half_past"),
+    err([("a", "2024-03-08T15:30"), ("a", "2024-03-11T09:30"), ("a", "2024-03-11T10:30")], ("bh", None), {}, NotImplementedError, "whole hours", tz=NY, id="bh_rows_at_half_past_tz"),
     err(DAILY, (BH(start="09:00", end="17:30"), None), {}, NotImplementedError, "whole hours", id="BH_close_not_whole_hours"),
     err(DAILY, (pd.offsets.CustomBusinessHour(), None), {}, NotImplementedError, "CustomBusinessHour", id="CBH"),
     err(DAILY, (BH(start=["09:00", "14:00"], end=["12:00", "17:00"]), None), {}, NotImplementedError, "several business-hour windows", id="BH_several_windows"),

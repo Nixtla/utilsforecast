@@ -25,7 +25,11 @@ FREQS = [
     ("ME", "1mo", pd.Timedelta("30D")),
     ("SMS", None, pd.Timedelta("15D")),
     ("B", None, pd.Timedelta("1D")),
-    ("bh", None, pd.Timedelta("6h")),  # spans reach back over the DST weekend
+    (
+        "bh",
+        None,
+        pd.Timedelta("4h"),
+    ),  # spans reach back over the DST weekend; 4h/4 keeps rows on whole hours
     ("BMS", None, pd.Timedelta("30D")),
     ("BME", None, pd.Timedelta("30D")),
     ("h", "1h", pd.Timedelta("1h")),
@@ -96,7 +100,7 @@ def test_bounds_only_filter_the_grid(pd_f, _pl_f, step, tz, seed):
     is_int = isinstance(step, int)
     one = 1 if is_int else pd.Timedelta(1, "ns")
     # one row at a random time; the grid extends from it in both directions
-    quarter = 1 if is_int else pd.Timedelta("15min")
+    quarter = 1 if is_int else pd.Timedelta("1h" if pd_f == "bh" else "15min")
     first = times_of(origin_of(pd_f, step, tz), quarter, [rng.integers(0, 288)], tz)[0]
     df = pd.DataFrame({"unique_id": ["a"], "ds": [first], "y": [0.0]})
     lo, hi = first - 12 * step, first + 12 * step

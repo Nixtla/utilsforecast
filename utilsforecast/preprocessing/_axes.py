@@ -269,6 +269,12 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
         assert step.window is not None
         open_, close = (w // (DAY_NANOS // day) for w in step.window)
         hours = (close - open_) // (day // 24)
+        hour = day // 24
+        if _group_mode(codes, wall % hour, order, k).any():
+            raise NotImplementedError(
+                "fill_gaps supports business hours only for series whose rows are "
+                "on whole hours from the opening."
+            )
         slots = per_distinct(
             lambda t: _bhour_slots(t, open_, hours, step.cal, day), wall
         )
