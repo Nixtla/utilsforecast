@@ -726,10 +726,6 @@ def test_distributed_evaluate(setup_series):
 @pytest.mark.skipif(
     sys.platform == "win32", reason="Distributed tests are not supported on Windows"
 )
-@pytest.mark.skipif(
-    Version(pd.__version__) >= Version("3.0"),
-    reason="does not work on pandas >= 3.0",
-)
 @pytest.mark.parametrize("cutoff_col", ["cutoff", "origin"])
 def test_distributed_evaluate_keeps_group_keys(cutoff_col):
     cv_df, _ = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
