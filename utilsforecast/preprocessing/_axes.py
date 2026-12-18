@@ -10,6 +10,7 @@ from ._freq import DAY_NANOS, UNIT_NANOS, Step
 from ._tz import per_distinct, shift_targets, to_instants, to_wall
 
 _I8_MAX = np.iinfo(np.int64).max
+_MONTH_ENDS = (pd.offsets.MonthEnd, pd.offsets.QuarterEnd, pd.offsets.YearEnd)
 
 
 # ---------------------------------------------------------------- per-series reductions
@@ -332,12 +333,12 @@ def _calendar(step: Step, codes, wall, order, day, split, tod=None):
         def day_of(c):
             return "month ends" if month_end[c] else f"day {dom[c]}"
 
-        n = np.bincount(codes, minlength=k)
-        split.append(
-            ("month end or day of the month", np.minimum(n_last, n - n_last), day_of)
-        )
+        # rows the chosen day (month ends or day N) leaves off the grid
+        off_end = np.bincount(codes, minlength=k) - n_last
         off_dom = np.bincount(codes[~on_dom], minlength=k)
-        split.append(("day of the month", np.where(month_end, 0, off_dom), day_of))
+        split.append(
+            ("day of the month", np.where(month_end, off_end, off_dom), day_of)
+        )
     return _Months(m0, step.n, dom, month_end, tod, day, step.roll, step.cal)
 
 
@@ -428,9 +429,13 @@ def first_skipped(axis, c, k, t) -> Optional[int]:
 
 
 def first_off_anchor(
-    points: np.ndarray, step: Step, *, unit: Optional[str], tz
+    points: np.ndarray, step: Step, axis, *, unit: Optional[str], tz
 ) -> Optional[int]:
-    """Smallest series code whose first grid point `points` is off `step.anchor` (wall time)."""
+    """Smallest series code whose first grid point `points` is off `step.anchor` (wall time).
+
+    On a month-end anchor (ME, QE, YE) a series on day N < 31 is off it even
+    when its first point is a month end.
+    """
     if step.anchor is None or unit is None:
         return None
     wall = to_wall(points, unit, tz) if tz is not None else points
@@ -441,4 +446,7 @@ def first_off_anchor(
         warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
         # idx is on the anchor iff stepping back then forward lands on idx
         off = ((idx - step.anchor + step.anchor) != idx)[inv.ravel()]
+    months = getattr(axis, "inner", axis)
+    if isinstance(step.anchor, _MONTH_ENDS) and isinstance(months, _Months):
+        off |= ~months.month_end & (months.dom < 31)
     return int(np.flatnonzero(off)[0]) if off.any() else None

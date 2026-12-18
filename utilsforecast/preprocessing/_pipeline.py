@@ -106,7 +106,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             f"{_EMPTY_SERIES_MSG}: {names}. Check that their times match freq {freq!r}."
         )
     firsts = grid_times[np.cumsum(counts) - counts]
-    off = first_off_anchor(firsts, step, unit=unit, tz=tz)
+    off = first_off_anchor(firsts, step, axis, unit=unit, tz=tz)
     if off is not None:
         warnings.warn(
             f"Some series don't start on the anchor of freq {freq!r}, "
