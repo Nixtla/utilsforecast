@@ -302,11 +302,14 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
         h0 = _group_mode(codes, h % step.n, order, k)
         return _SemiMonths(h0, step.n, step.dom, step.end, tod, day)
     # month residue and day of month are each the per-series mode, chosen independently
-    months, dom, last_day = per_distinct(_month_parts, days)
+    months, dom_row, last_day = per_distinct(_month_parts, days)
     m0 = _group_mode(codes, months % step.n, order, k)
-    dom = _group_mode(codes, dom, order, k)
-    # month-end mode: most rows are on the last day of their month
-    month_end = _group_mode(codes, last_day, order, k)
+    dom = _group_mode(codes, dom_row, order, k)
+    # month ends only if that grid places more rows than the day of the month (clamped)
+    on_dom = (dom_row == dom[codes]) | (last_day & (dom_row < dom[codes]))
+    month_end = np.bincount(codes[last_day], minlength=k) > np.bincount(
+        codes[on_dom], minlength=k
+    )
     return _Months(m0, step.n, dom, month_end, tod, day, step.roll, step.cal)
 
 
