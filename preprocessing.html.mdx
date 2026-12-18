@@ -35,8 +35,17 @@ Type | Description
 
 Type | Description
 ---- | -----------
-<code>[ValueError](#ValueError)</code> | If the inputs are invalid, there are duplicate (id, time) pairs or a serie has no times between its start and end.
-<code>[NotImplementedError](#NotImplementedError)</code> | If `freq` isn't supported.
+<code>[ValueError](#ValueError)</code> | If the inputs are invalid, there are duplicate (id, time) pairs or a serie has no times between its start and end, or, with business hours ('bh'), a grid time falls in a time the clock skips at a DST change.
+<code>[NotImplementedError](#NotImplementedError)</code> | If `freq` isn't supported, or, with business hours ('bh'), a serie's rows aren't on whole hours from the opening.
+
+**Warns:**
+
+Type | Description
+---- | -----------
+<code>GridInferenceWarning</code> | Base of the next three; filter it to mute them.
+<code>MixedPhaseWarning</code> | If a serie's rows disagree on where its grid sits.
+<code>ClockWarning</code> | If a serie's grid follows UTC, not the local clock.
+<code>AnchorWarning</code> | If a serie doesn't start on the anchor of `freq`.
 
 
 ### `fill_gaps`
@@ -50,17 +59,21 @@ Enforce start and end datetimes for dataframe.
 Each serie's grid steps by `freq` in both directions and sits where most of
 its rows are, ties going to the earliest row. Bounds only limit the range,
 they never shift the grid. Hourly and finer frequencies are fixed durations,
-except business hours ('bh'). Daily and coarser ones follow the calendar on
-the wall clock, and their grid also sits on the most common time of day, day
-of the month and position within the step (e.g. which weekday for 'W', which
-month of the quarter for 'QS'); a serie whose rows are all on month ends
-stays on month ends. On a timezone-aware column these grids follow the local
-clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-local one. A serie whose rows never cross a DST change fits both clocks and
-uses the local one, so its filled rows can differ from a longer serie's that
-uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move
-the grid. A serie that doesn't start on it warns with an `AnchorWarning`.
-Input rows that aren't on the grid are dropped with a `DroppedRowsWarning`.
+except business hours ('bh'), which always follow the local clock. Daily and
+coarser ones follow the calendar on the wall clock, and their grid also sits
+on the most common time of day, day of the month and position within the
+step (e.g. which weekday for 'W', which month of the quarter for 'QS'); a
+serie stays on month ends when that places more of its rows than its most
+common day of the month, or as many with a month-end freq such as 'ME' or
+'QE'. Business and semi-month frequencies (e.g. 'BMS', 'BQE', 'BYS', 'SMS',
+'CBMS') take the day of the month from the rule, not from the rows. On a
+timezone-aware column these grids follow the local clock, or UTC for a serie
+whose rows agree on a UTC time of day but not on a local one. A serie whose
+rows never cross a DST change fits both clocks and uses the local one, so
+its filled rows can differ from a longer serie's that uses UTC. The anchor
+in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move the grid. A serie that
+doesn't start on it warns with an `AnchorWarning`. Input rows that aren't on
+the grid are dropped with a `DroppedRowsWarning`.
 
 **Parameters:**
 
@@ -84,5 +97,15 @@ Type | Description
 Type | Description
 ---- | -----------
 <code>[ValueError](#ValueError)</code> | If the inputs are invalid, there are duplicate (id, time) pairs or a serie has no times between its start and end, or, with business hours ('bh'), a grid time falls in a time the clock skips at a DST change.
-<code>[NotImplementedError](#NotImplementedError)</code> | If `freq` isn't supported.
+<code>[NotImplementedError](#NotImplementedError)</code> | If `freq` isn't supported, or, with business hours ('bh'), a serie's rows aren't on whole hours from the opening.
+
+**Warns:**
+
+Type | Description
+---- | -----------
+<code>GridInferenceWarning</code> | Base of the next three; filter it to mute them.
+<code>MixedPhaseWarning</code> | If a serie's rows disagree on where its grid sits.
+<code>ClockWarning</code> | If a serie's grid follows UTC, not the local clock.
+<code>AnchorWarning</code> | If a serie doesn't start on the anchor of `freq`.
+<code>DroppedRowsWarning</code> | If input rows are off the grid or outside start/end.
 
