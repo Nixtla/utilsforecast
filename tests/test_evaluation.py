@@ -723,6 +723,35 @@ def test_distributed_evaluate(setup_series):
         )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Distributed tests are not supported on Windows"
+)
+@pytest.mark.skipif(
+    Version(pd.__version__) >= Version("3.0"),
+    reason="does not work on pandas >= 3.0",
+)
+@pytest.mark.parametrize("cutoff_col", ["cutoff", "origin"])
+def test_distributed_evaluate_keeps_group_keys(cutoff_col):
+    cv_df, _ = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
+    cv_df = cv_df.rename(columns={"cutoff": cutoff_col}).astype({"unique_id": str})
+    Client(processes=False, n_workers=2, threads_per_worker=1)
+    dask.config.set({"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"})
+    keys = [cutoff_col, "unique_id", "metric"]
+    local_res = evaluate(cv_df, metrics=[mae, rmse], cutoff_col=cutoff_col)
+    distr_res = fa.as_fugue_df(
+        evaluate(
+            dd.from_pandas(cv_df, npartitions=2),
+            metrics=[mae, rmse],
+            cutoff_col=cutoff_col,
+        )
+    ).as_pandas()
+    pd.testing.assert_frame_equal(
+        local_res.sort_values(keys).reset_index(drop=True),
+        distr_res.sort_values(keys).reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
 # ========================================
 # Cross-Validation Tests with Cutoff Column
 # ========================================
