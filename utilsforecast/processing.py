@@ -148,6 +148,89 @@ def _polars_run_sort_indices(ids: pl_Series, times: pl_Series) -> Optional[np.nd
     return _runs_to_sort_indices(starts, order, ids.len()).astype(order.dtype)
 
 
+def _small_codes(codes: np.ndarray, n: int) -> np.ndarray:
+    # np.lexsort is much faster on 8 and 16 bit keys
+    return codes.astype(np.min_scalar_type(max(n - 1, 0)), copy=False)
+
+
+def _pandas_factorized_sort_indices(
+    ids: pd.Series, times: pd.Series
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """Sort indices and per-id sizes from the factorized ids and times.
+
+    Gives the same indices as a stable lexsort on (ids, times), since the codes have
+    the same order as the values. Returns None if the codes can't be used."""
+    if isinstance(ids.dtype, pd.CategoricalDtype):
+        # sorted by their codes, as in counts_by_id
+        id_codes = ids.cat.codes.to_numpy()
+        n_ids = len(ids.cat.categories)
+    elif pd.api.types.is_string_dtype(ids.dtype) or pd.api.types.is_numeric_dtype(
+        ids.dtype
+    ):
+        id_codes, id_uniques = pd.factorize(ids, sort=True)
+        n_ids = len(id_uniques)
+    else:
+        return None
+    time_codes, time_uniques = pd.factorize(times, sort=True)
+    if id_codes.size and (id_codes.min() < 0 or time_codes.min() < 0):
+        # nulls
+        return None
+    id_codes = _small_codes(id_codes, n_ids)
+    time_codes = _small_codes(time_codes, len(time_uniques))
+    sort_idxs = np.lexsort((time_codes, id_codes))
+    sizes = np.bincount(id_codes, minlength=n_ids)
+    return sort_idxs, sizes[sizes > 0]
+
+
+def _compute_sort_indices(
+    df: DataFrame, id_col: str, time_col: str
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Indices that would sort the dataframe and, when they come for free, the number
+    of rows of each id in sorted order."""
+    ids = df[id_col]
+    times = df[time_col]
+    if isinstance(df, pd.DataFrame):
+        if isinstance(ids.dtype, pd.CategoricalDtype):
+            # we sort categoricals by their codes, this is also done in counts_by_id
+            ids = ids.cat.codes
+        # pandas series alignment makes this slow, cast to numpy
+        ids = ids.to_numpy()
+        times = times.to_numpy()
+    # most unsorted frames are rejected on the first rows
+    ids_are_sorted = (ids[:1000][:-1] <= ids[1:1000]).all() and (
+        ids[:-1] <= ids[1:]
+    ).all()
+    if ids_are_sorted:
+        times_are_sorted = (
+            (
+                (times[:-1] < times[1:])  # times are ascending
+                | (ids[:-1] != ids[1:])  # except when the id changes
+            ).all()
+        )
+        if times_are_sorted:
+            return None, None
+    if isinstance(df, pd.DataFrame):
+        sort_idxs = _pandas_run_sort_indices(ids, times)
+    else:
+        sort_idxs = _polars_run_sort_indices(ids, times)
+    if sort_idxs is not None:
+        return sort_idxs, None
+    if isinstance(df, pd.DataFrame):
+        factorized = _pandas_factorized_sort_indices(df[id_col], df[time_col])
+        if factorized is not None:
+            return factorized
+        if pd.api.types.is_string_dtype(df.dtypes[id_col]):
+            # ids or times with nulls, which factorize can't order
+            sort_idxs = pd.MultiIndex.from_frame(df[[id_col, time_col]]).argsort()
+        else:
+            sort_idxs = np.lexsort((times, ids))
+    else:
+        sort_idxs = (
+            df.select(pl.arg_sort_by([id_col, time_col])).to_series(0).to_numpy()
+        )
+    return sort_idxs, None
+
+
 def maybe_compute_sort_indices(
     df: DataFrame, id_col: str, time_col: str
 ) -> Optional[np.ndarray]:
@@ -159,42 +242,7 @@ def maybe_compute_sort_indices(
     Returns:
         numpy array or None: Array with indices to sort the dataframe or None if it's already sorted.
     """
-    ids = df[id_col]
-    times = df[time_col]
-    if isinstance(df, pd.DataFrame):
-        if isinstance(ids.dtype, pd.CategoricalDtype):
-            # we sort categoricals by their codes, this is also done in counts_by_id
-            ids = ids.cat.codes
-        # pandas series alignment makes this slow, cast to numpy
-        ids = ids.to_numpy()
-        times = times.to_numpy()
-    ids_are_sorted = (ids[:-1] <= ids[1:]).all()
-    if ids_are_sorted:
-        times_are_sorted = (
-            (
-                (times[:-1] < times[1:])  # times are ascending
-                | (ids[:-1] != ids[1:])  # except when the id changes
-            ).all()
-        )
-        if times_are_sorted:
-            return None
-    if isinstance(df, pd.DataFrame):
-        sort_idxs = _pandas_run_sort_indices(ids, times)
-    else:
-        sort_idxs = _polars_run_sort_indices(ids, times)
-    if sort_idxs is not None:
-        return sort_idxs
-    if isinstance(df, pd.DataFrame):
-        if pd.api.types.is_string_dtype(df.dtypes[id_col]):
-            # MultiIndex.argsort is faster than lexsort for strings
-            sort_idxs = pd.MultiIndex.from_frame(df[[id_col, time_col]]).argsort()
-        else:
-            sort_idxs = np.lexsort((times, ids))
-    else:
-        sort_idxs = (
-            df.select(pl.arg_sort_by([id_col, time_col])).to_series(0).to_numpy()
-        )
-    return sort_idxs
+    return _compute_sort_indices(df, id_col, time_col)[0]
 
 
 def _is_sorted(df: DataFrame, id_col: str, time_col: str) -> bool:
@@ -895,6 +943,33 @@ class ProcessedDF(NamedTuple):
     sort_idxs: Optional[np.ndarray]
 
 
+def _counts_by_sorted_id(ids: Series, sort_idxs: Optional[np.ndarray]) -> np.ndarray:
+    """Number of rows of each id, in sorted order, given the indices that sort them.
+
+    Once the ids are sorted each id is a single run, so the run sizes are the counts,
+    without hashing the ids."""
+    if isinstance(ids, pd.Series):
+        if isinstance(ids.dtype, pd.CategoricalDtype):
+            # sorted by their codes, as in maybe_compute_sort_indices
+            values = ids.cat.codes.to_numpy()
+        elif isinstance(ids.dtype, np.dtype):
+            values = ids.to_numpy()
+        else:
+            values = ids.array
+        if sort_idxs is not None:
+            values = values.take(sort_idxs)
+        id_changed = np.asarray(values[1:] != values[:-1], dtype=bool)
+    else:
+        values = ids
+        if values.dtype in (pl.Categorical, pl.Enum):
+            values = values.to_physical()
+        if sort_idxs is not None:
+            values = values.gather(sort_idxs)
+        id_changed = (values[1:] != values[:-1]).to_numpy()
+    starts = np.flatnonzero(np.append(len(ids) > 0, id_changed))
+    return np.diff(np.append(starts, len(ids)))
+
+
 def process_df(
     df: DataFrame,
     id_col: str,
@@ -918,23 +993,28 @@ def process_df(
     # validations
     validate_format(df, id_col, time_col, target_col)
 
-    # ids
-    id_counts = counts_by_id(df, id_col)
-    uids = id_counts[id_col]
+    # check if we need to sort
+    sort_idxs, sizes = _compute_sort_indices(df, id_col, time_col)
+    if sizes is None:
+        sizes = _counts_by_sorted_id(df[id_col], sort_idxs)
 
     # indices
-    sizes = id_counts["counts"].to_numpy()
     indptr = np.append(0, sizes.cumsum()).astype(np.int32)
+    first_idxs = indptr[:-1]
     last_idxs = indptr[1:] - 1
+    if sort_idxs is not None:
+        first_idxs = sort_idxs[first_idxs]
+        last_idxs = sort_idxs[last_idxs]
+
+    # ids
+    uids = take_rows(df[id_col], first_idxs)
+    if isinstance(uids, pd.Series):
+        uids = uids.reset_index(drop=True)
 
     # data
     data = value_cols_to_numpy(df, id_col, time_col, target_col)
-
-    # check if we need to sort
-    sort_idxs = maybe_compute_sort_indices(df, id_col, time_col)
     if sort_idxs is not None:
         data = data[sort_idxs]
-        last_idxs = sort_idxs[last_idxs]
     times = df[time_col].to_numpy()[last_idxs]
     return ProcessedDF(uids, times, data, indptr, sort_idxs)
 
