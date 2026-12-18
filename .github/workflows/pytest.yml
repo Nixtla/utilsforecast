@@ -70,7 +70,7 @@ jobs:
         run: uv sync --group dev
 
       - name: Upgrade pandas to 3 (lockfile keeps polars at 1.31)
-        run: uv pip install "pandas>=3"
+        run: uv pip install "pandas>=3,<4"
 
       - name: Check pandas major version
         run: uv run --no-sync python -c "import pandas; assert int(pandas.__version__.split('.')[0]) >= 3, pandas.__version__"
