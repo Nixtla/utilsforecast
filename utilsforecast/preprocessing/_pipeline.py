@@ -45,9 +45,12 @@ _DUPLICATES_MSG = "Series contain duplicate timestamps. Each (`{id_col}`, `{time
 
 
 def _warn_inferences(
-    freq, id_col, uids, codes, firsts, step, axis, choices, *, unit, tz
+    freq, id_col, uids, codes, inside, firsts, step, axis, choices, *, unit, tz
 ):
-    """Warn about the parts of each serie's grid chosen from its rows."""
+    """Warn about the parts of each serie's grid chosen from its rows.
+
+    Only rows `inside` their serie's start/end count against a choice.
+    """
     off = first_off_anchor(firsts, step, axis, unit=unit, tz=tz)
     if off is not None:
         warnings.warn(
@@ -57,13 +60,13 @@ def _warn_inferences(
             AnchorWarning,
             stacklevel=4,
         )
-    bads = [np.bincount(codes[ch.off], minlength=len(uids)) for ch in choices]
+    bads = [np.bincount(codes[ch.off & inside], minlength=len(uids)) for ch in choices]
     mixed = np.zeros(len(uids), dtype=bool)
     for bad in bads:
         mixed |= bad > 0
     if mixed.any():
         c = int(np.flatnonzero(mixed)[0])
-        n = int(np.count_nonzero(codes == c))
+        n = int(np.count_nonzero((codes == c) & inside))
         if unit is None:
             through = firsts[c]
         else:
@@ -157,8 +160,9 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             f"{_EMPTY_SERIES_MSG}: {names}. Check that their times match freq {freq!r}."
         )
     firsts = grid_times[np.cumsum(counts) - counts]
+    inside = (values >= starts[codes]) & (values <= ends[codes])
     _warn_inferences(
-        freq, id_col, uids, codes, firsts, step, axis, choices, unit=unit, tz=tz
+        freq, id_col, uids, codes, inside, firsts, step, axis, choices, unit=unit, tz=tz
     )
     grid = grid_frame(uids, grid_codes, grid_times, times, id_col, time_col, unit, tz)
     outside = (values[lost] < starts[codes[lost]]) | (values[lost] > ends[codes[lost]])
