@@ -28,7 +28,7 @@ def fill_gaps(
     coarser ones follow the calendar on the wall clock, and their grid also sits
     on the most common time of day, day of the month and position within the
     step (e.g. which weekday for 'W', which month of the quarter for 'QS'); a
-    serie whose rows are all on month ends stays on month ends. Business and
+    serie whose rows are mostly on month ends stays on month ends. Business and
     semi-month frequencies (e.g. 'BMS', 'BQE', 'BYS', 'SMS', 'CBMS') take the
     day of the month from the rule, not from the rows. On a timezone-aware
     column these grids follow the local clock, or UTC for a serie whose rows

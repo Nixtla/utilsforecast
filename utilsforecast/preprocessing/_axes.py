@@ -305,8 +305,8 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
     months, dom, last_day = per_distinct(_month_parts, days)
     m0 = _group_mode(codes, months % step.n, order, k)
     dom = _group_mode(codes, dom, order, k)
-    # month-end mode: every row is on the last day of its month
-    month_end = _group_all(codes, last_day, k)
+    # month-end mode: most rows are on the last day of their month
+    month_end = _group_mode(codes, last_day, order, k)
     return _Months(m0, step.n, dom, month_end, tod, day, step.roll, step.cal)
 
 
