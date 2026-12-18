@@ -39,7 +39,10 @@ def _bound_to_i8(bound, which: str, *, unit: Optional[str], tz) -> int:
             )
         whole_day = _DATE_ONLY.match(bound) is not None
     elif isinstance(bound, (date, np.datetime64)):
-        whole_day = isinstance(bound, date) and not isinstance(bound, datetime)
+        if isinstance(bound, np.datetime64):
+            whole_day = np.datetime_data(bound)[0] == "D"
+        else:
+            whole_day = not isinstance(bound, datetime)
     else:
         raise ValueError(
             f"Time column has a datetime type but `{which}` is {bound!r}. `{which}` "

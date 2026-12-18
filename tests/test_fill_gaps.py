@@ -245,6 +245,14 @@ def test_lost_warning_says_why(backend, times, kw, outside, off_grid):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_messages_show_plain_ids(backend):
+    df = make(backend, [(1, "2024-01-01 12:00"), (1, "2024-01-02"), (1, "2024-01-03")])
+    _, msgs, _ = call(fill_gaps, df, "D" if backend == "pandas" else "1d", {})
+    assert msgs and all("np.int64" not in m for m in msgs)
+    assert any("unique_id=1:" in m for m in msgs)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "extra",
     [{}, {"y": [np.nan, 1.0], "z": [1.0, 2.0]}],

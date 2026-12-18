@@ -8,7 +8,7 @@ import narwhals as nw
 
 from ..compat import DFType
 from ._frames import gather_others
-from ._pipeline import DroppedRowsWarning, build_grid
+from ._pipeline import DroppedRowsWarning, build_grid, plain
 
 
 def fill_gaps(
@@ -105,13 +105,13 @@ def fill_gaps(
             uid, ds = frame.select(id_col, time_col).row(int(outside[0]))
             parts.append(
                 f"{outside.size} input row(s) are outside start/end and were dropped, "
-                f"e.g. ({id_col}={uid!r}, {time_col}={ds})"
+                f"e.g. ({id_col}={plain(uid)!r}, {time_col}={ds})"
             )
         if off_grid.size:
             uid, ds = frame.select(id_col, time_col).row(int(off_grid[0]))
             parts.append(
                 f"{off_grid.size} input row(s) not on the grid of freq {freq!r}, "
-                f"e.g. ({id_col}={uid!r}, {time_col}={ds}). "
+                f"e.g. ({id_col}={plain(uid)!r}, {time_col}={ds}). "
                 "Make sure all your times meet the specified frequency"
             )
         warnings.warn(

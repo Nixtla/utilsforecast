@@ -150,6 +150,15 @@ def _parse_pandas(freq, original) -> Step:
 
 
 def _parse_polars(freq: str) -> Step:
+    if isinstance(freq, pd.offsets.BaseOffset):
+        raise TypeError(
+            f"freq {freq!r} is a pandas offset, which doesn't work with a polars "
+            "frame. Use a polars interval string such as '1d' or '1mo', or an integer."
+        )
+    if not isinstance(freq, str):
+        raise TypeError(
+            f"freq must be a string or an integer, got {type(freq).__name__}."
+        )
     if _POLARS_RE.match(freq) is None:
         raise NotImplementedError(f"freq {freq!r} is not supported by fill_gaps.")
     sign = -1 if freq.startswith("-") else 1

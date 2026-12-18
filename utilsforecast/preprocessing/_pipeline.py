@@ -16,23 +16,43 @@ from ._freq import DAY_NANOS, check_step_fits_unit, parse_freq
 
 
 class GridInferenceWarning(UserWarning):
-    """fill_gaps chose part of a serie's grid from its rows."""
+    """`fill_gaps` or `id_time_grid` chose part of a serie's grid from its rows.
+
+    Parent of `AnchorWarning`, `MixedPhaseWarning` and `ClockWarning`: filter on
+    it to silence all three at once. Clean data emits none of them.
+    """
 
 
 class AnchorWarning(GridInferenceWarning):
-    """A series' first time is off the anchor of the frequency."""
+    """A serie's first grid time is off the anchor of a pandas `freq`.
+
+    For example, `freq='W-SUN'` with rows on Mondays, or `freq='MS'` with rows on
+    month ends. The grid follows the serie's own dates; no rows are dropped.
+    """
 
 
 class MixedPhaseWarning(GridInferenceWarning):
-    """A serie's rows disagree on where its grid sits; it follows most."""
+    """A serie's rows disagree on where its grid sits, so it follows most of them.
+
+    For example, daily rows at 00:00 plus one at 12:00. The grid takes the most
+    common time of day, day of month or position within the step, and the
+    rows off it are dropped and reported by a `DroppedRowsWarning`.
+    """
 
 
 class ClockWarning(GridInferenceWarning):
-    """A serie's grid on a tz-aware column follows UTC, not the local clock."""
+    """A serie on a tz-aware column steps on the UTC clock, not the local one.
+
+    This happens when its rows share a UTC time of day but not a local one, e.g.
+    data stored at 00:00 UTC in a zone with DST.
+    """
 
 
 class DroppedRowsWarning(UserWarning):
-    """Input rows were dropped because they are off the grid or outside start/end."""
+    """Input rows were dropped because they are off the grid or outside `start`/`end`.
+
+    The message gives how many rows were dropped for each reason and an example.
+    """
 
 
 _SILENCE = (
@@ -41,6 +61,13 @@ _SILENCE = (
     "(imported from utilsforecast.preprocessing)."
 )
 _EMPTY_SERIES_MSG = "Some series don't have any times between their start and end"
+
+
+def plain(value):
+    """A numpy scalar as a Python one, so messages show `1`, not `np.int64(1)`."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
 _DUPLICATES_MSG = "Series contain duplicate timestamps. Each (`{id_col}`, `{time_col}`) pair must be unique."
 
 
@@ -55,7 +82,7 @@ def _warn_inferences(
     if off is not None:
         warnings.warn(
             f"Some series don't start on the anchor of freq {freq!r}, "
-            f"e.g. {id_col}={uids.item(off)!r}. Their grid follows their own dates. "
+            f"e.g. {id_col}={plain(uids.item(off))!r}. Their grid follows their own dates. "
             + _SILENCE.format("AnchorWarning"),
             AnchorWarning,
             stacklevel=4,
@@ -80,7 +107,7 @@ def _warn_inferences(
         ]
         warnings.warn(
             f"The rows of {mixed.sum()} series disagree on where their grid sits, "
-            f"e.g. {id_col}={uids.item(c)!r}: {', '.join(parts)}. Each serie's grid "
+            f"e.g. {id_col}={plain(uids.item(c))!r}: {', '.join(parts)}. Each serie's grid "
             "follows most of its rows. " + _SILENCE.format("MixedPhaseWarning"),
             MixedPhaseWarning,
             stacklevel=4,
@@ -90,7 +117,7 @@ def _warn_inferences(
         warnings.warn(
             f"The grid of {use_utc.sum()} series follows the UTC clock, not the local "
             f"one ({tz}), "
-            f"e.g. {id_col}={uids.item(int(np.flatnonzero(use_utc)[0]))!r}: their "
+            f"e.g. {id_col}={plain(uids.item(int(np.flatnonzero(use_utc)[0])))!r}: their "
             "rows share a UTC time of day but not a local one. "
             + _SILENCE.format("ClockWarning"),
             ClockWarning,
@@ -147,7 +174,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     if skipped is not None:
         at = pd.Timestamp(grid_times[skipped], unit=unit, tz="UTC").tz_convert(tz)
         raise ValueError(
-            f"Series {uids.item(int(grid_codes[skipped]))!r}: the business-hour window "
+            f"Series {plain(uids.item(int(grid_codes[skipped])))!r}: the business-hour window "
             f"contains a time the clock skips at a DST change ({at})."
         )
     src, lost, dup = place(axis, codes, values, k_lo, counts, grid_times)
@@ -155,7 +182,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
         raise ValueError(_DUPLICATES_MSG.format(id_col=id_col, time_col=time_col))
     empty = np.flatnonzero(counts == 0)
     if empty.size:
-        names = [uids.item(int(i)) for i in empty[:10]]
+        names = [plain(uids.item(int(i))) for i in empty[:10]]
         raise ValueError(
             f"{_EMPTY_SERIES_MSG}: {names}. Check that their times match freq {freq!r}."
         )

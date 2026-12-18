@@ -361,6 +361,8 @@ CASES = [
          [("a", "2024-01-01 09:00", 0.0), ("a", "2024-01-02 09:00", 1.0), ("a", "2024-01-03 09:00", None)], id="date_object_end_whole_day"),
     case([("a", "2024-01-02"), ("a", "2024-01-04")], ("D", "1d"), {"end": np.datetime64("2024-01-06")}, None,
          [("a", "2024-01-02", 0.0), ("a", "2024-01-03", None), ("a", "2024-01-04", 1.0), ("a", "2024-01-05", None), ("a", "2024-01-06", None)], id="numpy_datetime_end"),
+    case([("a", "2024-01-01 09:00"), ("a", "2024-01-02 09:00")], ("D", "1d"), {"end": np.datetime64("2024-01-03")}, None,
+         [("a", "2024-01-01 09:00", 0.0), ("a", "2024-01-02 09:00", 1.0), ("a", "2024-01-03 09:00", None)], id="numpy_day_end_whole_day"),
     case([("a", "2024-01-01T00:00:00.000000"), ("a", "2024-01-01T00:00:00.000003")], ("us", "1us"), {"start": "2024-01-01T00:00:00.0000005"}, None,
          [("a", "2024-01-01T00:00:00.000001", None), ("a", "2024-01-01T00:00:00.000002", None), ("a", "2024-01-01T00:00:00.000003", 1.0)], id="sub_unit_start_rounds_up", unit="us"),
     case([("a", "2024-01-01T00:00:00.000000"), ("a", "2024-01-01T00:00:00.000003")], ("us", "1us"), {"end": "2024-01-01T00:00:00.0000025"}, None,
@@ -564,6 +566,8 @@ ERRORS = [
     err(INTS, ("D", "1d"), {}, ValueError, "Time column contains integers but the specified frequency is not an integer", id="str_freq_int_col"),
     err(DAILY, (1, 1), {}, ValueError, "Time column contains timestamps but the specified frequency is an integer", id="int_freq_datetime_col"),
     err(DAILY, (None, "D"), {}, ValueError, "valid polars offset", id="pandas_freq_on_polars"),
+    err(DAILY, (None, pd.offsets.Day()), {}, TypeError, "is a pandas offset, which doesn't work with a polars frame", id="pandas_offset_on_polars"),
+    err(DAILY, (None, timedelta(days=1)), {}, TypeError, "freq must be a string or an integer, got timedelta", id="timedelta_freq_on_polars"),
     # polars has no seconds unit
     err(DAILY, ("1500ms", None), {}, ValueError, "freq step 1500ms is finer than the 's' resolution", id="step_finer_than_unit", unit="s"),
     err(DAILY, (None, "36h"), {}, ValueError, "isn't a whole number of days", id="date_col_sub_day_freq", dtype="date"),
