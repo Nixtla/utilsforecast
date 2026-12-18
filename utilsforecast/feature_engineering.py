@@ -9,6 +9,7 @@ from typing import Callable, List, Optional, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from packaging.version import Version
 
 import utilsforecast.processing as ufp
 
@@ -345,6 +346,16 @@ def time_features(
     return transformed, future
 
 
+# polars >= 1.18 doesn't guarantee left order by default; the option is new in 1.17
+_POLARS_MAINTAIN_ORDER = pl is not None and Version(pl.__version__) >= Version("1.17.0")
+
+
+def _left_join(df: DFType, features: DFType, keys: List[str]) -> DFType:
+    if isinstance(df, pl_DataFrame) and _POLARS_MAINTAIN_ORDER:
+        return df.join(features, on=keys, how="left", maintain_order="left")
+    return ufp.join(df, features, on=keys, how="left")
+
+
 def future_exog_to_historic(
     df: DFType,
     freq: Union[str, int],
@@ -374,14 +385,21 @@ def future_exog_to_historic(
     """
     if h == 0:
         return df, type(df)({})
-    new_feats = ufp.copy_if_pandas(df[[id_col, time_col, *features]])
+    keys: List[str] = [id_col, time_col]
+    new_feats = ufp.copy_if_pandas(df[[*keys, *features]])
     new_feats = ufp.assign_columns(
         new_feats,
         time_col,
         ufp.offset_times(new_feats[time_col], freq=freq, n=h),
     )
     df = ufp.drop_columns(df, features)
-    df = ufp.join(df, new_feats, on=[id_col, time_col], how="left")
+    if isinstance(df, pd.DataFrame):
+        # merge drops the index; a left merge on unique keys keeps row order
+        index = df.index
+        df = df.merge(new_feats, on=keys, how="left")
+        df.index = index
+    else:
+        df = _left_join(df, new_feats, keys)
     times_by_id = ufp.group_by_agg(df, id_col, {time_col: "max"}, maintain_order=True)
     times_by_id = ufp.sort(times_by_id, id_col)
     future = ufp.make_future_dataframe(
@@ -392,8 +410,16 @@ def future_exog_to_historic(
         id_col=id_col,
         time_col=time_col,
     )
-    future = ufp.join(future, new_feats, on=[id_col, time_col], how="left")
+    future = _left_join(future, new_feats, keys)
     return df, future
+
+
+def _update_features(df: DataFrame, features: DataFrame) -> DataFrame:
+    if isinstance(df, pd.DataFrame):
+        df = ufp.copy_if_pandas(df)
+        df[features.columns] = features
+        return df
+    return df.with_columns(features)
 
 
 def pipeline(
@@ -411,6 +437,9 @@ def pipeline(
             for the exogenous regressors.
         features (list of callable): List of features to compute. Must take only
             df, freq, h, id_col and time_col (other arguments must be fixed).
+            If h > 0, later transforms replace earlier feature columns with
+            the same name. If h = 0, the first transform's output is the base and later
+            transforms only add columns not already in df.
         freq (str or int): Frequency of the data. Must be a valid pandas or
             polars offset alias, or an integer.
         h (int, optional): Forecast horizon. Defaults to 0.
@@ -430,15 +459,17 @@ def pipeline(
         f_transformed, f_future = f(
             df=df, freq=freq, h=h, id_col=id_col, time_col=time_col
         )
-        if transformed is None:
+        if transformed is None or future is None:
             transformed = f_transformed
             future = f_future
-        elif h == 0:
+            continue
+        if h == 0:
             # the future dataframe is empty, so the features are the new columns
             feat_cols = [c for c in f_transformed.columns if c not in df.columns]
-            transformed = ufp.horizontal_concat([transformed, f_transformed[feat_cols]])
         else:
             feat_cols = [c for c in f_future.columns if c not in (id_col, time_col)]
-            transformed = ufp.horizontal_concat([transformed, f_transformed[feat_cols]])
-            future = ufp.horizontal_concat([future, f_future[feat_cols]])
+        if feat_cols:
+            transformed = _update_features(transformed, f_transformed[feat_cols])
+            if h != 0:
+                future = _update_features(future, f_future[feat_cols])
     return transformed, future
