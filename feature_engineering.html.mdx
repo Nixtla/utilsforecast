@@ -126,7 +126,7 @@ Compute several features for training and forecasting
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Dataframe with ids, times and values for the exogenous regressors. | *required*
-`features` | <code>list of callable</code> | List of features to compute. Must take only df, freq, h, id_col and time_col (other arguments must be fixed). | *required*
+`features` | <code>list of callable</code> | List of features to compute. Must take only df, freq, h, id_col and time_col (other arguments must be fixed). If h > 0, later transforms replace earlier feature columns with the same name. If h = 0, the first transform's output is the base and later transforms only add columns not already in df. | *required*
 `freq` | <code>[str](#str) or [int](#int)</code> | Frequency of the data. Must be a valid pandas or polars offset alias, or an integer. | *required*
 `h` | <code>[int](#int)</code> | Forecast horizon. Defaults to 0. | <code>0</code>
 `id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
