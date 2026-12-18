@@ -29,15 +29,16 @@ def fill_gaps(
     on the most common time of day, day of the month and position within the
     step (e.g. which weekday for 'W', which month of the quarter for 'QS'); a
     serie stays on month ends when that places more of its rows than its most
-    common day of the month. Business and semi-month frequencies (e.g. 'BMS',
-    'BQE', 'BYS', 'SMS', 'CBMS') take the day of the month from the rule, not
-    from the rows. On a timezone-aware column these grids follow the local
-    clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
-    local one. A serie whose rows never cross a DST change fits both clocks and
-    uses the local one, so its filled rows can differ from a longer serie's that
-    uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move the
-    grid. A serie that doesn't start on it warns with an `AnchorWarning`. Input
-    rows that aren't on the grid are dropped with a `DroppedRowsWarning`.
+    common day of the month, or as many with a month-end freq such as 'ME' or
+    'QE'. Business and semi-month frequencies (e.g. 'BMS', 'BQE', 'BYS', 'SMS',
+    'CBMS') take the day of the month from the rule, not from the rows. On a
+    timezone-aware column these grids follow the local clock, or UTC for a serie
+    whose rows agree on a UTC time of day but not on a local one. A serie whose
+    rows never cross a DST change fits both clocks and uses the local one, so
+    its filled rows can differ from a longer serie's that uses UTC. The anchor
+    in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move the grid. A serie that
+    doesn't start on it warns with an `AnchorWarning`. Input rows that aren't on
+    the grid are dropped with a `DroppedRowsWarning`.
 
     Args:
         df (pandas or polars DataFrame): Input data

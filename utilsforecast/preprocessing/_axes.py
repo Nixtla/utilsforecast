@@ -324,10 +324,14 @@ def _calendar(step: Step, codes, wall, order, day, split, tod=None):
     months, dom_row, last_day = per_distinct(_month_parts, days)
     m0 = vote("month within the step", months % step.n)
     dom = _group_mode(codes, dom_row, order, k)
-    # month ends only if that grid places more rows than the day of the month (clamped)
+    # month ends if that grid places more rows than the day of the month (clamped);
+    # a tie goes to the freq's anchor: month ends for ME/QE/YE, else the day
     on_dom = (dom_row == dom[codes]) | (last_day & (dom_row < dom[codes]))
     n_last = np.bincount(codes[last_day], minlength=k)
-    month_end = n_last > np.bincount(codes[on_dom], minlength=k)
+    n_dom = np.bincount(codes[on_dom], minlength=k)
+    month_end = (
+        n_last >= n_dom if isinstance(step.anchor, _MONTH_ENDS) else n_last > n_dom
+    )
     if step.roll is None:
         # business freqs take the day from the rule: no choice to report
         def day_of(c):

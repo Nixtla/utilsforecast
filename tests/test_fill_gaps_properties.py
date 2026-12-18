@@ -22,7 +22,8 @@ FREQS = [
     ("D", "1d", pd.Timedelta("1D")),
     ("W", "1w", pd.Timedelta("7D")),
     ("MS", "1mo", pd.Timedelta("30D")),
-    ("ME", "1mo", pd.Timedelta("30D")),
+    # polars has no month-end anchor: its month-end/day-N ties go to the day (MS-like)
+    ("ME", None, pd.Timedelta("30D")),
     ("SMS", None, pd.Timedelta("15D")),
     ("B", None, pd.Timedelta("1D")),
     ("bh", None, pd.Timedelta("4h")),  # 4h/4 keeps rows on whole hours
@@ -30,7 +31,7 @@ FREQS = [
     ("BME", None, pd.Timedelta("30D")),
     ("h", "1h", pd.Timedelta("1h")),
     ("90min", "90m", pd.Timedelta("90min")),
-    ("2YE", "2y", pd.Timedelta("730D")),
+    ("2YE", None, pd.Timedelta("730D")),
     ("3YS", "3y", pd.Timedelta("1095D")),
     ("20D", "20d", pd.Timedelta("20D")),
     ("30s", "30s", pd.Timedelta("30s")),
