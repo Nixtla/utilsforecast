@@ -70,8 +70,6 @@ def _business_hour(offset, n: int, original) -> Step:
 
     if len(offset.start) > 1:
         raise unsupported("it has several business-hour windows")
-    if offset.offset:
-        raise unsupported("it has an offset")
     open_, close = (
         (t.hour * 3600 + t.minute * 60 + t.second) * 10**9 + t.microsecond * 1000
         for t in (offset.start[0], offset.end[0])
@@ -86,6 +84,11 @@ def _business_hour(offset, n: int, original) -> Step:
 def _parse_pandas(freq, original) -> Step:
     offset = to_offset(freq)
     n = _positive(offset.n, original)
+    # only the business day/hour/month offsets have one, and it's a zero timedelta if unset
+    if getattr(offset, "offset", None):
+        raise NotImplementedError(
+            f"freq {original!r} has an offset, which fill_gaps doesn't support."
+        )
     # Day is a Tick subclass in some pandas versions, so check it first
     if isinstance(offset, _O.Day):
         return Step("day", n)
@@ -98,10 +101,6 @@ def _parse_pandas(freq, original) -> Step:
         return _business_hour(offset, n, original)
     # CustomBusinessDay subclasses BusinessDay; its calendar carries holidays and weekmask
     if isinstance(offset, _O.BusinessDay):
-        if offset.offset:
-            raise NotImplementedError(
-                f"freq {original!r} has an offset, which fill_gaps doesn't support."
-            )
         return Step(
             "bday",
             n,
@@ -126,10 +125,6 @@ def _parse_pandas(freq, original) -> Step:
     )
     end = (_O.BusinessMonthEnd, _O.BQuarterEnd, _O.BYearEnd, _O.CustomBusinessMonthEnd)
     if isinstance(offset, begin + end):
-        if getattr(offset, "offset", None):
-            raise NotImplementedError(
-                f"freq {original!r} has an offset, which fill_gaps doesn't support."
-            )
         months = 3 if isinstance(offset, (_O.BQuarterBegin, _O.BQuarterEnd)) else 1
         if isinstance(offset, (_O.BYearBegin, _O.BYearEnd)):
             months = 12
