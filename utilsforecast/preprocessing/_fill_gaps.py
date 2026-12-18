@@ -24,12 +24,14 @@ def fill_gaps(
     Each serie's grid steps by `freq` in both directions and sits where most of
     its rows are, ties going to the earliest row. Bounds only limit the range,
     they never shift the grid. Hourly and finer frequencies are fixed durations,
-    except business hours ('bh'). Daily and coarser ones follow the calendar on
-    the wall clock, and their grid also sits on the most common time of day, day
-    of the month and position within the step (e.g. which weekday for 'W', which
-    month of the quarter for 'QS'); a serie whose rows are all on month ends
-    stays on month ends. On a timezone-aware column these grids follow the local
-    clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
+    except business hours ('bh'), which always follow the local clock. Daily and
+    coarser ones follow the calendar on the wall clock, and their grid also sits
+    on the most common time of day, day of the month and position within the step
+    (e.g. which weekday for 'W', which month of the quarter for 'QS'); a serie
+    whose rows are all on month ends stays on month ends. Frequencies that fix
+    the day of the month themselves ('BMS', 'BME', 'SMS', 'SME', 'CBMS', 'CBME')
+    don't take it from the rows. On a timezone-aware column these grids follow
+    the local clock, or UTC for a serie whose rows agree on a UTC time of day but not on a
     local one. A serie whose rows never cross a DST change fits both clocks and
     uses the local one, so its filled rows can differ from a longer serie's that
     uses UTC. The anchor in `freq` (e.g. the 'SUN' in 'W-SUN') doesn't move
@@ -75,7 +77,8 @@ def fill_gaps(
         ValueError: If the inputs are invalid, there are duplicate (id, time) pairs or
             a serie has no times between its start and end, or, with business hours
             ('bh'), a grid time falls in a time the clock skips at a DST change.
-        NotImplementedError: If `freq` isn't supported.
+        NotImplementedError: If `freq` isn't supported, or, with business hours
+            ('bh'), a serie's rows aren't on whole hours from the opening.
     """
     frame, grid, src, lost = build_grid(df, freq, start, end, id_col, time_col)
     if grid is None:

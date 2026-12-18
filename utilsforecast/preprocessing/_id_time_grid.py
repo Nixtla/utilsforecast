@@ -40,8 +40,10 @@ def id_time_grid(
 
     Raises:
         ValueError: If the inputs are invalid, there are duplicate (id, time) pairs or
-            a serie has no times between its start and end.
-        NotImplementedError: If `freq` isn't supported.
+            a serie has no times between its start and end, or, with business hours
+            ('bh'), a grid time falls in a time the clock skips at a DST change.
+        NotImplementedError: If `freq` isn't supported, or, with business hours
+            ('bh'), a serie's rows aren't on whole hours from the opening.
     """
     frame, grid, _, _ = build_grid(df, freq, start, end, id_col, time_col)
     if grid is None:
