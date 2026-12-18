@@ -8,11 +8,10 @@ import pytest
 
 from utilsforecast.preprocessing import DroppedRowsWarning, fill_gaps, id_time_grid
 
-# out: business hours, which raise for rows off whole hours (starts are random), and
-# month ends (ME, QE-*): the stray row means not all rows are on month ends, so the
-# grid takes the most common day of the month instead
+# out: business hours, which raise for rows off whole hours (starts are random)
 FREQS = [
-    "D", "3D", "W-SUN", "2W-MON", "MS", "2MS", "QS", "YS", "SMS", "SME",
+    "D", "3D", "W-SUN", "2W-MON", "MS", "2MS", "QS", "YS", "ME", "2ME", "QE",
+    "QE-NOV", "SMS", "SME",
     "B", "2B", "BMS", "BME", "BQS", "h", "30min", "90min", "15s", "CBD",
 ]  # fmt: skip
 N = 15
