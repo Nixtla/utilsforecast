@@ -13,7 +13,10 @@ from fill_gaps_cases import BACKENDS, CASES, DTYPES, ERRORS, make, norm, to_rows
 
 from utilsforecast.preprocessing import (
     AnchorWarning,
+    ClockWarning,
     DroppedRowsWarning,
+    GridInferenceWarning,
+    MixedPhaseWarning,
     fill_gaps,
     id_time_grid,
 )
@@ -52,17 +55,29 @@ def dtypes(df, cols=("unique_id", "ds")):
     return [df[c].dtype for c in cols]
 
 
-def check_warnings(msgs, cats, backend, freq, anchor, lost):
-    """At most one anchor and one lost-row warning, and nothing else.
+def check_warnings(msgs, cats, backend, freq, c, lost):
+    """At most one warning of each class, and nothing else.
 
-    `anchor` is the series the anchor warning must name (pandas only); `lost` the
-    `(id, time)` of the input rows missing from the output.
+    `c["anchor"]` is the series the anchor warning must name (pandas only),
+    `c["mixed"]` / `c["clock"]` the series the inference warnings must name (both
+    backends; None: no warning) and `lost` the `(id, time)` of the input rows
+    missing from the output.
     """
-    anchors = [m for m in msgs if "anchor" in m]
-    losts = [m for m in msgs if "lost" in m]
-    assert len(anchors) + len(losts) == len(msgs), msgs
-    for m, c in zip(msgs, cats):
-        assert c is (AnchorWarning if m in anchors else DroppedRowsWarning), m
+    anchor = c["anchor"]
+    assert len(set(cats)) == len(cats), msgs
+    for cat in (MixedPhaseWarning, ClockWarning):
+        found = [m for m, k in zip(msgs, cats) if k is cat]
+        uid = c[{MixedPhaseWarning: "mixed", ClockWarning: "clock"}[cat]]
+        if uid is None:
+            assert not found, found
+        else:
+            (msg,) = found
+            assert f"unique_id={uid!r}" in msg and f"category={cat.__name__}" in msg
+    anchors = [m for m, k in zip(msgs, cats) if k is AnchorWarning]
+    losts = [m for m, k in zip(msgs, cats) if k is DroppedRowsWarning]
+    assert len(anchors) + len(losts) + (c["mixed"] is not None) + (
+        c["clock"] is not None
+    ) == len(msgs), msgs
     if anchor is None or backend == "polars":
         assert not anchors
     else:
@@ -99,13 +114,13 @@ def test_case(backend, c):
     assert dtypes(res) == dtypes(df)
     if backend == "pandas":
         assert res.index.equals(pd.RangeIndex(len(res)))
-    check_warnings(msgs, cats, backend, freq, c["anchor"], lost)
+    check_warnings(msgs, cats, backend, freq, c, lost)
 
     grid, msgs, cats = call(id_time_grid, df, freq, c["kw"])
     assert to_rows(grid) == [(u, d) for u, d, _ in expected]
     assert list(grid.columns) == ["unique_id", "ds"]
     assert dtypes(grid) == dtypes(df)
-    check_warnings(msgs, cats, backend, freq, c["anchor"], lost=[])
+    check_warnings(msgs, cats, backend, freq, c, lost=[])
 
 
 @pytest.mark.parametrize("backend,c", per_backend(ERRORS))
@@ -223,8 +238,8 @@ def test_categorical_ids_keep_dtype_and_drop_unobserved(backend):
 def test_lost_warning_says_why(backend, times, kw, outside, off_grid):
     freq = "D" if backend == "pandas" else "1d"
     df = make(backend, [("a", t) for t in times])
-    _, msgs, _cats = call(fill_gaps, df, freq, kw)
-    (msg,) = msgs
+    _, msgs, cats = call(fill_gaps, df, freq, kw)
+    (msg,) = [m for m, c in zip(msgs, cats) if c is DroppedRowsWarning]
     assert ("outside start/end" in msg) is outside
     assert (f"not on the grid of freq {freq!r}" in msg) is off_grid
 
@@ -239,8 +254,8 @@ def test_lost_warning_checks_rows_not_values(backend, extra):
     ds = pd.to_datetime(["2024-01-01 05:00", "2024-01-02 00:00"])
     df = pd.DataFrame({"unique_id": "a", "ds": ds, **extra})
     df = df if backend == "pandas" else pl.from_pandas(df)
-    _, msgs, _cats = call(fill_gaps, df, "D" if backend == "pandas" else "1d", {})
-    (msg,) = msgs
+    _, msgs, cats = call(fill_gaps, df, "D" if backend == "pandas" else "1d", {})
+    (msg,) = [m for m, c in zip(msgs, cats) if c is DroppedRowsWarning]
     assert "1 input row(s)" in msg and "ds=2024-01-02 00:00:00" in msg
 
 
@@ -248,6 +263,7 @@ def test_lost_warning_checks_rows_not_values(backend, extra):
 def test_warning_classes_filter_independently(backend):
     pandas = backend == "pandas"
     # W-SUN grid on Mondays is off its anchor; the Tuesday-noon row is off the grid
+    # and disagrees with the others on the weekday and time of day
     rows = [("a", "2024-01-01"), ("a", "2024-01-08"), ("a", "2024-01-09 12:00")]
     df = make(backend, rows)
     freq = "W-SUN" if pandas else "1w"
@@ -260,20 +276,25 @@ def test_warning_classes_filter_independently(backend):
             fill_gaps(df, freq=freq)
         return {w.category for w in rec}
 
-    both = {AnchorWarning, DroppedRowsWarning} if pandas else {DroppedRowsWarning}
-    assert cats() == both
-    assert cats(AnchorWarning) == {DroppedRowsWarning}
-    assert cats(DroppedRowsWarning) == both - {DroppedRowsWarning}
+    every = {MixedPhaseWarning, DroppedRowsWarning} | (
+        {AnchorWarning} if pandas else set()
+    )
+    assert cats() == every
+    for cat in every:
+        assert cats(cat) == every - {cat}
+    # the base class silences every inference warning, not the dropped rows
+    assert cats(GridInferenceWarning) == {DroppedRowsWarning}
 
 
 @pytest.mark.parametrize("fn", FNS)
 def test_warnings_point_at_the_caller(fn):
     # pandas W-SUN on Mondays: the anchor warning; the noon row is off the grid
+    # (dropped) and disagrees with the others (mixed phase)
     rows = [("a", "2024-01-01"), ("a", "2024-01-08"), ("a", "2024-01-09 12:00")]
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         FNS[fn](make("pandas", rows), freq="W-SUN")
-    assert len(rec) == (2 if fn == "fill_gaps" else 1)
+    assert len(rec) == (3 if fn == "fill_gaps" else 2)
     assert all(w.filename == __file__ for w in rec)
 
 

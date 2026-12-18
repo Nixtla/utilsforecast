@@ -15,14 +15,31 @@ from ._frames import grid_frame, series_codes, time_to_i8
 from ._freq import DAY_NANOS, check_step_fits_unit, parse_freq
 
 
-class AnchorWarning(UserWarning):
+class GridInferenceWarning(UserWarning):
+    """fill_gaps chose part of a serie's grid from its rows."""
+
+
+class AnchorWarning(GridInferenceWarning):
     """A series' first time is off the anchor of the frequency."""
+
+
+class MixedPhaseWarning(GridInferenceWarning):
+    """A serie's rows disagree on where its grid sits; it follows most."""
+
+
+class ClockWarning(GridInferenceWarning):
+    """A serie's grid on a tz-aware column follows UTC, not the local clock."""
 
 
 class DroppedRowsWarning(UserWarning):
     """Input rows were dropped because they are off the grid or outside start/end."""
 
 
+_SILENCE = (
+    "To silence this warning use "
+    "warnings.filterwarnings('ignore', category={}) "
+    "(imported from utilsforecast.preprocessing)."
+)
 _EMPTY_SERIES_MSG = "Some series don't have any times between their start and end"
 _DUPLICATES_MSG = "Series contain duplicate timestamps. Each (`{id_col}`, `{time_col}`) pair must be unique."
 
@@ -69,7 +86,7 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
     )
     if unit is None:
         check_int_bounds(times, start, end, starts, ends)
-    axis = make_axis(codes, values, first, step, unit=unit, tz=tz)
+    axis, split = make_axis(codes, values, first, step, unit=unit, tz=tz)
     k_lo, k_hi = k_range(axis, starts, ends)
     grid_codes, grid_k, grid_times, counts = expand(axis, k_lo, k_hi)
     skipped = first_skipped(axis, grid_codes, grid_k, grid_times)
@@ -88,17 +105,49 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
         raise ValueError(
             f"{_EMPTY_SERIES_MSG}: {names}. Check that their times match freq {freq!r}."
         )
-    off = first_off_anchor(
-        grid_times[np.cumsum(counts) - counts], step, unit=unit, tz=tz
-    )
+    firsts = grid_times[np.cumsum(counts) - counts]
+    off = first_off_anchor(firsts, step, unit=unit, tz=tz)
     if off is not None:
         warnings.warn(
             f"Some series don't start on the anchor of freq {freq!r}, "
             f"e.g. {id_col}={uids.item(off)!r}. Their grid follows their own dates. "
-            "To silence this warning use "
-            "warnings.filterwarnings('ignore', category=AnchorWarning) "
-            "(imported from utilsforecast.preprocessing).",
+            + _SILENCE.format("AnchorWarning"),
             AnchorWarning,
+            stacklevel=3,
+        )
+    mixed = np.zeros(len(uids), dtype=bool)
+    for _, bad, _ in split:
+        mixed |= bad > 0
+    if mixed.any():
+        c = int(np.flatnonzero(mixed)[0])
+        n = int(np.count_nonzero(codes == c))
+        if unit is None:
+            through = firsts[c]
+        else:
+            through = pd.Timestamp(firsts[c], unit=unit, tz="UTC" if tz else None)
+            through = through.tz_convert(tz) if tz else through
+        parts = [
+            f"{decision} (chose {show(c) if show else f'the grid through {through}'}; "
+            f"{bad[c]} of {n} rows disagree)"
+            for decision, bad, show in split
+            if bad[c]
+        ]
+        warnings.warn(
+            f"The rows of {mixed.sum()} series disagree on where their grid sits, "
+            f"e.g. {id_col}={uids.item(c)!r}: {', '.join(parts)}. Each serie's grid "
+            "follows most of its rows. " + _SILENCE.format("MixedPhaseWarning"),
+            MixedPhaseWarning,
+            stacklevel=3,
+        )
+    use_utc = getattr(axis, "use_utc", None)  # only on a timezone-aware column
+    if use_utc is not None and use_utc.any():
+        warnings.warn(
+            f"The grid of {use_utc.sum()} series follows the UTC clock, not the local "
+            f"one ({tz}), "
+            f"e.g. {id_col}={uids.item(int(np.flatnonzero(use_utc)[0]))!r}: their "
+            "rows share a UTC time of day but not a local one. "
+            + _SILENCE.format("ClockWarning"),
+            ClockWarning,
             stacklevel=3,
         )
     grid = grid_frame(uids, grid_codes, grid_times, times, id_col, time_col, unit, tz)

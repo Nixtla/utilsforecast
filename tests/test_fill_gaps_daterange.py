@@ -6,7 +6,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from utilsforecast.preprocessing import DroppedRowsWarning, fill_gaps, id_time_grid
+from utilsforecast.preprocessing import (
+    DroppedRowsWarning,
+    GridInferenceWarning,
+    MixedPhaseWarning,
+    fill_gaps,
+    id_time_grid,
+)
 
 # out: business hours, which raise for rows off whole hours (starts are random)
 FREQS = [
@@ -62,6 +68,8 @@ def test_grid_is_date_range(freq, tz, seed):
         out = fill_gaps(df, freq, start="per_serie", end="per_serie")
     lost = [str(w.message) for w in rec if w.category is DroppedRowsWarning]
     assert len(lost) == 1
+    # the stray disagrees with the other rows: the grid was chosen by majority
+    assert [w.category for w in rec].count(MixedPhaseWarning) == 1
     assert "1 input row(s) not on the grid" in lost[0]
     assert "outside start/end" not in lost[0]
 
@@ -70,6 +78,12 @@ def test_grid_is_date_range(freq, tz, seed):
     got = out.set_index("ds").loc[on_grid["ds"], "y"]
     np.testing.assert_array_equal(got.to_numpy(), on_grid["y"].to_numpy())
     assert out["y"].notna().sum() == len(on_grid)
+
+    # without the stray every row agrees: no inference warning (nor anything else)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", GridInferenceWarning)
+        warnings.simplefilter("error", DroppedRowsWarning)
+        fill_gaps(on_grid, freq, start="per_serie", end="per_serie")
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

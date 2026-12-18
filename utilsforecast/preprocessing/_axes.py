@@ -63,6 +63,16 @@ def _group_mode(
     return uniq[pair_value[best][head]]
 
 
+def _disagree(codes, values, mode, k) -> np.ndarray:
+    """Rows of each series whose value isn't its `mode`."""
+    return np.bincount(codes[values != mode[codes]], minlength=k)
+
+
+def _clock(tod, day) -> str:
+    """A time of day (in units, `day` units a day) as HH:MM:SS."""
+    return str(pd.Timedelta(int(tod) * (DAY_NANOS // day))).removeprefix("0 days ")
+
+
 def _month_start_day(months: np.ndarray) -> np.ndarray:
     """Days since epoch of the 1st of each month (months since epoch)."""
     return months.astype("M8[M]").astype("M8[D]").astype(np.int64)
@@ -257,14 +267,22 @@ class _Zoned:
         return out
 
 
-def _calendar(step: Step, codes, wall, order, day, tod=None):
+def _calendar(step: Step, codes, wall, order, day, split, tod=None):
     """Axis of a day-or-coarser step on one wall clock.
 
     `wall` is each row's wall time and `order` a key sorting a series' rows in
     time. Each series sits where most of its rows are: time of day, day of the
-    month and position within the step (ties go to the earliest row).
+    month and position within the step (ties go to the earliest row). Each
+    choice goes to `split`, see `make_axis`.
     """
     k = int(codes.max()) + 1
+
+    def vote(decision, values, show=None):
+        mode = _group_mode(codes, values, order, k)
+        shown = show and (lambda c: show(mode[c]))
+        split.append((decision, _disagree(codes, values, mode, k), shown))
+        return mode
+
     if step.kind == "bhour":
         assert step.window is not None
         open_, close = (w // (DAY_NANOS // day) for w in step.window)
@@ -278,13 +296,13 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
         slots = per_distinct(
             lambda t: _bhour_slots(t, open_, hours, step.cal, day), wall
         )
-        h0 = _group_mode(codes, slots % step.n, order, k)
+        h0 = vote("business hour within the step", slots % step.n)
         return _BHours(h0, step.n, open_, hours, step.cal, day)
     if tod is None:
-        tod = _group_mode(codes, wall % day, order, k)
+        tod = vote("time of day", wall % day, lambda v: _clock(v, day))
     days = wall // day
     if step.kind == "day":
-        r = _group_mode(codes, days % step.n, order, k)
+        r = vote("weekday" if step.n % 7 == 0 else "day within the step", days % step.n)
         return _Even(r * day + tod, step.n * day)
     if step.kind == "bday":
         # count from the first business day on or after the epoch; a row on a
@@ -293,27 +311,37 @@ def _calendar(step: Step, codes, wall, order, day, tod=None):
         x = per_distinct(
             lambda d: np.busday_count(e, d.astype("M8[D]"), busdaycal=step.cal), days
         )
-        r = _group_mode(codes, x % step.n, order, k)
+        r = vote("business day within the step", x % step.n)
         return _BDays(
             np.busday_offset(e, r, busdaycal=step.cal), step.n, tod, day, step.cal
         )
     if step.kind == "semimonth":
         h = per_distinct(lambda d: _half_month(d, step.dom, step.end), days)
-        h0 = _group_mode(codes, h % step.n, order, k)
+        h0 = vote("half month within the step", h % step.n)
         return _SemiMonths(h0, step.n, step.dom, step.end, tod, day)
     # month residue and day of month are each the per-series mode, chosen independently
     months, dom_row, last_day = per_distinct(_month_parts, days)
-    m0 = _group_mode(codes, months % step.n, order, k)
+    m0 = vote("month within the step", months % step.n)
     dom = _group_mode(codes, dom_row, order, k)
     # month ends only if that grid places more rows than the day of the month (clamped)
     on_dom = (dom_row == dom[codes]) | (last_day & (dom_row < dom[codes]))
-    month_end = np.bincount(codes[last_day], minlength=k) > np.bincount(
-        codes[on_dom], minlength=k
-    )
+    n_last = np.bincount(codes[last_day], minlength=k)
+    month_end = n_last > np.bincount(codes[on_dom], minlength=k)
+    if step.roll is None:
+        # business freqs take the day from the rule: no choice to report
+        def day_of(c):
+            return "month ends" if month_end[c] else f"day {dom[c]}"
+
+        n = np.bincount(codes, minlength=k)
+        split.append(
+            ("month end or day of the month", np.minimum(n_last, n - n_last), day_of)
+        )
+        off_dom = np.bincount(codes[~on_dom], minlength=k)
+        split.append(("day of the month", np.where(month_end, 0, off_dom), day_of))
     return _Months(m0, step.n, dom, month_end, tod, day, step.roll, step.cal)
 
 
-def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
+def _zoned(step: Step, codes, utc, first, unit, tz, split) -> _Zoned:
     """Calendar axis on a tz-aware column: pick each series' clock (spec D5)."""
     k = first.size
     day = DAY_NANOS // UNIT_NANOS[unit]
@@ -344,8 +372,12 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
         use_utc = ~rule1 & _group_all(codes, utc % day == first_utc_tod[codes], k)
     wall = np.where(use_utc[codes], utc, local) if use_utc.any() else local
     series_tod = np.where(use_utc, first_utc_tod, mode)
+    if step.kind != "bhour":  # business hours don't take a time of day
+        # a UTC series' rows all agree; DST-shifted rows don't disagree
+        off_tod = np.where(use_utc, 0, np.bincount(codes[odd[~moved]], minlength=k))
+        split.append(("time of day", off_tod, lambda c: _clock(series_tod[c], day)))
     axis = _Zoned(
-        _calendar(step, codes, wall, utc, day, series_tod),
+        _calendar(step, codes, wall, utc, day, split, series_tod),
         use_utc,
         unit,
         tz,
@@ -366,17 +398,22 @@ def _zoned(step: Step, codes, utc, first, unit, tz) -> _Zoned:
 
 
 def make_axis(codes, times, first, step: Step, *, unit: Optional[str], tz):
-    """The grid of every series, from its rows. `first` is each series' earliest time."""
-    if step.kind == "int":
-        return _Even(_group_mode(codes, times % step.n, times, first.size), step.n)
+    """The grid of every series, from its rows. `first` is each series' earliest time.
+
+    Also returns each choice made from the rows, as `(decision, rows of each
+    series against it, the chosen value of series `c` as `show(c)`, or None)`.
+    """
+    split = []
+    if step.kind in ("int", "fixed"):
+        size = step.n if unit is None else step.n // UNIT_NANOS[unit]
+        phase = _group_mode(codes, times % size, times, first.size)
+        split.append(("phase", _disagree(codes, times % size, phase, first.size), None))
+        return _Even(phase, size), split
     assert unit is not None
-    if step.kind == "fixed":
-        size = step.n // UNIT_NANOS[unit]
-        return _Even(_group_mode(codes, times % size, times, first.size), size)
     day = DAY_NANOS // UNIT_NANOS[unit]
     if tz is None:
-        return _calendar(step, codes, times, times, day)
-    return _zoned(step, codes, times, first, unit, tz)
+        return _calendar(step, codes, times, times, day, split), split
+    return _zoned(step, codes, times, first, unit, tz, split), split
 
 
 def first_skipped(axis, c, k, t) -> Optional[int]:

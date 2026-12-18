@@ -80,6 +80,13 @@ def fill_gaps(
             ('bh'), a grid time falls in a time the clock skips at a DST change.
         NotImplementedError: If `freq` isn't supported, or, with business hours
             ('bh'), a serie's rows aren't on whole hours from the opening.
+
+    Warns:
+        GridInferenceWarning: Base of the next three; filter it to mute them.
+        MixedPhaseWarning: If a serie's rows disagree on where its grid sits.
+        ClockWarning: If a serie's grid follows UTC, not the local clock.
+        AnchorWarning: If a serie doesn't start on the anchor of `freq`.
+        DroppedRowsWarning: If input rows are off the grid or outside start/end.
     """
     frame, grid, src, lost = build_grid(df, freq, start, end, id_col, time_col)
     if grid is None:
