@@ -47,3 +47,38 @@ jobs:
 
       - name: Run pytest
         run: uv run pytest
+
+  pandas-3:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Upgrade pandas to 3 (lockfile keeps polars at 1.31)
+        run: uv pip install "pandas>=3"
+
+      - name: Check pandas major version
+        run: uv run --no-sync python -c "import pandas; assert int(pandas.__version__.split('.')[0]) >= 3, pandas.__version__"
+
+      - name: Set matplotlib backend (headless)
+        run: echo "MPLBACKEND=Agg" >> $GITHUB_ENV
+        shell: bash
+
+      # Only fill_gaps tests for now; other failures on pandas 3 are tracked in https://github.com/Nixtla/utilsforecast/issues/385
+      - name: Run fill_gaps tests on pandas 3
+        run: uv run --no-sync pytest tests/test_fill_gaps.py tests/test_fill_gaps_properties.py
