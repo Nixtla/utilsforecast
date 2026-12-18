@@ -210,11 +210,25 @@ def test_match_if_categorical_pd_mismatched_values(s2, bad):
         match_if_categorical(s1, s2)
 
 
+@pytest.mark.filterwarnings("error")
 def test_vertical_concat_pd_mismatched_values():
     df1 = pd.DataFrame({"uid": pd.Categorical([1, 2])})
-    df2 = pd.DataFrame({"uid": ["1", "2"]})
-    with pytest.raises(ValueError, match=r"object.*int64, e\.g\. \['1', '2'\]"):
+    df2 = pd.DataFrame({"uid": [None, "1", "2", "1"]})
+    msg = rf"{df2['uid'].dtype}.*int64, e\.g\. \['1', '2'\]"
+    with pytest.raises(ValueError, match=msg):
         vertical_concat([df1, df2])
+
+
+def test_match_if_categorical_pd_preserves_nullable_ids():
+    s1 = pd.Series(pd.Categorical([2, 1], categories=[2, 1], ordered=True))
+    s2 = pd.Series([1, pd.NA, 3, 2], dtype="Int64", index=[7, 3, 4, 5], name="uid")
+    _, result = match_if_categorical(s1, s2)
+    expected = pd.Series(
+        pd.Categorical([1, None, 3, 2], categories=[2, 1, 3], ordered=True),
+        index=s2.index,
+        name=s2.name,
+    )
+    pd.testing.assert_series_equal(result, expected)
 
 
 def test_concat(engine):
