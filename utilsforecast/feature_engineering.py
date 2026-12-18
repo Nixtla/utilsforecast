@@ -9,6 +9,7 @@ from typing import Callable, List, Optional, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from packaging.version import Version
 
 import utilsforecast.processing as ufp
 
@@ -345,6 +346,16 @@ def time_features(
     return transformed, future
 
 
+# polars >= 1.18 doesn't guarantee left order by default; the option is new in 1.17
+_POLARS_MAINTAIN_ORDER = pl is not None and Version(pl.__version__) >= Version("1.17.0")
+
+
+def _left_join(df: DFType, features: DFType, keys: List[str]) -> DFType:
+    if isinstance(df, pl_DataFrame) and _POLARS_MAINTAIN_ORDER:
+        return df.join(features, on=keys, how="left", maintain_order="left")
+    return ufp.join(df, features, on=keys, how="left")
+
+
 def future_exog_to_historic(
     df: DFType,
     freq: Union[str, int],
@@ -388,7 +399,7 @@ def future_exog_to_historic(
         df = df.merge(new_feats, on=keys, how="left")
         df.index = index
     else:
-        df = ufp.join(df, new_feats, on=keys, how="left")
+        df = _left_join(df, new_feats, keys)
     times_by_id = ufp.group_by_agg(df, id_col, {time_col: "max"}, maintain_order=True)
     times_by_id = ufp.sort(times_by_id, id_col)
     future = ufp.make_future_dataframe(
@@ -399,7 +410,7 @@ def future_exog_to_historic(
         id_col=id_col,
         time_col=time_col,
     )
-    future = ufp.join(future, new_feats, on=keys, how="left")
+    future = _left_join(future, new_feats, keys)
     return df, future
 
 
@@ -427,7 +438,8 @@ def pipeline(
         features (list of callable): List of features to compute. Must take only
             df, freq, h, id_col and time_col (other arguments must be fixed).
             If h > 0, later transforms replace earlier feature columns with
-            the same name. If h = 0, columns already in df are kept.
+            the same name. If h = 0, the first transform's output is the base and later
+            transforms only add columns not already in df.
         freq (str or int): Frequency of the data. Must be a valid pandas or
             polars offset alias, or an integer.
         h (int, optional): Forecast horizon. Defaults to 0.

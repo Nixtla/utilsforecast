@@ -606,3 +606,4 @@ def test_pipeline_no_horizon_keeps_existing_columns(exog_series, exog_backend):
         df, [partial(fourier, season_length=7, k=1), trend], freq=freq, h=0
     )
     assert_equal(after_noop["trend"].to_frame(), after_other["trend"].to_frame())
+    assert_equal(after_noop["trend"].to_frame(), df["trend"].to_frame())
