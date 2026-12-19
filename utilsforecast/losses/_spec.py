@@ -90,7 +90,11 @@ def safe_div(num: nw.Expr, den: nw.Expr, zero_division: Optional[float]) -> nw.E
     """
     if zero_division is None:
         return num / nw.when(den != 0).then(den)
-    return nw.when(den == 0).then(nw.lit(zero_division)).otherwise(num / den)
+    return (
+        nw.when((den == 0) & num.cast(nw.Float64).is_finite())
+        .then(nw.lit(zero_division))
+        .otherwise(num / nw.when(den != 0).then(den))
+    )
 
 
 @dataclass(frozen=True)
