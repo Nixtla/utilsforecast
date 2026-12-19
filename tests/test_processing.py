@@ -467,13 +467,22 @@ def test_offset_times_with_array_n_finer_than_times(freq, tz):
 
 
 @pytest.mark.parametrize("freq", [pd.offsets.Second(), pd.offsets.Second(-1)])
-def test_offset_times_with_array_n_overflow(freq):
-    times = pd.Series(_ARRAY_N_TIMES)
-    n = np.full(times.size, 2**62 // 10**9 * 4)
-    with pytest.raises(pd.errors.OutOfBoundsTimedelta):
-        offset_times(times, freq, int(n[0]))
-    with pytest.raises(pd.errors.OutOfBoundsTimedelta):
-        offset_times(times, freq, n)
+@pytest.mark.parametrize("unit", ["ns", "us"])
+def test_offset_times_with_array_n_overflow(freq, unit):
+    times = pd.Series(_ARRAY_N_TIMES.as_unit(unit))
+    # The same shift overflows timedelta64[ns] but fits in timedelta64[us].
+    steps = 2**62 // 10**9 * 4
+    n = np.full(times.size, steps, dtype=np.int64)
+    if unit == "ns":
+        with pytest.raises(pd.errors.OutOfBoundsTimedelta):
+            offset_times(times, freq, steps)
+        with pytest.raises(pd.errors.OutOfBoundsTimedelta):
+            offset_times(times, freq, n)
+        return
+    delta = datetime.timedelta(seconds=freq.n * steps)
+    expected = pd.Series([t.to_pydatetime() + delta for t in times], dtype=times.dtype)
+    pd.testing.assert_series_equal(offset_times(times, freq, steps), expected)
+    pd.testing.assert_series_equal(offset_times(times, freq, n), expected)
 
 
 @pytest.mark.parametrize("freq", [pd.offsets.Second(0), pd.offsets.Second(-1)])
