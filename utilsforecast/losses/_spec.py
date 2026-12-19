@@ -437,6 +437,16 @@ def _aggregate(
 
     aggs = [getattr(nw.col(*all_comps), agg)(), *counts]
     g = frame.select(*group_cols, *masked).group_by(*group_cols).agg(*aggs)
+    if agg == "mean" and frame.implementation.is_pandas_like():
+        # Pandas can widen float32 means. Preserve the component dtype before combining.
+        grouped_schema = g.collect_schema()
+        widened = [
+            c
+            for c in all_comps
+            if schema[c] == nw.Float32 and grouped_schema[c] == nw.Float64
+        ]
+        if widened:
+            g = g.with_columns(nw.col(*widened).cast(nw.Float32))
     if scale is not None:
         g = g.join(scale, on=group_cols, how="left")
 
