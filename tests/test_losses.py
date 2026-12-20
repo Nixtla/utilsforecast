@@ -202,6 +202,33 @@ def linex_single(y_true, y_pred, a=1.0, **kwargs):
     return np.mean(np.exp(a * error) - a * error - 1)
 
 
+@pytest.mark.parametrize(
+    "metric,expected", [(ufl.mse, 80000), (ufl.rmse, math.sqrt(80000))]
+)
+def test_float16_squared_error(metric, expected):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "y": np.array([1, 400], dtype=np.float16),
+            "m": np.array([1, 0], dtype=np.float16),
+        }
+    )
+    assert metric(df, models=["m"])["m"].item() == pytest.approx(expected)
+
+
+def test_float16_seasonal_scale():
+    df = pd.DataFrame({"unique_id": ["a"], "y": [2.0], "m": [1.0]})
+    train = pd.DataFrame(
+        {
+            "unique_id": ["a"] * 3,
+            "ds": [1, 2, 3],
+            "y": np.array([1, 2, 402], dtype=np.float16),
+        }
+    )
+    result = ufl.msse(df, models=["m"], seasonality=1, train_df=train)
+    assert result["m"].item() == pytest.approx(2 / (1 + 400**2))
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize(
     "utils_fn,single_fn",

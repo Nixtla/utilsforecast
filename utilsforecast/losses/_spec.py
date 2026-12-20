@@ -250,12 +250,14 @@ def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
 
 
 def _clean(frame, cols: list):
-    """Cast non-float inputs to float; on polars, also turn NaN into null."""
+    """Promote narrow inputs before arithmetic. On Polars, turn NaN into null."""
     schema = frame.collect_schema()
     is_pandas = frame.implementation.is_pandas_like()
     exprs = []
     for c in cols:
-        if not schema[c].is_float():
+        if not schema[c].is_float() or (
+            is_pandas and schema[c] not in (nw.Float32, nw.Float64)
+        ):
             exprs.append(nw.col(c).cast(nw.Float64))
         elif not is_pandas:  # pandas already treats NaN as missing
             exprs.append(nw.col(c).fill_nan(None))
