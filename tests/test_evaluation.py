@@ -770,7 +770,9 @@ def test_distributed_evaluate_aligns_training_columns():
     )
     metrics = [partial(mase, seasonality=1)]
     expected = evaluate(forecasts, metrics, train_df=train)
-    with Client(processes=False, n_workers=2, threads_per_worker=1):
+    with dask.config.set(
+        {"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"}
+    ):
         distributed = evaluate(
             dd.from_pandas(forecasts, npartitions=2),
             metrics,
