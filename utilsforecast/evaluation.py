@@ -6,6 +6,7 @@ __all__ = ["evaluate"]
 import inspect
 import re
 import reprlib
+import warnings
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_origin
 
@@ -17,7 +18,7 @@ import utilsforecast.processing as ufp
 
 from .compat import AnyDFType, DFType, DistributedDFType, pl, pl_DataFrame
 from .forecast_stability._spec import StabilityMeta, stability_meta
-from .losses._spec import LossMeta, _get_group_cols, loss_meta
+from .losses._spec import LossMeta, _clean, _get_group_cols, loss_meta
 
 _WEIGHT_COL = "__utilsforecast_weight"
 _N_ROWS = "__utilsforecast_n_rows"
@@ -606,6 +607,24 @@ def evaluate(
             raise ValueError(
                 f"The following series are missing from the train_df: {reprlib.repr(missing_series)}"
             )
+
+    # a model with only missing forecasts for a series/cutoff gets null scores
+    groups = (
+        _clean(nw.from_native(df), model_cols)
+        .group_by(_get_group_cols(df, id_col, cutoff_col))
+        .agg(nw.col(*model_cols).count())
+    )
+    counts = groups.select((nw.col(*model_cols) == 0).sum()).to_dict(as_series=False)
+    no_fcst = {m: int(n[0]) for m, n in counts.items() if n[0]}
+    if no_fcst:
+        unit = "(cutoff, series) pairs" if cutoff_col in df.columns else "series"
+        warnings.warn(
+            f"Model(s) with no forecasts for some {unit}: {no_fcst} (out of "
+            f"{len(groups)} {unit}). Their scores are null, or `zero_division` "
+            "where the scale is zero.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     results_per_metric = []
     for metric, spec in zip(metrics, specs):

@@ -1785,3 +1785,33 @@ def test_evaluate_output_sorted_and_reset(engine, agg_fn):
     assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
     if engine == "pandas":
         assert res.index.equals(pd.RangeIndex(len(res)))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("with_cutoff", [False, True])
+def test_evaluate_warns_model_without_forecasts(engine, with_cutoff):
+    df = pd.DataFrame(
+        {
+            "unique_id": np.repeat(["a", "b", "c"], 2),
+            "ds": np.tile([1, 2], 3),
+            "y": np.arange(6.0),
+            "m1": [np.nan, 1.0, 2.0, 3.0, 4.0, 5.0],  # partially missing: no warning
+            "m2": [0.0, 1.0, np.nan, np.nan, 4.0, 5.0],
+            "m1-lo-80": np.nan,  # interval columns don't count
+        }
+    )
+    if with_cutoff:
+        df["cutoff"] = 0
+    unit = "(cutoff, series) pairs" if with_cutoff else "series"
+    expected = mae(df, ["m1", "m2"], cutoff_col="cutoff")
+    df = _to_engine(df, engine)
+    with pytest.warns(UserWarning, match="no forecasts") as rec:
+        res = evaluate(df, [mae])
+    assert len(rec) == 1
+    assert f"{unit}: {{'m2': 1}} (out of 3 {unit})" in str(rec[0].message)
+    np.testing.assert_allclose(
+        nw.from_native(res).select("m1", "m2").to_numpy(), expected[["m1", "m2"]]
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evaluate(df, [mae], models=["m1"])
