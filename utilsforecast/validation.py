@@ -1,18 +1,26 @@
 """Utilities to validate input data"""
 
 __all__ = [
+    "check_frame",
+    "check_freq",
+    "check_horizon",
     "ensure_time_dtype",
+    "group_keys",
     "validate_format",
     "validate_freq",
 ]
 
 
+import builtins
+import numbers
 import re
 from datetime import timedelta
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import narwhals.stable.v2 as nw
+import numpy as np
 import pandas as pd
+from pandas.tseries.offsets import BaseOffset
 
 from .compat import DataFrame, DFType, Series, pl_DataFrame
 
@@ -218,6 +226,141 @@ def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
     return frame.with_columns(parsed.alias(time_col)).to_native()
 
 
+_sorted = builtins.sorted  # check_frame's `sorted` argument shadows it
+
+
+def _increasing_in_runs(id_changed: np.ndarray, times: np.ndarray) -> bool:
+    """Whether `times` strictly increase inside every run of equal ids."""
+    return bool(((times[1:] > times[:-1]) | id_changed).all())
+
+
+def group_keys(df: Any, id_col: str, cutoff_col: str) -> List[str]:
+    """Columns that identify a group: `[cutoff_col, id_col]` if `df` has the
+    cutoff column, else `[id_col]`."""
+    return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
+
+
+def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str) -> bool:
+    if len(frame) < 2:
+        return True
+    id_changed = np.zeros(len(frame) - 1, dtype=bool)
+    for k in keys:
+        values = frame[k].to_numpy()
+        id_changed |= values[1:] != values[:-1]
+    if not _increasing_in_runs(id_changed, frame[time_col].to_numpy()):
+        return False
+    # the runs follow the backend's sort order, so each group is a single run
+    runs = frame.select(keys)[np.flatnonzero(np.append(True, id_changed))]
+    row = "__ufl_row"
+    return runs.with_row_index(row).sort(keys)[row].is_sorted()
+
+
+def check_frame(
+    df: DataFrame,
+    *,
+    id_col: str,
+    time_col: str,
+    target_col: Optional[str] = None,
+    cutoff_col: Optional[str] = None,
+    value_cols: Sequence[str] = (),
+    unique: bool = False,
+    sorted: bool = False,
+    name: str = "df",
+) -> List[str]:
+    """Check that `df` is a valid long-format frame of time series.
+
+    Args:
+        df (pandas or polars DataFrame): DataFrame with time series in long format.
+        id_col (str): Column that identifies each serie.
+        time_col (str): Column that identifies each timestamp.
+        target_col (str, optional): Column that contains the target, must be
+            numeric. Defaults to None.
+        cutoff_col (str, optional): Column that identifies each cutoff. Only
+            checked when `df` has it. Defaults to None.
+        value_cols (sequence of str): Other columns that must be numeric.
+            Defaults to ().
+        unique (bool): Reject repeated (cutoff, id, time) rows. Defaults to False.
+        sorted (bool): Require the rows to be sorted by (cutoff, id, time),
+            with increasing times in each group. Defaults to False.
+        name (str): Name of the argument, used in the error messages.
+            Defaults to 'df'.
+
+    Returns:
+        list of str: The group keys, see `group_keys`.
+
+    Raises:
+        ValueError: If any check fails.
+    """
+    if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
+        raise ValueError(
+            f"`{name}`: must be either pandas or polars dataframe, got {type(df)}"
+        )
+    keys = [id_col] if cutoff_col is None else group_keys(df, id_col, cutoff_col)
+    cutoff = keys[0] if len(keys) > 1 else None
+
+    # required columns
+    required = [id_col, time_col, *value_cols]
+    if target_col is not None:
+        required.append(target_col)
+    missing_cols = _sorted(set(required) - set(df.columns))
+    if missing_cols:
+        raise ValueError(f"`{name}`: The following columns are missing: {missing_cols}")
+
+    # nulls
+    if _has_nulls(df[id_col]):
+        raise ValueError(f"`{name}`: The id column ('{id_col}') contains null values.")
+    if _has_nulls(df[time_col]):
+        raise ValueError(
+            f"`{name}`: The time column ('{time_col}') contains null values."
+        )
+    if cutoff is not None and _has_nulls(df[cutoff]):
+        raise ValueError(f"`{name}`: column '{cutoff}' contains null values.")
+
+    # time and cutoff kinds
+    times = df[time_col]
+    time_is_dt = _is_dt_dtype(times)
+    if not (time_is_dt or _is_int_dtype(times)):
+        raise ValueError(
+            f"`{name}`: The time column ('{time_col}') should have either timestamps "
+            f"or integers, got '{times.dtype}'."
+        )
+    if cutoff is not None:
+        cutoffs = df[cutoff]
+        if not (_is_dt_dtype(cutoffs) if time_is_dt else _is_int_dtype(cutoffs)):
+            kind = "timestamps" if time_is_dt else "integers"
+            raise ValueError(
+                f"`{name}`: column '{cutoff}' must have the same kind as the time "
+                f"column '{time_col}' ({kind}), got '{cutoffs.dtype}'."
+            )
+
+    # numeric columns, narwhals doesn't count booleans as numeric
+    if target_col is not None and not _nw_series(df[target_col]).dtype.is_numeric():
+        raise ValueError(
+            f"`{name}`: The target column ('{target_col}') should have a numeric "
+            f"data type, got '{df[target_col].dtype}'."
+        )
+    for col in value_cols:
+        if not _nw_series(df[col]).dtype.is_numeric():
+            raise ValueError(
+                f"`{name}`: column '{col}' must be numeric (not bool), "
+                f"got '{df[col].dtype}'."
+            )
+
+    if not (unique or sorted):
+        return keys
+    frame = nw.from_native(df, eager_only=True)
+    if unique and frame.select(*keys, time_col).is_duplicated().any():
+        raise ValueError(
+            f"`{name}`: found duplicated rows for the columns {[*keys, time_col]}."
+        )
+    if sorted and not _is_sorted(frame, keys, time_col):
+        raise ValueError(
+            f"`{name}`: rows must be sorted by {[*keys, time_col]}, with increasing "
+            f"times in each group."
+        )
+    return keys
+
+
 def validate_format(
     df: DataFrame,
     id_col: str = "unique_id",
@@ -235,41 +378,14 @@ def validate_format(
     Returns:
         None
     """
-    if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
-        raise ValueError(
-            f"`df` must be either pandas or polars dataframe, got {type(df)}"
-        )
+    check_frame(df, id_col=id_col, time_col=time_col, target_col=target_col)
 
-    # required columns
-    expected_cols = {id_col, time_col}
-    if target_col is not None:
-        expected_cols.add(target_col)
-    missing_cols = sorted(expected_cols - set(df.columns))
-    if missing_cols:
-        raise ValueError(f"The following columns are missing: {missing_cols}")
 
-    # nulls
-    if _has_nulls(df[id_col]):
-        raise ValueError(f"The id column ('{id_col}') contains null values.")
-    if _has_nulls(df[time_col]):
-        raise ValueError(f"The time column ('{time_col}') contains null values.")
-
-    # time col
-    if not _is_dt_or_int(df[time_col]):
-        times_dtype = df[time_col].dtype
-        raise ValueError(
-            f"The time column ('{time_col}') should have either timestamps or integers, got '{times_dtype}'."
-        )
-
-    # target col
-    if target_col is None:
-        return None
-    target = df[target_col]
-    # narwhals doesn't count booleans as numeric
-    if not _nw_series(target).dtype.is_numeric():
-        raise ValueError(
-            f"The target column ('{target_col}') should have a numeric data type, got '{target.dtype}')"
-        )
+def check_horizon(h: Any, *, name: str = "h", allow_zero: bool = True) -> None:
+    """Check that `h` is an integer (not a bool), >= 0 or >= 1 if `allow_zero=False`."""
+    lower = 0 if allow_zero else 1
+    if not isinstance(h, numbers.Integral) or isinstance(h, bool) or h < lower:
+        raise ValueError(f"`{name}`: must be an integer >= {lower}, got {h!r}.")
 
 
 def validate_freq(
@@ -296,3 +412,38 @@ def validate_freq(
                 "You can find the available offsets in "
                 "https://pola-rs.github.io/polars/py-polars/html/reference/expressions/api/polars.Expr.dt.offset_by.html"
             )
+
+
+def check_freq(
+    times: Series,
+    freq: Union[str, int, BaseOffset],
+) -> None:
+    """Check that `freq` is a valid frequency for `times`.
+
+    Integer times need an integer `freq`. Timestamps need a pandas offset
+    (an alias like 'D' or a `DateOffset`) on pandas and a polars duration string
+    like '1d' on polars. Stricter than `validate_freq`, which lets other freq
+    types and unknown pandas aliases through.
+    """
+    if isinstance(freq, np.integer):
+        freq = int(freq)
+    validate_freq(times, freq)
+    if _is_int_dtype(times):
+        return
+    if not _is_dt_dtype(times):
+        raise ValueError(
+            f"Time column should have either timestamps or integers, got '{times.dtype}'."
+        )
+    is_polars = _nw_series(times).implementation.is_polars()
+    valid = isinstance(freq, str) if is_polars else isinstance(freq, (str, BaseOffset))
+    if valid and not is_polars:
+        try:
+            pd.tseries.frequencies.to_offset(freq)
+        except ValueError:
+            valid = False
+    if not valid:
+        backend = "polars duration like '1d'" if is_polars else "pandas offset like 'D'"
+        raise ValueError(
+            f"Time column contains timestamps but the frequency {freq!r} isn't a "
+            f"valid {backend}."
+        )

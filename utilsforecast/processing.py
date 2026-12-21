@@ -50,6 +50,7 @@ import pandas as pd
 from pandas.tseries.offsets import BaseOffset
 
 from utilsforecast.validation import (
+    _increasing_in_runs,
     _is_dt_dtype,
     _is_int_dtype,
     validate_format,
@@ -108,7 +109,7 @@ def _sorted_run_starts(
     starts = np.flatnonzero(np.append(True, id_changed))
     if 2 * starts.size > times.size:
         return None
-    if not ((times[1:] > times[:-1]) | id_changed).all():
+    if not _increasing_in_runs(id_changed, times):
         return None
     return starts
 
