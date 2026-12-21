@@ -3,6 +3,7 @@ import datetime
 import numpy as np
 import pandas as pd
 import polars as pl
+import polars.testing
 import pytest
 from conftest import assert_raises_with_message
 
@@ -18,16 +19,18 @@ from utilsforecast.validation import (
 
 def test_dtypes():
     assert _is_int_dtype(pd.Series([1, 2]))
-    assert _is_int_dtype(pd.Index([1, 2], dtype='uint8'))
+    assert _is_int_dtype(pd.Index([1, 2], dtype="uint8"))
     assert not _is_int_dtype(pd.Series([1.0]))
-    assert _is_dt_dtype(pd.to_datetime(['2000-01-01']))
-    assert _is_dt_dtype(pd.to_datetime(['2000-01-01'], utc=True))
+    assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]))
+    assert _is_dt_dtype(pd.to_datetime(["2000-01-01"], utc=True))
+    assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]).tz_localize("America/New_York"))
+    assert not _is_dt_dtype(pd.Series(pd.to_timedelta([1], unit="D")))
 
 
 def test_dtypes_arrow():
-    assert _is_dt_dtype(pd.to_datetime(['2000-01-01']).astype('datetime64[s]'))
-    assert _is_int_dtype(pd.Series([1, 2], dtype='int32[pyarrow]'))
-    assert _is_dt_dtype(pd.to_datetime(['2000-01-01']).astype('timestamp[ns][pyarrow]'))
+    assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]).astype("datetime64[s]"))
+    assert _is_int_dtype(pd.Series([1, 2], dtype="int32[pyarrow]"))
+    assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]).astype("timestamp[ns][pyarrow]"))
     assert _is_int_dtype(pl.Series([1, 2]))
     assert _is_int_dtype(pl.Series([1, 2], dtype=pl.UInt8))
 
@@ -43,19 +46,27 @@ def test_dtypes_polars():
 
 def test_ensure_time_dtype():
     pd.testing.assert_frame_equal(
-        ensure_time_dtype(pd.DataFrame({'ds': ['2000-01-01']})),
-        pd.DataFrame({'ds': pd.to_datetime(['2000-01-01'])}),
+        ensure_time_dtype(pd.DataFrame({"ds": ["2000-01-01"]})),
+        pd.DataFrame({"ds": pd.to_datetime(["2000-01-01"])}),
     )
-    df = pd.DataFrame({'ds': [1, 2]})
+    df = pd.DataFrame({"ds": [1, 2]})
     assert df is ensure_time_dtype(df)
-    assert_raises_with_message(ensure_time_dtype, 'Please make sure that it contains valid timestamps', pd.DataFrame({'ds': ['2000-14-14']}))
+    assert_raises_with_message(
+        ensure_time_dtype,
+        "Please make sure that it contains valid timestamps",
+        pd.DataFrame({"ds": ["2000-14-14"]}),
+    )
     pl.testing.assert_frame_equal(
-        ensure_time_dtype(pl.DataFrame({'ds': ['2000-01-01']})),
+        ensure_time_dtype(pl.DataFrame({"ds": ["2000-01-01"]})),
         pl.DataFrame().with_columns(ds=pl.datetime(2000, 1, 1)),
     )
-    df = pl.DataFrame({'ds': [1, 2]})
+    df = pl.DataFrame({"ds": [1, 2]})
     assert df is ensure_time_dtype(df)
-    assert_raises_with_message(ensure_time_dtype, 'Please make sure that it contains valid timestamps', pl.DataFrame({'ds': ['hello']}))
+    assert_raises_with_message(
+        ensure_time_dtype,
+        "Please make sure that it contains valid timestamps",
+        pl.DataFrame({"ds": ["hello"]}),
+    )
 
 
 def test_validate_format():
@@ -64,13 +75,25 @@ def test_validate_format():
     if POLARS_INSTALLED:
         constructors.append(pl.DataFrame)
     for constructor in constructors:
-        df = constructor({'unique_id': [1]})
+        df = constructor({"unique_id": [1]})
         assert_raises_with_message(validate_format, "missing: ['ds', 'y']", df)
-        df = constructor({'unique_id': [1], 'time': ['x'], 'y': [1]})
-        assert_raises_with_message(validate_format,"('time') should have either timestamps or integers", df, time_col='time'),
+        df = constructor({"unique_id": [1], "time": ["x"], "y": [1]})
+        (
+            assert_raises_with_message(
+                validate_format,
+                "('time') should have either timestamps or integers",
+                df,
+                time_col="time",
+            ),
+        )
         for time in [1, datetime.datetime(2000, 1, 1)]:
-            df = constructor({'unique_id': [1], 'ds': [time], 'sales': ['x']})
-            assert_raises_with_message(validate_format, "('sales') should have a numeric data type", df, target_col='sales')
+            df = constructor({"unique_id": [1], "ds": [time], "sales": ["x"]})
+            assert_raises_with_message(
+                validate_format,
+                "('sales') should have a numeric data type",
+                df,
+                target_col="sales",
+            )
 
 
 @pytest.mark.parametrize(
@@ -116,9 +139,124 @@ def test_validate_format_null_times(times, target_col):
 
 
 def test_validate_freq():
-    assert_raises_with_message(validate_freq, 'provide a valid integer',pd.Series([1, 2]), 'D')
-    assert_raises_with_message(validate_freq, 'provide a valid pandas or polars offset', pd.to_datetime(['2000-01-01']).to_series(), 1),
-    assert_raises_with_message(validate_freq, 'provide a valid integer', pl.Series([1, 2]), '1d')
-    assert_raises_with_message(validate_freq, 'provide a valid pandas or polars offset', pl.Series([datetime.datetime(2000, 1, 1)]), 1),
-    assert_raises_with_message(validate_freq, 'valid polars offset', pl.Series([datetime.datetime(2000, 1, 1)]), 'D'),
+    assert_raises_with_message(
+        validate_freq, "provide a valid integer", pd.Series([1, 2]), "D"
+    )
+    (
+        assert_raises_with_message(
+            validate_freq,
+            "provide a valid pandas or polars offset",
+            pd.to_datetime(["2000-01-01"]).to_series(),
+            1,
+        ),
+    )
+    assert_raises_with_message(
+        validate_freq, "provide a valid integer", pl.Series([1, 2]), "1d"
+    )
+    (
+        assert_raises_with_message(
+            validate_freq,
+            "provide a valid pandas or polars offset",
+            pl.Series([datetime.datetime(2000, 1, 1)]),
+            1,
+        ),
+    )
+    (
+        assert_raises_with_message(
+            validate_freq,
+            "valid polars offset",
+            pl.Series([datetime.datetime(2000, 1, 1)]),
+            "D",
+        ),
+    )
 
+
+def test_ensure_time_dtype_mixed_offsets_pandas():
+    df = pd.DataFrame(
+        {"ds": ["2020-01-01T00:00:00+01:00", "2020-01-02T00:00:00+02:00"]}
+    )
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(df)
+
+
+def test_ensure_time_dtype_mixed_formats_polars():
+    df = pl.DataFrame({"ds": ["2020-01-01", "01/02/2020"]})
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(df)
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_validate_format_bool_target(constructor):
+    df = constructor({"unique_id": [1], "ds": [1], "y": [True]})
+    with pytest.raises(ValueError, match=r"\('y'\) should have a numeric data type"):
+        validate_format(df)
+
+
+@pytest.mark.parametrize(
+    "times, freq",
+    [
+        (pd.Series([1, 2]), True),
+        (pl.Series([1, 2]), True),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "1"),
+    ],
+)
+def test_validate_freq_rejects(times, freq):
+    with pytest.raises(ValueError):
+        validate_freq(times, freq)
+
+
+_PARITY_DATA = {
+    "int": {"unique_id": [1, 1], "ds": [1, 2], "y": [1.0, 2.0]},
+    "dt": {
+        "unique_id": [1, 1],
+        "ds": [datetime.datetime(2000, 1, 1), datetime.datetime(2000, 1, 2)],
+        "y": [1, 2],
+    },
+    "str_ds": {"unique_id": [1, 1], "ds": ["2000-01-01", "2000-01-02"], "y": [1, 2]},
+    "bad_str_ds": {"unique_id": [1, 1], "ds": ["hello", "x"], "y": [1, 2]},
+    "float_ds": {"unique_id": [1, 1], "ds": [1.0, 2.0], "y": [1, 2]},
+    "null_id": {"unique_id": ["a", None], "ds": [1, 2], "y": [1, 2]},
+    "null_ds": {"unique_id": [1, 1], "ds": [1, None], "y": [1, 2]},
+    "str_y": {"unique_id": [1, 1], "ds": [1, 2], "y": ["a", "b"]},
+    "bool_y": {"unique_id": [1, 1], "ds": [1, 2], "y": [True, False]},
+}
+
+
+def _outcome(fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:
+        return type(e)
+    return None
+
+
+@pytest.mark.parametrize(
+    "data, fn",
+    [(k, validate_format) for k in _PARITY_DATA]
+    + [
+        (k, ensure_time_dtype)
+        for k in ["int", "dt", "str_ds", "bad_str_ds", "float_ds"]
+    ],
+)
+def test_backend_parity(data, fn):
+    pd_out = _outcome(fn, pd.DataFrame(_PARITY_DATA[data]))
+    pl_out = _outcome(fn, pl.DataFrame(_PARITY_DATA[data]))
+    assert pd_out == pl_out
+
+
+@pytest.mark.parametrize(
+    "data, freq",
+    [
+        ("int", 1),
+        ("int", "1d"),
+        ("int", True),
+        ("dt", 1),
+        ("dt", "1d"),
+        ("dt", True),
+    ],
+)
+def test_validate_freq_parity(data, freq):
+    df = _PARITY_DATA[data]
+    pd_out = _outcome(validate_freq, pd.Series(df["ds"]), freq)
+    pl_out = _outcome(validate_freq, pl.Series(df["ds"]), freq)
+    assert pd_out == pl_out
