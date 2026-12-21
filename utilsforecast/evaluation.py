@@ -424,7 +424,7 @@ def _distributed_evaluate(
         raise ValueError("`agg_fn` is not supported in distributed")
     df_cols: list[str] = fa.get_column_names(df)
     group_cols: list[str] = _get_group_cols(df, id_col, cutoff_col)
-    train_has_cutoff = True
+    train_has_cutoff: bool = True
     if train_df is not None:
         # align columns in order to vstack them
         def assign_cols(df: pd.DataFrame, cols) -> pd.DataFrame:
