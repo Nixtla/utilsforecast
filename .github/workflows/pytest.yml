@@ -79,6 +79,5 @@ jobs:
         run: echo "MPLBACKEND=Agg" >> $GITHUB_ENV
         shell: bash
 
-      # Only fill_gaps tests for now; other failures on pandas 3 are tracked in https://github.com/Nixtla/utilsforecast/issues/385
-      - name: Run fill_gaps tests on pandas 3
-        run: uv run --no-sync pytest --no-cov tests/test_fill_gaps.py tests/test_fill_gaps_properties.py tests/test_fill_gaps_daterange.py
+      - name: Run tests on pandas 3
+        run: uv run --no-sync pytest --no-cov

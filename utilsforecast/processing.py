@@ -362,7 +362,7 @@ def match_if_categorical(
         if isinstance(s2.dtype, pd.CategoricalDtype):
             cat2 = s2.cat.categories
         else:
-            cat2 = s2.dropna().unique().astype(cat1.dtype)
+            cat2 = pd.Index(s2.dropna().unique()).astype(cat1.dtype)
         missing = set(cat2) - set(cat1)
         new_dtype = s1.dtype
         if missing:
