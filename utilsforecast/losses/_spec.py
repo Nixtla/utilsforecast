@@ -250,13 +250,19 @@ def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
 
 
 def _clean(frame, cols: list):
-    """Cast non-float inputs to float; on polars, also turn NaN into null."""
+    """Widen float16 and cast non-floats; on polars, also turn NaN into null."""
     schema = frame.collect_schema()
     is_pandas = frame.implementation.is_pandas_like()
+    # Older Narwhals reports float16 as Unknown, which is already cast below.
+    float16 = getattr(nw, "Float16", None)
     exprs = []
     for c in cols:
-        if not schema[c].is_float():
+        dtype = schema[c]
+        if not dtype.is_float():
             exprs.append(nw.col(c).cast(nw.Float64))
+        elif dtype == float16:
+            col = nw.col(c).cast(nw.Float64)
+            exprs.append(col if is_pandas else col.fill_nan(None))
         elif not is_pandas:  # pandas already treats NaN as missing
             exprs.append(nw.col(c).fill_nan(None))
     return frame.with_columns(exprs) if exprs else frame

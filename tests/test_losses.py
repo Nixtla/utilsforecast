@@ -6,6 +6,7 @@ from functools import partial
 import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
+import polars as pl
 import pytest
 from sklearn.metrics import mean_tweedie_deviance
 
@@ -703,6 +704,44 @@ def test_scaled_metric_with_cutoffs_respects_id_col(engine):
     )
 
     np.testing.assert_allclose(actual["model"].to_numpy(), expected["model"].to_numpy())
+
+
+@pytest.mark.parametrize(
+    "engine, dtype",
+    [
+        ("pandas", "float16"),
+        ("pandas", "halffloat[pyarrow]"),
+        pytest.param(
+            "polars",
+            "Float16",
+            marks=pytest.mark.skipif(
+                not hasattr(pl, "Float16"), reason="needs polars>=1.36"
+            ),
+        ),
+    ],
+)
+def test_float16_inputs_are_widened(engine, dtype):
+    # 400**2 overflows float16 (max 65504); the inf row was skipped (#391).
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "ds": [1, 2],
+            "y": [0, 400],
+            "bad": [0, 0],
+            "near": [1, 399],
+        }
+    )
+    cols = ["y", "bad", "near"]
+    if engine == "polars":
+        df = pl.from_pandas(df).cast({c: pl.Float16 for c in cols})
+    else:
+        df = df.astype({c: dtype for c in cols})
+    models = ["bad", "near"]
+    res = nw.from_native(ufl.mse(df, models, skipna=False))
+    assert res.row(0)[1:] == pytest.approx((80000, 1))
+    # train_df goes through the seasonal scale: (400 - 0) ** 2
+    res = nw.from_native(ufl.msse(df, models, seasonality=1, train_df=df))
+    assert res.row(0)[1:] == pytest.approx((0.5, 1 / 160000))
 
 
 TWEEDIE_POWERS = [0.0, 1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0]
