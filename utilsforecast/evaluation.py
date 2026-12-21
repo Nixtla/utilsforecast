@@ -408,7 +408,7 @@ def _distributed_evaluate(
     import fugue.api as fa
 
     if any(stability_meta(m) is not None for m in metrics):
-        # partitions by (cutoff, id) would split the cutoffs a metric compares
+        # not supported yet: untested in distributed mode
         raise NotImplementedError(
             "Forecast stability metrics are not supported in distributed evaluation."
         )
