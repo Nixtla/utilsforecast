@@ -404,6 +404,8 @@ def vertical_concat(
 ) -> Union[DataFrame, Series]:
     if not dfs:
         raise ValueError("Can't concatenate empty list.")
+    if len(dfs) == 1:
+        match_categories = False
     if isinstance(dfs[0], pd.Series):
         out = pd.concat(dfs).reset_index(drop=True)
     elif isinstance(dfs[0], pl_Series):
