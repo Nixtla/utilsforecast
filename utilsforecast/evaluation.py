@@ -419,7 +419,7 @@ def _distributed_evaluate(
         )
     if agg_fn is not None:
         raise ValueError("`agg_fn` is not supported in distributed")
-    df_cols = fa.get_column_names(df)
+    df_cols: list[str] = fa.get_column_names(df)
     group_cols: list[str] = _get_group_cols(df, id_col, cutoff_col)
     if train_df is not None:
         # align columns in order to vstack them
@@ -448,6 +448,7 @@ def _distributed_evaluate(
             schema="*,_in_sample:bool",
             params={"cols": {"_in_sample": False}},
         )
+        train_df = fa.select_columns(train_df, [*df_cols, "_in_sample"])
         df = fa.union(train_df, df)
 
     if models is None:
