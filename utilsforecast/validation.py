@@ -240,7 +240,7 @@ def group_keys(df: Any, id_col: str, cutoff_col: str) -> List[str]:
     return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
 
 
-def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str) -> bool:
+def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -> bool:
     if len(frame) < 2:
         return True
     id_changed = np.zeros(len(frame) - 1, dtype=bool)
@@ -252,7 +252,13 @@ def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str) -> bool:
     # the runs follow the backend's sort order, so each group is a single run
     runs = frame.select(keys)[np.flatnonzero(np.append(True, id_changed))]
     row = "__ufl_row"
-    return runs.with_row_index(row).sort(keys)[row].is_sorted()
+    try:
+        return runs.with_row_index(row).sort(keys)[row].is_sorted()
+    except TypeError as e:  # pandas can't order object columns of mixed types
+        col = next((k for k in keys if frame.schema[k] == nw.Object), keys[-1])
+        raise ValueError(
+            f"`{name}`: column '{col}' has mixed types and can't be checked for sorting."
+        ) from e
 
 
 def check_frame(
@@ -295,8 +301,8 @@ def check_frame(
         raise ValueError(
             f"`{name}`: must be either pandas or polars dataframe, got {type(df)}"
         )
-    keys = [id_col] if cutoff_col is None else group_keys(df, id_col, cutoff_col)
-    cutoff = keys[0] if len(keys) > 1 else None
+    cutoff = cutoff_col if cutoff_col is not None and cutoff_col in df.columns else None
+    keys = [id_col] if cutoff is None else [cutoff, id_col]
 
     # required columns
     required = [id_col, time_col, *value_cols]
@@ -353,7 +359,7 @@ def check_frame(
         raise ValueError(
             f"`{name}`: found duplicated rows for the columns {[*keys, time_col]}."
         )
-    if sorted and not _is_sorted(frame, keys, time_col):
+    if sorted and not _is_sorted(frame, keys, time_col, name):
         raise ValueError(
             f"`{name}`: rows must be sorted by {[*keys, time_col]}, with increasing "
             f"times in each group."
@@ -366,6 +372,8 @@ def validate_format(
     id_col: str = "unique_id",
     time_col: str = "ds",
     target_col: Optional[str] = "y",
+    *,
+    name: str = "df",
 ) -> None:
     """Ensure DataFrame has expected format.
 
@@ -374,11 +382,13 @@ def validate_format(
         id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        name (str, optional): Name of the argument, used in the error messages.
+            Defaults to 'df'.
 
     Returns:
         None
     """
-    check_frame(df, id_col=id_col, time_col=time_col, target_col=target_col)
+    check_frame(df, id_col=id_col, time_col=time_col, target_col=target_col, name=name)
 
 
 def check_horizon(h: Any, *, name: str = "h", allow_zero: bool = True) -> None:
@@ -417,18 +427,30 @@ def validate_freq(
 def check_freq(
     times: Series,
     freq: Union[str, int, BaseOffset],
+    *,
+    name: str = "freq",
 ) -> None:
     """Check that `freq` is a valid frequency for `times`.
 
     Integer times need an integer `freq`. Timestamps need a pandas offset
     (an alias like 'D' or a `DateOffset`) on pandas and a polars duration string
-    like '1d' on polars. Stricter than `validate_freq`, which lets other freq
-    types and unknown pandas aliases through.
+    like '1d' on polars. Zero steps are rejected; negative steps such as `-1` or
+    '-1d' are allowed. Stricter than `validate_freq`, which lets other freq
+    types, unknown pandas aliases and zero steps through.
     """
+    try:
+        _check_freq(times, freq)
+    except ValueError as e:
+        raise ValueError(f"`{name}`: {e}") from e
+
+
+def _check_freq(times: Series, freq: Union[str, int, BaseOffset]) -> None:
     if isinstance(freq, np.integer):
         freq = int(freq)
     validate_freq(times, freq)
     if _is_int_dtype(times):
+        if freq == 0:
+            raise ValueError("the frequency can't be zero.")
         return
     if not _is_dt_dtype(times):
         raise ValueError(
@@ -436,9 +458,11 @@ def check_freq(
         )
     is_polars = _nw_series(times).implementation.is_polars()
     valid = isinstance(freq, str) if is_polars else isinstance(freq, (str, BaseOffset))
-    if valid and not is_polars:
+    if valid and is_polars:
+        step = [int(n) for n in re.findall(r"\d+", str(freq))]
+    elif valid:
         try:
-            pd.tseries.frequencies.to_offset(freq)
+            step = [pd.tseries.frequencies.to_offset(freq).n]
         except ValueError:
             valid = False
     if not valid:
@@ -447,3 +471,5 @@ def check_freq(
             f"Time column contains timestamps but the frequency {freq!r} isn't a "
             f"valid {backend}."
         )
+    if not any(step):
+        raise ValueError(f"the frequency {freq!r} can't be zero.")

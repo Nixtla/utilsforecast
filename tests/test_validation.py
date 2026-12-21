@@ -476,6 +476,7 @@ _CONTRACT_CASES = {
     "missing_time": ({"unique_id": [1], "y": [1.0]}, {}, "missing: ['ds']"),
     "missing_target": ({"unique_id": [1], "ds": [1]}, {}, "missing: ['y']"),
     "missing_value": (_VALID, {"value_cols": ["z"]}, "missing: ['z']"),
+    "valid_value": (_VALID, {"value_cols": ["x"]}, None),
     "no_target": ({"unique_id": [1], "ds": [1]}, {"target_col": None}, None),
     "null_id": ({**_VALID, "unique_id": ["a", None, "b"]}, {}, "contains null"),
     "null_time": ({**_VALID, "ds": [1, None, 1]}, {}, "contains null"),
@@ -688,3 +689,61 @@ def test_check_freq_parity(data, freq):
     assert _outcome(check_freq, pd.Series(ds), freq) == _outcome(
         check_freq, pl.Series(ds), freq
     )
+
+
+def test_validate_format_caller_names():
+    from utilsforecast.plotting import plot_series
+    from utilsforecast.rectify import align_rectify_features, compute_rectify_residuals
+
+    good = pd.DataFrame({"unique_id": [1], "ds": [1], "y": [1.0], "m": [1.0]})
+    bad = pd.DataFrame({"unique_id": [1], "ds": [1.5], "m": [1.0]})
+    with pytest.raises(ValueError, match=r"^`forecasts_df`: "):
+        compute_rectify_residuals(good, bad, models=["m"])
+    with pytest.raises(ValueError, match=r"^`residuals_df`: "):
+        align_rectify_features(bad, np.zeros((1, 1)), models=["m"])
+    with pytest.raises(ValueError, match=r"^`forecasts_df`: "):
+        plot_series(forecasts_df=bad)
+
+
+def test_validate_format_name():
+    with pytest.raises(ValueError, match=r"^`forecasts_df`: "):
+        validate_format(pd.DataFrame({"unique_id": [1]}), name="forecasts_df")
+
+
+def test_check_frame_sorted_mixed_type_ids():
+    df = pd.DataFrame({"id": [1, 1, "a"], "ds": [1, 2, 1]})
+    with pytest.raises(ValueError, match=r"^`df`: column 'id' has mixed types"):
+        check_frame(df, id_col="id", time_col="ds", sorted=True)
+
+
+@pytest.mark.parametrize(
+    "times, freq",
+    [
+        (pd.Series([1, 2]), 0),
+        (pl.Series([1, 2]), 0),
+        (pd.to_datetime(["2000-01-01"]).to_series(), "0D"),
+        (pd.to_datetime(["2000-01-01"]).to_series(), pd.offsets.Day(0)),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "0d"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "0d0h"),
+    ],
+)
+def test_check_freq_rejects_zero(times, freq):
+    with pytest.raises(ValueError, match=r"^`freq`: .*zero"):
+        check_freq(times, freq)
+
+
+@pytest.mark.parametrize(
+    "times, freq",
+    [
+        (pd.Series([1, 2]), -1),
+        (pd.to_datetime(["2000-01-01"]).to_series(), "-1D"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "-1d"),
+    ],
+)
+def test_check_freq_accepts_negative(times, freq):
+    check_freq(times, freq)
+
+
+def test_check_freq_name_prefix():
+    with pytest.raises(ValueError, match=r"^`step`: "):
+        check_freq(pd.Series([1, 2]), "D", name="step")
