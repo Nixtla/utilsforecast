@@ -371,17 +371,20 @@ def match_if_categorical(
                 categories=cat1.tolist() + sorted(missing), ordered=s1.dtype.ordered
             )
             s1 = s1.astype(new_dtype)
-        # rebuild from the values, astype keeps s2's order if only the order differs
-        new_s2 = pd.Series(
-            pd.Categorical(s2, dtype=new_dtype), index=s2.index, name=s2.name
-        )
-        if new_s2.isna().sum() != s2.isna().sum():
-            bad = s2[new_s2.isna() & s2.notna()].unique()[:5]
+        # Both missing values and unmatched IDs get code -1.
+        codes = new_dtype.categories.get_indexer(s2)
+        unmatched = (codes == -1) & s2.notna()
+        if unmatched.any():
+            bad = s2[unmatched].unique()[:5]
             raise ValueError(
                 f"Values with dtype {s2.dtype} don't match the categories with dtype "
                 f"{cat1.dtype}, e.g. {bad.tolist()}."
             )
-        s2 = new_s2
+        s2 = pd.Series(
+            pd.Categorical.from_codes(codes, dtype=new_dtype),
+            index=s2.index,
+            name=s2.name,
+        )
     elif isinstance(s1, pl_Series) and s1.dtype == pl.Categorical:
         with pl.StringCache():
             cat1 = s1.cat.get_categories()
