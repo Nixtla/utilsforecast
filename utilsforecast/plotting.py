@@ -140,7 +140,7 @@ def plot_series(
     elif df is not None:
         validate_format(df, id_col, time_col, target_col)
     elif forecasts_df is not None:
-        validate_format(forecasts_df, id_col, time_col, None)
+        validate_format(forecasts_df, id_col, time_col, None, name="forecasts_df")
 
     # models to plot
     if models is None:
