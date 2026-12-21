@@ -716,6 +716,29 @@ def _parity_inputs(case):
             }
         )
         return forecasts, train, {"metrics": [partial(mase, seasonality=1)]}
+    if case == "cutoff_int+train":
+        df = pd.DataFrame(
+            {
+                "unique_id": ["a"] * 4,
+                "ds": [3, 4, 4, 5],
+                "cutoff": [2, 2, 3, 3],
+                "y": [1.0, 2.0, 2.0, 3.0],
+                "m": [1.5, 2.5, 2.0, 2.0],
+            }
+        )
+        train = pd.DataFrame(
+            {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0, 1.0, 1.0]}
+        )
+        return df, train, {"metrics": [partial(mase, seasonality=1)]}
+    if case in ("cutoff_dt+train", "cutoff+train_per_fold", "missing_train_series"):
+        df, train = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
+        df = df.astype({"unique_id": str})
+        train = train.astype({"unique_id": str})
+        if case != "cutoff+train_per_fold":
+            train = train.drop(columns="cutoff").drop_duplicates(["unique_id", "ds"])
+        if case == "missing_train_series":
+            train = train[train["unique_id"] != df["unique_id"].iloc[0]]
+        return df, train, {"metrics": [mae, partial(mase, seasonality=7)]}
     raise ValueError(case)
 
 
@@ -725,11 +748,26 @@ def _parity_inputs(case):
 @pytest.mark.parametrize("engine", ["dask", "spark"])
 @pytest.mark.parametrize(
     "case",
-    ["no_cutoff", "no_cutoff+train", "cutoff", "cutoff_origin", "reordered+train"],
+    [
+        "no_cutoff",
+        "no_cutoff+train",
+        "cutoff",
+        "cutoff_origin",
+        "reordered+train",
+        "cutoff_dt+train",
+        "cutoff+train_per_fold",
+        "cutoff_int+train",
+        "missing_train_series",
+    ],
 )
 def test_distributed_evaluate_matches_pandas(engine, case, request):
     df, train_df, kwargs = _parity_inputs(case)
-    expected = evaluate(df, train_df=train_df, **kwargs)
+    missing = "are missing from the train_df"
+    if case == "missing_train_series":
+        with pytest.raises(ValueError, match=missing):
+            evaluate(df, train_df=train_df, **kwargs)
+    else:
+        expected = evaluate(df, train_df=train_df, **kwargs)
     if engine == "spark":
         spark = request.getfixturevalue("spark")
 
@@ -745,6 +783,10 @@ def test_distributed_evaluate_matches_pandas(engine, case, request):
         {"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"}
     ):
         res = evaluate(convert(df), train_df=convert(train_df), **kwargs)
+        if case == "missing_train_series":
+            with pytest.raises(Exception, match=missing):
+                fa.as_fugue_df(res).as_pandas()
+            return
         actual = fa.as_fugue_df(res).as_pandas()
     cols = (kwargs.get("cutoff_col", "cutoff"), "unique_id", "metric")
     keys = [c for c in cols if c in expected]

@@ -367,11 +367,14 @@ def _evaluate_wrapper(
     target_col: str,
     cutoff_col: str,
     agg_fn: Optional[str],
+    train_has_cutoff: bool = True,
 ) -> pd.DataFrame:
-    group_cols = _get_group_cols(df, id_col, cutoff_col)
     if "_in_sample" in df:
         in_sample_mask = df["_in_sample"]
-        train_df = df.loc[in_sample_mask, [*group_cols, time_col, target_col]]
+        train_group_cols = (
+            _get_group_cols(df, id_col, cutoff_col) if train_has_cutoff else [id_col]
+        )
+        train_df = df.loc[in_sample_mask, [*train_group_cols, time_col, target_col]]
         df = df.loc[~in_sample_mask].drop(columns="_in_sample")
     else:
         train_df = None
@@ -421,12 +424,19 @@ def _distributed_evaluate(
         raise ValueError("`agg_fn` is not supported in distributed")
     df_cols: list[str] = fa.get_column_names(df)
     group_cols: list[str] = _get_group_cols(df, id_col, cutoff_col)
+    train_has_cutoff = True
     if train_df is not None:
         # align columns in order to vstack them
         def assign_cols(df: pd.DataFrame, cols) -> pd.DataFrame:
             return df.assign(**cols)
 
-        train_cols = [*group_cols, time_col, target_col]
+        train_has_cutoff = cutoff_col in fa.get_column_names(train_df)
+        train_cols = [
+            id_col,
+            *([cutoff_col] if train_has_cutoff else []),
+            time_col,
+            target_col,
+        ]
         extra_cols = [c for c in df_cols if c not in train_cols]
         train_df = fa.select_columns(train_df, train_cols)
         train_df = fa.transform(
@@ -472,8 +482,10 @@ def _distributed_evaluate(
             target_col=target_col,
             cutoff_col=cutoff_col,
             agg_fn=agg_fn,
+            train_has_cutoff=train_has_cutoff,
         ),
-        partition={"by": group_cols, "algo": "coarse"},
+        # every cutoff of a series plus its training rows must meet in one partition
+        partition={"by": [id_col], "algo": "coarse"},
     )
 
 
