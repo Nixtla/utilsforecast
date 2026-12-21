@@ -79,13 +79,11 @@ def test_validate_format():
         df = constructor({"unique_id": [1]})
         assert_raises_with_message(validate_format, "missing: ['ds', 'y']", df)
         df = constructor({"unique_id": [1], "time": ["x"], "y": [1]})
-        (
-            assert_raises_with_message(
-                validate_format,
-                "('time') should have either timestamps or integers",
-                df,
-                time_col="time",
-            ),
+        assert_raises_with_message(
+            validate_format,
+            "('time') should have either timestamps or integers",
+            df,
+            time_col="time",
         )
         for time in [1, datetime.datetime(2000, 1, 1)]:
             df = constructor({"unique_id": [1], "ds": [time], "sales": ["x"]})
@@ -143,32 +141,26 @@ def test_validate_freq():
     assert_raises_with_message(
         validate_freq, "provide a valid integer", pd.Series([1, 2]), "D"
     )
-    (
-        assert_raises_with_message(
-            validate_freq,
-            "provide a valid pandas or polars offset",
-            pd.to_datetime(["2000-01-01"]).to_series(),
-            1,
-        ),
+    assert_raises_with_message(
+        validate_freq,
+        "provide a valid pandas or polars offset",
+        pd.to_datetime(["2000-01-01"]).to_series(),
+        1,
     )
     assert_raises_with_message(
         validate_freq, "provide a valid integer", pl.Series([1, 2]), "1d"
     )
-    (
-        assert_raises_with_message(
-            validate_freq,
-            "provide a valid pandas or polars offset",
-            pl.Series([datetime.datetime(2000, 1, 1)]),
-            1,
-        ),
+    assert_raises_with_message(
+        validate_freq,
+        "provide a valid pandas or polars offset",
+        pl.Series([datetime.datetime(2000, 1, 1)]),
+        1,
     )
-    (
-        assert_raises_with_message(
-            validate_freq,
-            "valid polars offset",
-            pl.Series([datetime.datetime(2000, 1, 1)]),
-            "D",
-        ),
+    assert_raises_with_message(
+        validate_freq,
+        "valid polars offset",
+        pl.Series([datetime.datetime(2000, 1, 1)]),
+        "D",
     )
 
 
@@ -191,7 +183,10 @@ def test_ensure_time_dtype_mixed_offsets(constructor, ds):
     [
         (["2020-01-01 10:00+01:00", "2020-01-02 10:00+01:00"], 1),
         (["2020-01-01T10:00:00-0500", None], -5),
+        (["2020-01-01T10:00:00-05", None], -5),
         (["2020-01-01T10:00:00Z"], 0),
+        (["2020-01-01 10:00+01", "2020-01-02 10:00+01"], 1),
+        (["2020-01-01 10:00:00 +01:00"], 1),
         (["2020-01-01T10:00:00"], None),
     ],
 )
@@ -231,6 +226,34 @@ def test_validate_freq_rejects(times, freq):
         validate_freq(times, freq)
 
 
+@pytest.mark.parametrize("freq", ["1mo_saturating", "1d12h", "-1d"])
+def test_validate_freq_polars_accepts(freq):
+    validate_freq(pl.Series([datetime.datetime(2000, 1, 1)]), freq)
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_ensure_time_dtype_unknown_offset_spelling(constructor):
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(constructor({"ds": ["2020-01-01 10:00 UTC"]}))
+
+
+def test_ensure_time_dtype_half_hour_offset():
+    ds = ["2020-01-01T10:00:00+05:30"]
+    out = ensure_time_dtype(pd.DataFrame({"ds": ds}))["ds"]
+    assert out.dt.hour.tolist() == [10]
+    assert out.iloc[0].utcoffset() == datetime.timedelta(hours=5, minutes=30)
+    with pytest.raises(ValueError, match="named time zone such as 'Asia/Kolkata'"):
+        ensure_time_dtype(pl.DataFrame({"ds": ds}))
+
+
+def test_ensure_time_dtype_non_string_object_row():
+    # the offset strip turns non-strings into nulls, which mustn't become NaT
+    ds = ["2000-01-01 10:00+01:00"] * 1000
+    ds[500] = datetime.datetime(2000, 1, 1)
+    with pytest.raises(ValueError):
+        ensure_time_dtype(pd.DataFrame({"ds": ds}))
+
+
 _PARITY_DATA = {
     "int": {"unique_id": [1, 1], "ds": [1, 2], "y": [1.0, 2.0]},
     "dt": {
@@ -249,6 +272,7 @@ _PARITY_DATA = {
         "ds": ["2000-01-01T10:00+01:00", "2000-01-02T10:00+02:00"],
         "y": [1, 2],
     },
+    "dmy_ds": {"unique_id": [1, 1], "ds": ["31-12-2020", "01-01-2021"], "y": [1, 2]},
     "bad_str_ds": {"unique_id": [1, 1], "ds": ["hello", "x"], "y": [1, 2]},
     "float_ds": {"unique_id": [1, 1], "ds": [1.0, 2.0], "y": [1, 2]},
     "null_id": {"unique_id": ["a", None], "ds": [1, 2], "y": [1, 2]},
@@ -277,6 +301,7 @@ def _outcome(fn, *args):
             "str_ds",
             "offset_ds",
             "mixed_offset_ds",
+            "dmy_ds",
             "bad_str_ds",
             "float_ds",
         ]
@@ -304,3 +329,25 @@ def test_validate_freq_parity(data, freq):
     pd_out = _outcome(validate_freq, pd.Series(df["ds"]), freq)
     pl_out = _outcome(validate_freq, pl.Series(df["ds"]), freq)
     assert pd_out == pl_out
+
+
+@pytest.mark.parametrize(
+    "constructor, ds",
+    [
+        (pd.DataFrame, ["31-12-2020", "01-01-2021"]),
+        (pl.DataFrame, ["31-12-2020", "01-01-2021"]),
+        # polars can't infer month-first dates, on main too
+        (pd.DataFrame, ["12-31-2020", "01-01-2021"]),
+    ],
+)
+def test_ensure_time_dtype_dash_dates(constructor, ds):
+    out = nw.from_native(ensure_time_dtype(constructor({"ds": ds})))["ds"]
+    assert out.dtype == nw.Datetime
+    assert out.dt.year().to_list()[0] == 2020
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_ensure_time_dtype_unparsed_row_raises(constructor):
+    # pandas reads "" as NaT instead of failing like polars
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(constructor({"ds": ["2000-01-01", ""]}))
