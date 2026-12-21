@@ -1,5 +1,6 @@
 import datetime
 
+import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -171,12 +172,37 @@ def test_validate_freq():
     )
 
 
-def test_ensure_time_dtype_mixed_offsets_pandas():
-    df = pd.DataFrame(
-        {"ds": ["2020-01-01T00:00:00+01:00", "2020-01-02T00:00:00+02:00"]}
-    )
-    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
-        ensure_time_dtype(df)
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize(
+    "ds",
+    [
+        ["2020-01-01T00:00:00+01:00", "2020-01-02T00:00:00+02:00"],
+        ["2020-01-01T00:00:00+01:00", "2020-01-02T00:00:00"],
+    ],
+)
+def test_ensure_time_dtype_mixed_offsets(constructor, ds):
+    with pytest.raises(ValueError, match="multiple UTC offsets"):
+        ensure_time_dtype(constructor({"ds": ds}))
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize(
+    "ds, tz",
+    [
+        (["2020-01-01 10:00+01:00", "2020-01-02 10:00+01:00"], 1),
+        (["2020-01-01T10:00:00-0500", None], -5),
+        (["2020-01-01T10:00:00Z"], 0),
+        (["2020-01-01T10:00:00"], None),
+    ],
+)
+def test_ensure_time_dtype_keeps_offset(constructor, ds, tz):
+    out = nw.from_native(ensure_time_dtype(constructor({"ds": ds})))["ds"]
+    assert out.dt.hour().to_list()[0] == 10
+    first = out.to_list()[0]
+    if tz is None:
+        assert first.tzinfo is None
+    else:
+        assert first.utcoffset() == datetime.timedelta(hours=tz)
 
 
 def test_ensure_time_dtype_mixed_formats_polars():
@@ -213,6 +239,16 @@ _PARITY_DATA = {
         "y": [1, 2],
     },
     "str_ds": {"unique_id": [1, 1], "ds": ["2000-01-01", "2000-01-02"], "y": [1, 2]},
+    "offset_ds": {
+        "unique_id": [1, 1],
+        "ds": ["2000-01-01T10:00+01:00", "2000-01-02T10:00+01:00"],
+        "y": [1, 2],
+    },
+    "mixed_offset_ds": {
+        "unique_id": [1, 1],
+        "ds": ["2000-01-01T10:00+01:00", "2000-01-02T10:00+02:00"],
+        "y": [1, 2],
+    },
     "bad_str_ds": {"unique_id": [1, 1], "ds": ["hello", "x"], "y": [1, 2]},
     "float_ds": {"unique_id": [1, 1], "ds": [1.0, 2.0], "y": [1, 2]},
     "null_id": {"unique_id": ["a", None], "ds": [1, 2], "y": [1, 2]},
@@ -235,7 +271,15 @@ def _outcome(fn, *args):
     [(k, validate_format) for k in _PARITY_DATA]
     + [
         (k, ensure_time_dtype)
-        for k in ["int", "dt", "str_ds", "bad_str_ds", "float_ds"]
+        for k in [
+            "int",
+            "dt",
+            "str_ds",
+            "offset_ds",
+            "mixed_offset_ds",
+            "bad_str_ds",
+            "float_ds",
+        ]
     ],
 )
 def test_backend_parity(data, fn):

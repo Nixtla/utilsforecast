@@ -45,27 +45,69 @@ def _has_nulls(s: Series) -> bool:
     return _nw_series(s).null_count() > 0
 
 
+_UTC_OFFSET = r"(?:Z|[+-]\d{2}:?\d{2})$"
+
+
 def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
     """Make sure that `time_col` contains timestamps or integers.
-    If it contains strings, try to cast them as timestamps."""
+
+    If it contains strings, they are parsed as timestamps, the same way on
+    pandas and polars:
+
+    * strings without a UTC offset give naive timestamps.
+    * strings that all carry the same UTC offset (`+01:00`, `+0100` or `Z`)
+      keep that fixed offset, e.g. `"2020-01-01 10:00+01:00"` has hour 10.
+      Polars only has whole-hour fixed offsets, so other offsets raise there.
+    * strings with different offsets, or with and without an offset, raise a
+      ValueError: convert them to a single time zone first.
+    """
     if _is_dt_or_int(df[time_col]):
         return df
     frame = nw.from_native(df, eager_only=True)
     if frame.schema[time_col] != nw.String:
         raise ValueError(f"'{time_col}' should have valid timestamps or integers.")
+    times = frame[time_col]
+    has_offset = times.str.contains(_UTC_OFFSET).fill_null(False)
+    # normalize every offset spelling to +HHMM
+    offsets = (
+        times.str.replace("Z$", "+0000")
+        .str.tail(6)
+        .str.replace_all(":", "")
+        .str.tail(5)
+        .filter(has_offset)
+        .unique()
+    )
+    n_with_offset = has_offset.sum()
+    if n_with_offset and (offsets.len() > 1 or n_with_offset < times.count()):
+        raise ValueError(
+            f"The time column ('{time_col}') has multiple UTC offsets. "
+            "Please convert it to a single time zone first."
+        )
     parse_err_msg = (
         f"Failed to parse '{time_col}' from string to datetime. "
         "Please make sure that it contains valid timestamps or integers."
     )
     try:
-        # offsets are normalized to UTC on every backend
-        frame = frame.with_columns(nw.col(time_col).str.to_datetime())
+        # parse the wall clock, then attach the offset, so no backend shifts to UTC
+        parsed = times.str.replace(_UTC_OFFSET, "").str.to_datetime()
     except Exception as e:  # each backend raises its own parse error type
         raise ValueError(parse_err_msg) from e
-    # pandas 2 returns an object column for mixed offsets instead of raising
-    if frame.schema[time_col] != nw.Datetime:
+    # pandas parses offset spellings the regex doesn't know (`+01`, ` UTC`) and
+    # converts them to UTC, or returns an object column if they differ (pandas 2);
+    # polars rejects them
+    if parsed.dtype != nw.Datetime or parsed.dtype.time_zone is not None:
         raise ValueError(parse_err_msg)
-    return frame.to_native()
+    if offsets.len():
+        off = offsets.item()
+        tz = "UTC" if off == "+0000" else f"{off[:3]}:{off[3:]}"
+        try:
+            parsed = parsed.dt.replace_time_zone(tz)
+        except Exception as e:  # polars has no fixed offsets like +05:30
+            raise ValueError(
+                f"The UTC offset '{tz}' in '{time_col}' isn't supported by this "
+                "backend. Please convert it to a named time zone first."
+            ) from e
+    return frame.with_columns(parsed.alias(time_col)).to_native()
 
 
 def validate_format(
