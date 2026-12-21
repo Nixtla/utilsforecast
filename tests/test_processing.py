@@ -939,6 +939,44 @@ def test_time_ranges_month_offset_pl():
     )
 
 
+@pytest.mark.parametrize(
+    "start, pd_freq, pl_freq",
+    [
+        (datetime.date(2024, 6, 30), "3ME", "3mo"),
+        (datetime.date(2024, 6, 30), "QE", "1q"),
+        (datetime.date(2024, 6, 30), "2QE", "2q"),
+        (datetime.date(2024, 11, 30), "QE-NOV", "1q"),
+        (datetime.date(2023, 2, 28), "YE-FEB", "1y"),
+        (datetime.date(2024, 2, 29), "YE-FEB", "1y"),
+        # not month ends, the day has to be kept
+        (datetime.date(2024, 4, 1), "QS", "1q"),
+        (datetime.date(2024, 6, 15), pd.DateOffset(months=3), "1q"),
+        (datetime.date(2024, 6, 15), pd.DateOffset(years=1), "1y"),
+    ],
+)
+def test_make_future_dataframe_calendar_freqs_match_pd(start, pd_freq, pl_freq):
+    res = make_future_dataframe(pl.Series(["a"]), pl.Series([start]), pl_freq, h=5)
+    expected = make_future_dataframe(
+        pd.Series(["a"]), pd.Series([pd.Timestamp(start)]), pd_freq, h=5
+    )
+    assert res["ds"].to_list() == expected["ds"].dt.date.tolist()
+
+
+@pytest.mark.parametrize("is_sorted", [True, False])
+def test_backtest_splits_quarter_ends_pl(is_sorted):
+    ds = pd.date_range("2022-03-31", periods=10, freq="QE").date.tolist()
+    df = pl.DataFrame({"unique_id": ["a"] * 10, "ds": ds, "y": range(10)})
+    if not is_sorted:
+        df = df.reverse()
+    splits = backtest_splits(
+        df, n_windows=3, h=1, id_col="unique_id", time_col="ds", freq="1q"
+    )
+    for i, (cutoffs, train, valid) in enumerate(splits):
+        assert cutoffs["cutoff"].to_list() == [ds[6 + i]]
+        assert sorted(train["ds"]) == ds[: 7 + i]
+        assert valid["ds"].to_list() == [ds[7 + i]]
+
+
 # dates
 def test_dates_with_different_months_pl():
     dates = pl.Series([datetime.date(2000, 1, 1), datetime.date(2010, 10, 10)])
