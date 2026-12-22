@@ -868,3 +868,51 @@ def test_decorator_flag_grid(kind, mask, skipna, agg):
     if mask == "component" and skipna and n_inputs > 1:
         # only "first" read the null: "last" keeps every row
         np.testing.assert_array_equal(out_null["m1"], out["m1"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_safe_div_preserves_null_numerator_when_zero_division_set(engine):
+    import utilsforecast.losses as ufl
+
+    train_pd = pd.DataFrame(
+        {
+            "unique_id": ["c", "c", "c"],
+            "ds": [1, 2, 3],
+            "y": [5.0, 5.0, 5.0],
+        }
+    )
+    df_pd = pd.DataFrame(
+        {
+            "unique_id": ["c", "c"],
+            "ds": [4, 5],
+            "y": [5.0, 5.0],
+            "m_null": [np.nan, np.nan],
+            "m_ok": [5.0, 5.0],
+            "base": [5.0, 5.0],
+        }
+    )
+    if engine == "polars":
+        train = pl.from_pandas(train_pd)
+        df = pl.from_pandas(df_pd).with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("m_null")
+        )
+    else:
+        train = train_pd
+        df = df_pd
+
+    for fn, models_arg in (
+        (partial(ufl.mase, seasonality=1, train_df=train), ["m_null", "m_ok"]),
+        (partial(ufl.msse, seasonality=1, train_df=train), ["m_null", "m_ok"]),
+        (partial(ufl.rmsse, seasonality=1, train_df=train), ["m_null", "m_ok"]),
+        (partial(ufl.rmae, baseline="base"), ["m_null", "m_ok"]),
+        (
+            partial(ufl.scaled_quantile_loss, q=0.5, seasonality=1, train_df=train),
+            {"m_null": "m_null", "m_ok": "m_ok"},
+        ),
+    ):
+        res = fn(df, models=models_arg, zero_division=0.0)
+        res_pd = res.to_pandas() if isinstance(res, pl.DataFrame) else res
+        assert pd.isna(res_pd["m_null"].iloc[0]), (
+            f"{fn} returned {res_pd['m_null'].iloc[0]}"
+        )
+        assert res_pd["m_ok"].iloc[0] == 0.0
