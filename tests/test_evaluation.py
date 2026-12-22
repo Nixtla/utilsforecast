@@ -1461,6 +1461,44 @@ def test_pareto_frontier_is_dominated():
     assert not result_mixed[1]
 
 
+@pytest.mark.parametrize("direction", [1.0, -1.0])
+def test_pareto_frontier_is_dominated_missing_scores(direction):
+    from utilsforecast.model_selection import ParetoFrontier
+
+    nan = np.nan
+    directions = np.array([direction, direction])
+
+    # a missing score is worse than any other one
+    data = np.array([[1.0, 1.0], [nan, nan], [1.0, nan], [0.5, nan], [2.0, nan]])
+    result = ParetoFrontier.is_dominated(data, directions)
+    better = 3 if direction == 1 else 4
+    expected = np.array([i not in (0, better) for i in range(5)])
+    np.testing.assert_array_equal(result, expected)
+
+    # a metric that is missing for every model doesn't affect the result
+    data = np.array([[1.0, 1.0, nan], [2.0, 1.0, nan], [1.0, 1.0, nan]])
+    result = ParetoFrontier.is_dominated(data, np.append(directions, direction))
+    best = data[:, 0].min() if direction == 1 else data[:, 0].max()
+    np.testing.assert_array_equal(result, data[:, 0] != best)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pareto_frontier_undefined_metric(engine):
+    from utilsforecast.model_selection import ParetoFrontier
+
+    # the percentage error is undefined when all of the actuals are zero
+    df = pd.DataFrame({"unique_id": 0, "ds": range(4), "y": 0.0})
+    df["good"] = 0.1
+    df["bad"] = 1.0
+    df["missing"] = np.nan
+    if engine == "polars":
+        df = pl.from_pandas(df, nan_to_null=False)
+    scores = evaluate(df, metrics=[mae, rmse, mape], agg_fn="mean")
+
+    pareto_df = ParetoFrontier.find_non_dominated(scores)
+    assert list(pareto_df.columns) == ["metric", "good"]
+
+
 def test_pareto_frontier_evaluate_output():
     from utilsforecast.model_selection import ParetoFrontier
 
