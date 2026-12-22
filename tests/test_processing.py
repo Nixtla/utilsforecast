@@ -210,6 +210,22 @@ def test_match_if_categorical_pd_mismatched_values(s2, bad):
         match_if_categorical(s1, s2)
 
 
+@pytest.mark.parametrize(
+    "cats, s2, expected_cats",
+    [
+        (["a", "b"], pd.Series([], dtype=object), ["a", "b"]),
+        (["a", "b"], pd.Series(["b", "c"], dtype=object), ["a", "b", "c"]),
+        (pd.array([1, 2], dtype="Int64"), pd.Series([2, 3]), [1, 2, 3]),
+    ],
+)
+def test_match_if_categorical_pd_non_numpy_categories(cats, s2, expected_cats):
+    s1 = pd.Series(pd.Categorical(cats))
+    m1, m2 = match_if_categorical(s1, s2)
+    assert m1.cat.categories.tolist() == expected_cats
+    assert m2.cat.categories.tolist() == expected_cats
+    assert m2.astype(object).tolist() == s2.tolist()
+
+
 @pytest.mark.filterwarnings("error")
 def test_vertical_concat_pd_mismatched_values():
     df1 = pd.DataFrame({"uid": pd.Categorical([1, 2])})
