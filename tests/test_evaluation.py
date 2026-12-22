@@ -1,7 +1,6 @@
 import inspect
 import sys
 from functools import partial
-from itertools import product
 from typing import Dict, List
 
 import dask
@@ -13,8 +12,6 @@ import pandas as pd
 import polars as pl
 import polars.testing
 import pytest
-from dask.distributed import Client
-from packaging.version import Version
 from pyspark.sql import SparkSession
 
 import utilsforecast.processing as ufp
@@ -672,116 +669,130 @@ def test_losses_match_reference_implementation(setup_series, setup_models):
             )
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="Distributed tests are not supported on Windows"
-)
-@pytest.mark.skipif(
-    Version(pd.__version__) >= Version("3.0"),
-    reason="does not work on pandas >= 3.0",
-)
-def test_distributed_evaluate(setup_series):
+@pytest.fixture(scope="module")
+def spark():
     import test_loss_spec
     from pyspark import cloudpickle
 
     # spark workers cannot import test modules: ship the test losses by value
     cloudpickle.register_pickle_by_value(test_loss_spec)
-    level = [80, 95]
-    spark = SparkSession.builder.getOrCreate()
-    spark.sparkContext.setLogLevel("FATAL")
+    session = SparkSession.builder.getOrCreate()
+    session.sparkContext.setLogLevel("FATAL")
+    return session
 
-    # Use processes=False to avoid deadlocks in CI
-    Client(processes=False)
 
-    dask.config.set({"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"})
-    dask_df = dd.from_pandas(setup_series, npartitions=2)
-    spark_df = spark.createDataFrame(setup_series).repartition(2)
-    for distributed_df, use_train in product([dask_df, spark_df], [True, False]):
-        distr_metrics = [rmse, mae, _abs_error]
-        if use_train:
-            distr_metrics.append(partial(mase, seasonality=7))
-            distr_metrics.append(partial(_mase, seasonality=7))
-            local_train = setup_series
-            distr_train = distributed_df
-        else:
-            local_train = None
-            distr_train = None
-        local_res = evaluate(
-            setup_series, metrics=distr_metrics, level=level, train_df=local_train
+def _parity_inputs(case):
+    """Return (df, train_df or None, evaluate kwargs) for a parity case."""
+    if case in ("no_cutoff", "no_cutoff+train"):
+        df = generate_series(10, n_models=2, level=[80, 95])
+        df["unique_id"] = df["unique_id"].astype("int")
+        metrics = [rmse, mae, _abs_error]
+        if case == "no_cutoff":
+            return df, None, {"metrics": metrics, "level": [80, 95]}
+        metrics += [partial(mase, seasonality=7), partial(_mase, seasonality=7)]
+        return df, df, {"metrics": metrics, "level": [80, 95]}
+    if case in ("cutoff", "cutoff_origin"):
+        df, _ = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
+        df = df.astype({"unique_id": str})
+        kwargs = {"metrics": [mae, rmse]}
+        if case == "cutoff_origin":
+            df = df.rename(columns={"cutoff": "origin"})
+            kwargs["cutoff_col"] = "origin"
+        return df, None, kwargs
+    if case == "reordered+train":
+        forecasts = pd.DataFrame(
+            {
+                "model": [11.0, 24.0],
+                "unique_id": ["a", "b"],
+                "ds": [3, 3],
+                "y": [10.0, 20.0],
+            }
         )
-        distr_res = fa.as_fugue_df(
-            evaluate(
-                distributed_df,
-                metrics=distr_metrics,
-                level=level,
-                train_df=distr_train,
-            )
-        ).as_pandas()
-        pd.testing.assert_frame_equal(
-            local_res.sort_values(["unique_id", "metric"]).reset_index(drop=True),
-            distr_res.sort_values(["unique_id", "metric"]).reset_index(drop=True),
-            check_dtype=False,
+        train = pd.DataFrame(
+            {
+                "unique_id": ["a", "a", "b", "b"],
+                "ds": [1, 2, 1, 2],
+                "y": [6.0, 8.0, 14.0, 17.0],
+            }
         )
+        return forecasts, train, {"metrics": [partial(mase, seasonality=1)]}
+    if case == "cutoff_int+train":
+        df = pd.DataFrame(
+            {
+                "unique_id": ["a"] * 4,
+                "ds": [3, 4, 4, 5],
+                "cutoff": [2, 2, 3, 3],
+                "y": [1.0, 2.0, 2.0, 3.0],
+                "m": [1.5, 2.5, 2.0, 2.0],
+            }
+        )
+        train = pd.DataFrame(
+            {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0, 1.0, 1.0]}
+        )
+        return df, train, {"metrics": [partial(mase, seasonality=1)]}
+    if case in ("cutoff_dt+train", "cutoff+train_per_fold", "missing_train_series"):
+        df, train = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
+        df = df.astype({"unique_id": str})
+        train = train.astype({"unique_id": str})
+        if case != "cutoff+train_per_fold":
+            train = train.drop(columns="cutoff").drop_duplicates(["unique_id", "ds"])
+        if case == "missing_train_series":
+            train = train[train["unique_id"] != df["unique_id"].iloc[0]]
+        return df, train, {"metrics": [mae, partial(mase, seasonality=7)]}
+    raise ValueError(case)
 
 
 @pytest.mark.skipif(
     sys.platform == "win32", reason="Distributed tests are not supported on Windows"
 )
-@pytest.mark.parametrize("cutoff_col", ["cutoff", "origin"])
-def test_distributed_evaluate_keeps_group_keys(cutoff_col):
-    cv_df, _ = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
-    cv_df = cv_df.rename(columns={"cutoff": cutoff_col}).astype({"unique_id": str})
-    Client(processes=False, n_workers=2, threads_per_worker=1)
-    dask.config.set({"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"})
-    keys = [cutoff_col, "unique_id", "metric"]
-    local_res = evaluate(cv_df, metrics=[mae, rmse], cutoff_col=cutoff_col)
-    distr_res = fa.as_fugue_df(
-        evaluate(
-            dd.from_pandas(cv_df, npartitions=2),
-            metrics=[mae, rmse],
-            cutoff_col=cutoff_col,
-        )
-    ).as_pandas()
-    pd.testing.assert_frame_equal(
-        local_res.sort_values(keys).reset_index(drop=True),
-        distr_res.sort_values(keys).reset_index(drop=True),
-        check_dtype=False,
-    )
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32" or Version(pd.__version__) >= Version("3.0"),
-    reason="Dask evaluation is unsupported on Windows or pandas >= 3.0",
+@pytest.mark.parametrize("engine", ["dask", "spark"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no_cutoff",
+        "no_cutoff+train",
+        "cutoff",
+        "cutoff_origin",
+        "reordered+train",
+        "cutoff_dt+train",
+        "cutoff+train_per_fold",
+        "cutoff_int+train",
+        "missing_train_series",
+    ],
 )
-def test_distributed_evaluate_aligns_training_columns():
-    forecasts = pd.DataFrame(
-        {
-            "model": [11.0, 24.0],
-            "unique_id": ["a", "b"],
-            "ds": [3, 3],
-            "y": [10.0, 20.0],
-        }
-    )
-    train = pd.DataFrame(
-        {
-            "unique_id": ["a", "a", "b", "b"],
-            "ds": [1, 2, 1, 2],
-            "y": [6.0, 8.0, 14.0, 17.0],
-        }
-    )
-    metrics = [partial(mase, seasonality=1)]
-    expected = evaluate(forecasts, metrics, train_df=train)
+def test_distributed_evaluate_matches_pandas(engine, case, request):
+    df, train_df, kwargs = _parity_inputs(case)
+    missing = "are missing from the train_df"
+    if case == "missing_train_series":
+        with pytest.raises(ValueError, match=missing):
+            evaluate(df, train_df=train_df, **kwargs)
+    else:
+        expected = evaluate(df, train_df=train_df, **kwargs)
+    if engine == "spark":
+        spark = request.getfixturevalue("spark")
+
+        def convert(x):
+            return None if x is None else spark.createDataFrame(x).repartition(2)
+
+    else:
+
+        def convert(x):
+            return None if x is None else dd.from_pandas(x, npartitions=2)
+
     with dask.config.set(
         {"dataframe.shuffle.method": "tasks", "scheduler": "synchronous"}
     ):
-        distributed = evaluate(
-            dd.from_pandas(forecasts, npartitions=2),
-            metrics,
-            train_df=dd.from_pandas(train, npartitions=2),
-        )
-        result = fa.as_fugue_df(distributed).as_pandas()
+        res = evaluate(convert(df), train_df=convert(train_df), **kwargs)
+        if case == "missing_train_series":
+            with pytest.raises(Exception, match=missing):
+                fa.as_fugue_df(res).as_pandas()
+            return
+        actual = fa.as_fugue_df(res).as_pandas()
+    cols = (kwargs.get("cutoff_col", "cutoff"), "unique_id", "metric")
+    keys = [c for c in cols if c in expected]
     pd.testing.assert_frame_equal(
-        result.sort_values("unique_id").reset_index(drop=True),
-        expected,
+        expected.sort_values(keys).reset_index(drop=True),
+        actual.sort_values(keys).reset_index(drop=True),
         check_dtype=False,
     )
 
