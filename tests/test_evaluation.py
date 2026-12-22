@@ -1461,6 +1461,29 @@ def test_pareto_frontier_is_dominated():
     assert not result_mixed[1]
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pareto_frontier_plot_requires_aggregated_scores(engine):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from utilsforecast.model_selection import ParetoFrontier
+
+    # model1 is better for the first series, but model2 is better on average
+    df = pd.DataFrame({"unique_id": [0, 0, 1, 1], "ds": [0, 1, 0, 1], "y": 1.0})
+    df["model1"] = [1.0, 1.0, 9.0, 9.0]
+    df["model2"] = 2.0
+    if engine == "polars":
+        df = pl.from_pandas(df)
+
+    scores = evaluate(df, metrics=[mae, rmse])
+    with pytest.raises(ValueError, match="Expected a single row per metric"):
+        ParetoFrontier.plot_pareto_2d(scores, "mae", "rmse")
+
+    scores = evaluate(df, metrics=[mae, rmse], agg_fn="mean")
+    ax = ParetoFrontier.plot_pareto_2d(scores, "mae", "rmse")
+    points = {text.get_text(): text.xy for text in ax.texts}
+    plt.close(ax.figure)
+    assert points == {"model1": (4.0, 4.0), "model2": (1.0, 1.0)}
+
+
 def test_pareto_frontier_evaluate_output():
     from utilsforecast.model_selection import ParetoFrontier
 
