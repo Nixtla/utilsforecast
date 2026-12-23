@@ -49,6 +49,7 @@ dev = [
     "pandas[plot]",
     "plotly",
     "plotly-resampler; python_version < '3.14'",
+    "meteorjson[orjson]>=3.13,<4",  # serves plotly-resampler's `import orjson`
     "polars[numpy]>=1.0",
     "pytest",
     "pytest-cov",
@@ -101,3 +102,7 @@ show_missing = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--cov utilsforecast -vv"
+
+[tool.uv]
+# orjson has no patched release for GHSA-x24x-6cph-g679; meteorjson is Trail of Bits' patched fork.
+exclude-dependencies = ["orjson"]
