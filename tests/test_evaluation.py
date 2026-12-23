@@ -730,6 +730,11 @@ def _parity_inputs(case):
             {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0, 1.0, 1.0]}
         )
         return df, train, {"metrics": [partial(mase, seasonality=1)]}
+    if case == "unused_train":
+        df, _ = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
+        df = df.astype({"unique_id": str})
+        # no target column: it would fail if the training data were used
+        return df, df[["unique_id", "ds"]], {"metrics": [mae, rmse]}
     if case in ("cutoff_dt+train", "cutoff+train_per_fold", "missing_train_series"):
         df, train = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
         df = df.astype({"unique_id": str})
@@ -758,6 +763,7 @@ def _parity_inputs(case):
         "cutoff+train_per_fold",
         "cutoff_int+train",
         "missing_train_series",
+        "unused_train",
     ],
 )
 def test_distributed_evaluate_matches_pandas(engine, case, request):

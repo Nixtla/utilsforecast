@@ -425,7 +425,7 @@ def _distributed_evaluate(
     df_cols: list[str] = fa.get_column_names(df)
     group_cols: list[str] = _get_group_cols(df, id_col, cutoff_col)
     train_has_cutoff: bool = True
-    if train_df is not None:
+    if train_df is not None and any(_as_loss(m)[1].needs_train for m in metrics):
         # align columns in order to vstack them
         def assign_cols(df: pd.DataFrame, cols) -> pd.DataFrame:
             return df.assign(**cols)
