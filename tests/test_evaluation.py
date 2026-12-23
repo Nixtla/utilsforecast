@@ -1802,3 +1802,85 @@ def test_evaluate_output_sorted_and_reset(engine, agg_fn):
     assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
     if engine == "pandas":
         assert res.index.equals(pd.RangeIndex(len(res)))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("with_cutoff", [False, True])
+def test_evaluate_warns_model_without_forecasts(engine, with_cutoff):
+    df = pd.DataFrame(
+        {
+            "unique_id": np.repeat(["a", "b", "c"], 2),
+            "ds": np.tile([1, 2], 3),
+            "y": np.arange(6.0),
+            "m1": [np.nan, 1.0, 2.0, 3.0, 4.0, 5.0],  # partially missing: no warning
+            "m2": [0.0, 1.0, np.nan, np.nan, 4.0, 5.0],
+            "m1-lo-80": np.nan,  # interval columns don't count
+        }
+    )
+    if with_cutoff:
+        df["cutoff"] = 0
+    unit = "(cutoff, series) pairs" if with_cutoff else "series"
+    expected = mae(df, ["m1", "m2"], cutoff_col="cutoff")
+    df = _to_engine(df, engine)
+    with pytest.warns(UserWarning, match="with no values") as rec:
+        res = evaluate(df, [mae])
+    assert len(rec) == 1
+    assert f"{unit}: {{'m2': 1}} (out of 3 {unit})" in str(rec[0].message)
+    np.testing.assert_allclose(
+        nw.from_native(res).select("m1", "m2").to_numpy(), expected[["m1", "m2"]]
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evaluate(df, [mae], models=["m1"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_warns_on_columns_the_metrics_read(engine):
+    pdf = pd.DataFrame(
+        {
+            "unique_id": np.repeat(["a", "b", "c"], 2),
+            "ds": np.tile([1, 2], 3),
+            "y": np.arange(6.0),
+            "m1": [0.0, 1.0, 2.0, 3.0, np.nan, np.nan],  # c: no point forecasts
+            "m1-lo-80": [-1.0, 0.0, np.nan, np.nan, 3.0, 4.0],  # b: no intervals
+            "m1-hi-80": [1.0, 2.0, np.nan, np.nan, 5.0, 6.0],
+        }
+    )
+    df = _to_engine(pdf, engine)
+    with pytest.warns(UserWarning, match="with no values") as rec:
+        evaluate(df, [coverage], level=[80])
+    assert len(rec) == 1
+    assert "{'m1-lo-80': 1, 'm1-hi-80': 1} (out of 3 series)" in str(rec[0].message)
+    with pytest.warns(UserWarning, match="with no values") as rec:
+        evaluate(df, [mae, coverage], level=[80])
+    assert len(rec) == 1
+    assert "{'m1': 1, 'm1-lo-80': 1, 'm1-hi-80': 1}" in str(rec[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # empty point column, valid intervals: interval metrics don't read it
+        evaluate(
+            _to_engine(pdf[pdf["unique_id"] != "b"], engine), [coverage], level=[80]
+        )
+        # duplicate model names are deduplicated, as on main
+        ok = _to_engine(pdf.iloc[:2], engine)
+        res = evaluate(ok, [mae], models=["m1", "m1"])
+    assert nw.from_native(res).columns == ["unique_id", "metric", "m1"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_warns_when_mqloss_skips_an_empty_quantile(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "ds": [1, 2],
+            "y": [1.0, 2.0],
+            "m1": [1.0, 2.0],
+            "m1-lo-80": np.nan,
+            "m1-hi-80": [2.0, 3.0],
+        }
+    )
+    with pytest.warns(UserWarning, match="remaining quantiles only") as rec:
+        res = evaluate(_to_engine(df, engine), [mqloss], level=[80])
+    assert len(rec) == 1
+    assert "{'m1-lo-80': 1}" in str(rec[0].message)
+    assert np.isfinite(nw.from_native(res)["m1"].to_numpy()).all()
