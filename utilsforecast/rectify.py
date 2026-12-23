@@ -79,7 +79,13 @@ def compute_rectify_residuals(
             (actual - forecast).
     """
     validate_format(df, id_col=id_col, time_col=time_col, target_col=target_col)
-    validate_format(forecasts_df, id_col=id_col, time_col=time_col, target_col=None)
+    validate_format(
+        forecasts_df,
+        id_col=id_col,
+        time_col=time_col,
+        target_col=None,
+        name="forecasts_df",
+    )
     missing_models = sorted(set(models) - set(forecasts_df.columns))
     if missing_models:
         raise ValueError(f"forecasts_df is missing model columns: {missing_models}")
@@ -189,7 +195,13 @@ def align_rectify_features(
             In horizon_aware mode: (X_with_horizon_col, {model_name: residuals}).
     """
     _validate_mode(mode)
-    validate_format(residuals_df, id_col=id_col, time_col=time_col, target_col=None)
+    validate_format(
+        residuals_df,
+        id_col=id_col,
+        time_col=time_col,
+        target_col=None,
+        name="residuals_df",
+    )
     residuals = nw.from_native(residuals_df)
     if "horizon" not in residuals.columns:
         raise ValueError("residuals_df is missing horizon column")
