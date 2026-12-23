@@ -371,3 +371,79 @@ def test_ensure_time_dtype_unparsed_row_raises(constructor):
     # pandas reads "" as NaT instead of failing like polars
     with pytest.raises(ValueError, match="Failed to parse 'ds'"):
         ensure_time_dtype(constructor({"ds": ["2000-01-01", ""]}))
+
+
+_SHORTCUT_DS = [
+    ["2020-01-01", "2020-01-02"],
+    ["2020-01-01 10:00:00", "2020-01-02 11:30:00"],
+    ["2020-01-01T10:00", "2020-01-02T11:30"],
+    ["2020-01-01 10:00:00.123", "2020-01-02 11:30:00.456"],
+    ["31-12-2020", "01-01-2021"],
+    ["2020-01-01 10:00:00Z", "2020-01-02 11:30:00Z"],
+    ["2020-01-01T10:00:00+01:00", "2020-01-02T11:30:00+01:00"],
+    ["2020-01-01 10:00 -05", "2020-01-02 11:30 -05"],
+    ["2020-01-01T10:00:00.123-0500", "2020-01-02T11:30:00.456-0500"],
+]
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize("ds", _SHORTCUT_DS)
+def test_ensure_time_dtype_shortcuts_match_full_scan(constructor, ds):
+    # the first string picks a shortcut; a leading null turns them off
+    fast = nw.from_native(ensure_time_dtype(constructor({"ds": ds})))["ds"]
+    slow = nw.from_native(ensure_time_dtype(constructor({"ds": [None] + ds})))["ds"]
+    assert fast.dtype == slow.dtype
+    assert fast.to_list() == slow.to_list()[1:]
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize(
+    "odd",
+    [
+        "2020-03-01 10:00:00+02:00",  # another offset
+        "2020-03-01 10:00:00-01:00",
+        "2020-03-01 10:00:00",  # no offset
+        "2020-03-01+01:00",  # no time of day
+        "2020-03-01 10:00:0+01:00",
+    ],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_ensure_time_dtype_odd_offset_among_distinct(constructor, odd, first):
+    # every string is distinct, but their tails aren't: one odd tail must raise
+    ds = [f"2020-01-{d:02d} 10:00:00+01:00" for d in range(1, 29)]
+    ds = [odd] + ds if first else ds + [odd]
+    with pytest.raises(ValueError, match="multiple UTC offsets"):
+        ensure_time_dtype(constructor({"ds": ds}))
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize("offset", ["Z", "+01:00", " +01", "-0500"])
+def test_ensure_time_dtype_offset_after_naive(constructor, offset):
+    # the strings parse without looking for offsets only if none has one
+    ds = [f"2020-01-{d:02d} 10:00:00" for d in range(1, 29)]
+    ds.append("2020-03-01 10:00:00" + offset)
+    with pytest.raises(ValueError, match="multiple UTC offsets"):
+        ensure_time_dtype(constructor({"ds": ds}))
+
+
+def test_ensure_time_dtype_lowercase_z_then_offset():
+    # pandas reads `Z` as naive after a first string that ends in `z`
+    ds = ["2020-01-01T10:00:00z", "2020-01-02T10:00:00Z"]
+    with pytest.raises(ValueError, match="multiple UTC offsets"):
+        ensure_time_dtype(pd.DataFrame({"ds": ds}))
+
+
+def test_ensure_time_dtype_polars_mixed_iso_formats():
+    # the first string's format is only a hint: polars still infers the rest
+    ds = pl.Series("ds", ["2020-01-01 10:00:00", "2020-01-02", "2020-01-03T11:30"])
+    out = ensure_time_dtype(ds.to_frame())["ds"]
+    polars.testing.assert_series_equal(out, ds.str.to_datetime())
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize("offset", ["", "Z", "+01:00"])
+def test_ensure_time_dtype_corrupt_digit(constructor, offset):
+    # polars < 1.29 reads `z` as a digit when it's given a format
+    ds = ["2020-01-01 10:00:00" + offset, "20z0-01-02 10:00:00" + offset]
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(constructor({"ds": ds}))
