@@ -1,8 +1,6 @@
 """Utilities to validate input data"""
 
 __all__ = [
-    "check_frame",
-    "check_freq",
     "check_horizon",
     "ensure_time_dtype",
     "group_keys",
@@ -226,7 +224,7 @@ def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
     return frame.with_columns(parsed.alias(time_col)).to_native()
 
 
-_sorted = builtins.sorted  # check_frame's `sorted` argument shadows it
+_sorted = builtins.sorted  # validate_format's `sorted` argument shadows it
 
 
 def _increasing_in_runs(id_changed: np.ndarray, times: np.ndarray) -> bool:
@@ -261,12 +259,12 @@ def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -
         ) from e
 
 
-def check_frame(
+def validate_format(
     df: DataFrame,
+    id_col: str = "unique_id",
+    time_col: str = "ds",
+    target_col: Optional[str] = "y",
     *,
-    id_col: str,
-    time_col: str,
-    target_col: Optional[str] = None,
     cutoff_col: Optional[str] = None,
     value_cols: Sequence[str] = (),
     unique: bool = False,
@@ -277,10 +275,10 @@ def check_frame(
 
     Args:
         df (pandas or polars DataFrame): DataFrame with time series in long format.
-        id_col (str): Column that identifies each serie.
-        time_col (str): Column that identifies each timestamp.
+        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
         target_col (str, optional): Column that contains the target, must be
-            numeric. Defaults to None.
+            numeric. None skips it. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies each cutoff. Only
             checked when `df` has it. Defaults to None.
         value_cols (sequence of str): Other columns that must be numeric.
@@ -367,30 +365,6 @@ def check_frame(
     return keys
 
 
-def validate_format(
-    df: DataFrame,
-    id_col: str = "unique_id",
-    time_col: str = "ds",
-    target_col: Optional[str] = "y",
-    *,
-    name: str = "df",
-) -> None:
-    """Ensure DataFrame has expected format.
-
-    Args:
-        df (pandas or polars DataFrame): DataFrame with time series in long format.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
-        time_col (str, optional): Column that identifies each timestamp. Defaults to 'ds'.
-        target_col (str, optional): Column that contains the target. Defaults to 'y'.
-        name (str, optional): Name of the argument, used in the error messages.
-            Defaults to 'df'.
-
-    Returns:
-        None
-    """
-    check_frame(df, id_col=id_col, time_col=time_col, target_col=target_col, name=name)
-
-
 def check_horizon(h: Any, *, name: str = "h", allow_zero: bool = True) -> None:
     """Check that `h` is an integer (not a bool), >= 0 or >= 1 if `allow_zero=False`."""
     lower = 0 if allow_zero else 1
@@ -424,7 +398,7 @@ def validate_freq(
             )
 
 
-def check_freq(
+def _check_freq(
     times: Series,
     freq: Union[str, int, BaseOffset],
     *,
@@ -439,12 +413,12 @@ def check_freq(
     types, unknown pandas aliases and zero steps through.
     """
     try:
-        _check_freq(times, freq)
+        _check_freq_unprefixed(times, freq)
     except ValueError as e:
         raise ValueError(f"`{name}`: {e}") from e
 
 
-def _check_freq(times: Series, freq: Union[str, int, BaseOffset]) -> None:
+def _check_freq_unprefixed(times: Series, freq: Union[str, int, BaseOffset]) -> None:
     if isinstance(freq, np.integer):
         freq = int(freq)
     validate_freq(times, freq)

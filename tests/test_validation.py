@@ -11,10 +11,9 @@ from conftest import assert_raises_with_message
 
 from utilsforecast.compat import POLARS_INSTALLED
 from utilsforecast.validation import (
+    _check_freq,
     _is_dt_dtype,
     _is_int_dtype,
-    check_frame,
-    check_freq,
     check_horizon,
     ensure_time_dtype,
     group_keys,
@@ -454,7 +453,7 @@ def test_ensure_time_dtype_corrupt_digit(constructor, offset):
         ensure_time_dtype(constructor({"ds": ds}))
 
 
-# --- input contract: check_frame, group_keys, check_horizon, check_freq ---
+# --- input contract: validate_format, group_keys, check_horizon, _check_freq ---
 
 _D1, _D2, _D3 = (datetime.datetime(2000, 1, d) for d in (1, 2, 3))
 _VALID = {
@@ -463,7 +462,7 @@ _VALID = {
     "y": [1.0, 2.0, 3.0],
     "x": [1, 2, 3],
 }
-# name -> (data, check_frame kwargs, expected error fragment or None if valid)
+# name -> (data, validate_format kwargs, expected error fragment or None if valid)
 _CONTRACT_CASES = {
     "valid": (_VALID, {}, None),
     "valid_dt": ({**_VALID, "ds": [_D1, _D2, _D1]}, {}, None),
@@ -550,52 +549,56 @@ _CONTRACT_CASES = {
 
 
 def _check(df, kwargs):
-    return check_frame(df, id_col="unique_id", time_col="ds", target_col="y", **kwargs)
+    return validate_format(
+        df, id_col="unique_id", time_col="ds", target_col="y", **kwargs
+    )
 
 
 @pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
 @pytest.mark.parametrize("case", list(_CONTRACT_CASES))
-def test_check_frame(constructor, case):
+def test_validate_format_contract(constructor, case):
     data, kwargs, err = _CONTRACT_CASES[case]
     kwargs = {"target_col": "y", **kwargs}
     df = constructor(data)
     if err is None:
-        check_frame(df, id_col="unique_id", time_col="ds", **kwargs)
+        validate_format(df, id_col="unique_id", time_col="ds", **kwargs)
         return
     with pytest.raises(ValueError, match=re.escape(err)) as exc:
-        check_frame(df, id_col="unique_id", time_col="ds", name="train_df", **kwargs)
+        validate_format(
+            df, id_col="unique_id", time_col="ds", name="train_df", **kwargs
+        )
     assert str(exc.value).startswith("`train_df`: ")
 
 
 @pytest.mark.parametrize("case", list(_CONTRACT_CASES))
-def test_check_frame_parity(case):
+def test_validate_format_parity(case):
     data, kwargs, _ = _CONTRACT_CASES[case]
     pd_out = _outcome(lambda df: _check(df, kwargs), pd.DataFrame(data))
     pl_out = _outcome(lambda df: _check(df, kwargs), pl.DataFrame(data))
     assert pd_out == pl_out
 
 
-def test_check_frame_not_a_frame():
+def test_validate_format_not_a_frame():
     with pytest.raises(ValueError, match=r"^`df`: .*got <class 'dict'>"):
-        check_frame(_VALID, id_col="unique_id", time_col="ds")
+        validate_format(_VALID, id_col="unique_id", time_col="ds")
 
 
 @pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
-def test_check_frame_returns_group_keys(constructor):
+def test_validate_format_returns_group_keys(constructor):
     df = constructor({**_VALID, "cutoff": [0, 0, 0]})
     assert _check(df, {}) == ["unique_id"]
     assert _check(df, {"cutoff_col": "cutoff"}) == ["cutoff", "unique_id"]
     assert _check(df, {"cutoff_col": "other"}) == ["unique_id"]
 
 
-def test_check_frame_sorted_categorical_ids():
+def test_validate_format_sorted_categorical_ids():
     # categories sort by their order, like counts_by_id does
     ids = pd.Categorical(["b", "b", "a"], categories=["b", "a"])
     df = pd.DataFrame({"unique_id": ids, "ds": [1, 2, 1], "y": [1.0, 2.0, 3.0]})
     _check(df, {"sorted": True})
 
 
-def test_check_frame_sorted_tz_aware():
+def test_validate_format_sorted_tz_aware():
     ds = pd.to_datetime(["2000-01-01", "2000-01-02"]).tz_localize("America/New_York")
     df = pd.DataFrame({"unique_id": [1, 1], "ds": ds, "y": [1.0, 2.0]})
     _check(df, {"sorted": True})
@@ -655,7 +658,7 @@ def test_check_horizon_allow_zero():
 )
 def test_check_freq_rejects(times, freq):
     with pytest.raises(ValueError):
-        check_freq(times, freq)
+        _check_freq(times, freq)
 
 
 @pytest.mark.parametrize(
@@ -671,7 +674,7 @@ def test_check_freq_rejects(times, freq):
     ],
 )
 def test_check_freq_accepts(times, freq):
-    check_freq(times, freq)
+    _check_freq(times, freq)
 
 
 @pytest.mark.parametrize(
@@ -686,8 +689,8 @@ def test_check_freq_accepts(times, freq):
 )
 def test_check_freq_parity(data, freq):
     ds = _PARITY_DATA[data]["ds"]
-    assert _outcome(check_freq, pd.Series(ds), freq) == _outcome(
-        check_freq, pl.Series(ds), freq
+    assert _outcome(_check_freq, pd.Series(ds), freq) == _outcome(
+        _check_freq, pl.Series(ds), freq
     )
 
 
@@ -710,10 +713,10 @@ def test_validate_format_name():
         validate_format(pd.DataFrame({"unique_id": [1]}), name="forecasts_df")
 
 
-def test_check_frame_sorted_mixed_type_ids():
+def test_validate_format_sorted_mixed_type_ids():
     df = pd.DataFrame({"id": [1, 1, "a"], "ds": [1, 2, 1]})
     with pytest.raises(ValueError, match=r"^`df`: column 'id' has mixed types"):
-        check_frame(df, id_col="id", time_col="ds", sorted=True)
+        validate_format(df, id_col="id", time_col="ds", target_col=None, sorted=True)
 
 
 @pytest.mark.parametrize(
@@ -729,7 +732,7 @@ def test_check_frame_sorted_mixed_type_ids():
 )
 def test_check_freq_rejects_zero(times, freq):
     with pytest.raises(ValueError, match=r"^`freq`: .*zero"):
-        check_freq(times, freq)
+        _check_freq(times, freq)
 
 
 @pytest.mark.parametrize(
@@ -741,9 +744,9 @@ def test_check_freq_rejects_zero(times, freq):
     ],
 )
 def test_check_freq_accepts_negative(times, freq):
-    check_freq(times, freq)
+    _check_freq(times, freq)
 
 
 def test_check_freq_name_prefix():
     with pytest.raises(ValueError, match=r"^`step`: "):
-        check_freq(pd.Series([1, 2]), "D", name="step")
+        _check_freq(pd.Series([1, 2]), "D", name="step")
