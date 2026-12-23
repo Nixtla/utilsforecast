@@ -178,6 +178,26 @@ def test_ensure_time_dtype_mixed_offsets(constructor, ds):
 
 
 @pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize("odd", ["2020-01-01 11:00+02:00", "2020-01-01 11:00"])
+def test_ensure_time_dtype_odd_offset_among_repeats(constructor, odd):
+    # offsets are checked on distinct values, so a single odd row must still raise
+    ds = ["2020-01-01 10:00+01:00", None] * 500 + [odd]
+    with pytest.raises(ValueError, match="multiple UTC offsets"):
+        ensure_time_dtype(constructor({"ds": ds}))
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_ensure_time_dtype_offset_spellings_among_repeats(constructor):
+    ds = ["2020-01-01 10:00+01:00", "2020-01-01 11:00+0100", None] * 500
+    out = nw.from_native(ensure_time_dtype(constructor({"ds": ds})))["ds"]
+    # backends spell the +01:00 zone differently, so check the wall clock and UTC
+    assert out.dt.hour().drop_nulls().unique().sort().to_list() == [10, 11]
+    utc = out.dt.convert_time_zone("UTC")
+    assert utc.dt.hour().drop_nulls().unique().sort().to_list() == [9, 10]
+    assert out.null_count() == 500
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
 @pytest.mark.parametrize(
     "ds, tz",
     [

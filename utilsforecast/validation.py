@@ -78,11 +78,12 @@ def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
     if frame.schema[time_col] != nw.String:
         raise ValueError(f"'{time_col}' should have valid timestamps or integers.")
     times = frame[time_col]
-    has_offset = times.str.contains(_TIME_WITH_OFFSET).fill_null(False)
-    n_with_offset = has_offset.sum()
+    # time columns repeat once per series, so scan each distinct string once
+    values = times.drop_nulls().unique()
+    n_with_offset = values.str.contains(_TIME_WITH_OFFSET).fill_null(False).sum()
     tz = None
     if n_with_offset:
-        if n_with_offset < times.count():
+        if n_with_offset < len(values):
             raise ValueError(
                 f"The time column ('{time_col}') has multiple UTC offsets. "
                 "Please convert it to a single time zone first."
@@ -90,11 +91,10 @@ def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
         # every non-null row has an offset: encode its sign as P/M, since only
         # the last +/- of a timestamp can be the offset's
         codes = (
-            times.str.replace(r"Z$", "+00")
+            values.str.replace(r"Z$", "+00")
             .str.replace(r"^.*\+", "P")
             .str.replace(r"^.*-", "M")
             .str.replace_all(r"[:\s]", "")
-            .drop_nulls()
             .unique()
             .to_list()
         )
