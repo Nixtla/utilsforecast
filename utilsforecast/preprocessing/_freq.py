@@ -191,18 +191,24 @@ def parse_freq(
     return _parse_pandas(freq, freq)
 
 
-def check_step_fits_unit(step: Step, unit: str) -> None:
-    """Raise if a fixed step isn't a whole multiple of the datetime `unit`."""
-    if step.kind != "fixed" or step.n % UNIT_NANOS[unit] == 0:
+def check_step_fits_unit(step: Step, unit: str, freq, is_date: bool = False) -> None:
+    """Raise if a fixed step isn't a whole multiple of the datetime `unit`, or of a
+    day on a Date column."""
+    if step.kind != "fixed":
         return
-    name = next(
-        (
-            f"{step.n // v}{k}"
-            for k, v in reversed(UNIT_NANOS.items())
-            if step.n % v == 0
-        ),
-        f"{step.n}ns",
-    )
-    raise ValueError(
-        f"freq step {name} is finer than the {unit!r} resolution of the time column."
-    )
+    if step.n % UNIT_NANOS[unit]:
+        name = next(
+            (
+                f"{step.n // v}{k}"
+                for k, v in reversed(UNIT_NANOS.items())
+                if step.n % v == 0
+            ),
+            f"{step.n}ns",
+        )
+        raise ValueError(
+            f"freq step {name} is finer than the {unit!r} resolution of the time column."
+        )
+    if is_date and step.n % DAY_NANOS:
+        raise ValueError(
+            f"freq {freq!r} isn't a whole number of days but the time column has type Date."
+        )
