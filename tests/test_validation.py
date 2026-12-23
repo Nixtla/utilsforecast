@@ -514,6 +514,17 @@ _CONTRACT_CASES = {
         "duplicated rows",
     ),
     "duplicates_not_checked": ({**_VALID, "ds": [1, 1, 1]}, {}, None),
+    # sorting is checked first; duplicates still get their own error
+    "duplicates_sorted": (
+        {**_VALID, "ds": [1, 1, 1]},
+        {"unique": True, "sorted": True},
+        "duplicated rows",
+    ),
+    "unsorted_unique": (
+        {**_VALID, "ds": [2, 1, 1]},
+        {"unique": True, "sorted": True},
+        "must be sorted",
+    ),
     "duplicates_across_cutoffs": (
         {"unique_id": [1, 1], "ds": [1, 1], "y": [1.0, 2.0], "cutoff": [0, 1]},
         {"cutoff_col": "cutoff", "unique": True},
@@ -598,9 +609,12 @@ def test_validate_format_sorted_categorical_ids():
     _check(df, {"sorted": True})
 
 
-def test_validate_format_sorted_tz_aware():
+@pytest.mark.parametrize("arrow", [False, True])
+def test_validate_format_sorted_tz_aware(arrow):
     ds = pd.to_datetime(["2000-01-01", "2000-01-02"]).tz_localize("America/New_York")
     df = pd.DataFrame({"unique_id": [1, 1], "ds": ds, "y": [1.0, 2.0]})
+    if arrow:
+        df = df.convert_dtypes(dtype_backend="pyarrow")
     _check(df, {"sorted": True})
     with pytest.raises(ValueError, match="must be sorted"):
         _check(df.iloc[::-1], {"sorted": True})
@@ -654,6 +668,15 @@ def test_check_horizon_allow_zero():
         (pl.Series(["2000-01-01"]), "1d"),
         (pl.Series([datetime.datetime(2000, 1, 1)]), pd.offsets.Day()),
         (pl.Series([1, 2]), 1.0),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "1i"),
+        # units polars doesn't have, nor the `_saturating` suffix since polars 1.0
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "15min"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "1sec"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "1mo_saturating"),
+        # steps finer than the column, which polars truncates
+        (pl.Series([datetime.date(2000, 1, 1)]), "1h"),
+        (pl.Series([datetime.date(2000, 1, 1)]), "1d1h"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]).cast(pl.Datetime("ms")), "1us"),
     ],
 )
 def test_check_freq_rejects(times, freq):
@@ -670,6 +693,11 @@ def test_check_freq_rejects(times, freq):
         (pd.to_datetime(["2000-01-01"]).to_series(), pd.offsets.MonthEnd()),
         (pd.to_datetime(["2000-01-01"]), "D"),
         (pl.Series([datetime.datetime(2000, 1, 1)]), "1d"),
+        (pl.Series([datetime.date(2000, 1, 1)]), "48h"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "-1h30m"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "2w3d"),
+        (pl.Series([datetime.date(2000, 1, 1)]), "1mo1d"),
+        (pl.Series([datetime.datetime(2000, 1, 1)]).cast(pl.Datetime("ms")), "1ms"),
         (pl.Series([1, 2]), 1),
     ],
 )

@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 from pandas.tseries.offsets import BaseOffset
 
-from .compat import DataFrame, DFType, Series, pl_DataFrame
+from .compat import DataFrame, DFType, Series, pl, pl_DataFrame
 
 
 def _nw_series(s: Union[pd.Index, Series]) -> nw.Series:
@@ -243,9 +243,16 @@ def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -
         return True
     id_changed = np.zeros(len(frame) - 1, dtype=bool)
     for k in keys:
-        values = frame[k].to_numpy()
-        id_changed |= values[1:] != values[:-1]
-    if not _increasing_in_runs(id_changed, frame[time_col].to_numpy()):
+        if frame.implementation.is_polars():  # compare natively, no Python objects
+            native = frame[k].to_native()
+            id_changed |= (native[1:] != native[:-1]).to_numpy()
+        else:
+            values = frame[k].to_numpy()
+            id_changed |= values[1:] != values[:-1]
+    times = frame[time_col]
+    if _is_dt_dtype(times.to_native()):  # tz-aware pandas times become Timestamps
+        times = times.cast(nw.Int64)
+    if not _increasing_in_runs(id_changed, times.to_numpy()):
         return False
     # the runs follow the backend's sort order, so each group is a single run
     runs = frame.select(keys)[np.flatnonzero(np.append(True, id_changed))]
@@ -353,15 +360,24 @@ def validate_format(
     if not (unique or sorted):
         return keys
     frame = nw.from_native(df, eager_only=True)
+    error = None
+    if sorted:
+        # sorted rows have no duplicates, so only look for them if this fails
+        try:
+            if _is_sorted(frame, keys, time_col, name):
+                return keys
+            error = ValueError(
+                f"`{name}`: rows must be sorted by {[*keys, time_col]}, with "
+                f"increasing times in each group."
+            )
+        except ValueError as e:  # mixed-type ids
+            error = e
     if unique and frame.select(*keys, time_col).is_duplicated().any():
         raise ValueError(
             f"`{name}`: found duplicated rows for the columns {[*keys, time_col]}."
         )
-    if sorted and not _is_sorted(frame, keys, time_col, name):
-        raise ValueError(
-            f"`{name}`: rows must be sorted by {[*keys, time_col]}, with increasing "
-            f"times in each group."
-        )
+    if error is not None:
+        raise error
     return keys
 
 
@@ -408,9 +424,11 @@ def _check_freq(
 
     Integer times need an integer `freq`. Timestamps need a pandas offset
     (an alias like 'D' or a `DateOffset`) on pandas and a polars duration string
-    like '1d' on polars. Zero steps are rejected; negative steps such as `-1` or
-    '-1d' are allowed. Stricter than `validate_freq`, which lets other freq
-    types, unknown pandas aliases and zero steps through.
+    like '1d' on polars, with real polars units only and no step finer than the
+    column's resolution (polars would truncate it). Zero steps are rejected;
+    negative steps such as `-1` or '-1d' are allowed. Stricter than
+    `validate_freq`, which lets other freq types, unknown pandas aliases or
+    polars units and zero steps through.
     """
     try:
         _check_freq_unprefixed(times, freq)
@@ -430,8 +448,14 @@ def _check_freq_unprefixed(times: Series, freq: Union[str, int, BaseOffset]) -> 
         raise ValueError(
             f"Time column should have either timestamps or integers, got '{times.dtype}'."
         )
+    # lazy: preprocessing imports this module
+    from .preprocessing._freq import _POLARS_RE, check_step_fits_unit, parse_freq
+
     is_polars = _nw_series(times).implementation.is_polars()
-    valid = isinstance(freq, str) if is_polars else isinstance(freq, (str, BaseOffset))
+    if is_polars:  # real time units only, so no 'i' (index count)
+        valid = isinstance(freq, str) and _POLARS_RE.match(freq) is not None
+    else:
+        valid = isinstance(freq, (str, BaseOffset))
     if valid and is_polars:
         step = [int(n) for n in re.findall(r"\d+", str(freq))]
     elif valid:
@@ -447,3 +471,11 @@ def _check_freq_unprefixed(times: Series, freq: Union[str, int, BaseOffset]) -> 
         )
     if not any(step):
         raise ValueError(f"the frequency {freq!r} can't be zero.")
+    if is_polars:  # polars truncates finer steps (pandas changes the resolution)
+        try:
+            fixed = parse_freq(str(freq).lstrip("-"), "polars")
+        except NotImplementedError:  # compounds with months: always whole days
+            return
+        dtype = times.dtype
+        is_date = dtype == pl.Date
+        check_step_fits_unit(fixed, "ms" if is_date else dtype.time_unit, freq, is_date)
