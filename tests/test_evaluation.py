@@ -1805,7 +1805,7 @@ def test_evaluate_warns_model_without_forecasts(engine, with_cutoff):
     unit = "(cutoff, series) pairs" if with_cutoff else "series"
     expected = mae(df, ["m1", "m2"], cutoff_col="cutoff")
     df = _to_engine(df, engine)
-    with pytest.warns(UserWarning, match="no forecasts") as rec:
+    with pytest.warns(UserWarning, match="with no values") as rec:
         res = evaluate(df, [mae])
     assert len(rec) == 1
     assert f"{unit}: {{'m2': 1}} (out of 3 {unit})" in str(rec[0].message)
@@ -1815,3 +1815,36 @@ def test_evaluate_warns_model_without_forecasts(engine, with_cutoff):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         evaluate(df, [mae], models=["m1"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_warns_on_columns_the_metrics_read(engine):
+    pdf = pd.DataFrame(
+        {
+            "unique_id": np.repeat(["a", "b", "c"], 2),
+            "ds": np.tile([1, 2], 3),
+            "y": np.arange(6.0),
+            "m1": [0.0, 1.0, 2.0, 3.0, np.nan, np.nan],  # c: no point forecasts
+            "m1-lo-80": [-1.0, 0.0, np.nan, np.nan, 3.0, 4.0],  # b: no intervals
+            "m1-hi-80": [1.0, 2.0, np.nan, np.nan, 5.0, 6.0],
+        }
+    )
+    df = _to_engine(pdf, engine)
+    with pytest.warns(UserWarning, match="with no values") as rec:
+        evaluate(df, [coverage], level=[80])
+    assert len(rec) == 1
+    assert "{'m1-lo-80': 1, 'm1-hi-80': 1} (out of 3 series)" in str(rec[0].message)
+    with pytest.warns(UserWarning, match="with no values") as rec:
+        evaluate(df, [mae, coverage], level=[80])
+    assert len(rec) == 1
+    assert "{'m1': 1, 'm1-lo-80': 1, 'm1-hi-80': 1}" in str(rec[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # empty point column, valid intervals: interval metrics don't read it
+        evaluate(
+            _to_engine(pdf[pdf["unique_id"] != "b"], engine), [coverage], level=[80]
+        )
+        # duplicate model names are deduplicated, as on main
+        ok = _to_engine(pdf.iloc[:2], engine)
+        res = evaluate(ok, [mae], models=["m1", "m1"])
+    assert nw.from_native(res).columns == ["unique_id", "metric", "m1"]

@@ -1189,7 +1189,7 @@ def test_evaluate_agg_ignores_first_cutoff_of_each_series(engine, kw):
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_evaluate_agg_keeps_genuine_missing_scores(engine):
     df = _staggered_df(engine, bad=("a", 3))
-    with pytest.warns(UserWarning, match="no forecasts"):
+    with pytest.warns(UserWarning, match="with no values"):
         res = _fpc(df, agg_fn="mean", skipna=False).set_index("cutoff")["model"]
     assert np.isnan(res[3])
     assert not np.isnan(res[2])

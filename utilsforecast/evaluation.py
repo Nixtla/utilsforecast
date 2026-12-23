@@ -608,20 +608,26 @@ def evaluate(
                 f"The following series are missing from the train_df: {reprlib.repr(missing_series)}"
             )
 
-    # a model with only missing forecasts for a series/cutoff gets null scores
+    # a forecast column the metrics read that is all missing for a series/cutoff
+    # gives null scores
+    kinds = {meta.input_kind for _, meta, _, _ in specs}
+    check_cols = list(model_cols) if "point" in kinds else []
+    if level is not None and kinds != {"point"}:
+        check_cols += [c for m in model_cols for c in _models_from_levels(m, level)]
+    check_cols = list(dict.fromkeys(check_cols))
     groups = (
-        _clean(nw.from_native(df), model_cols)
+        _clean(nw.from_native(df), check_cols)
         .group_by(_get_group_cols(df, id_col, cutoff_col))
-        .agg(nw.col(*model_cols).count())
+        .agg(nw.col(*check_cols).count())
     )
-    counts = groups.select((nw.col(*model_cols) == 0).sum()).to_dict(as_series=False)
+    counts = groups.select((nw.col(*check_cols) == 0).sum()).to_dict(as_series=False)
     no_fcst = {m: int(n[0]) for m, n in counts.items() if n[0]}
     if no_fcst:
         unit = "(cutoff, series) pairs" if cutoff_col in df.columns else "series"
         warnings.warn(
-            f"Model(s) with no forecasts for some {unit}: {no_fcst} (out of "
-            f"{len(groups)} {unit}). Their scores are null, or `zero_division` "
-            "where the scale is zero.",
+            f"Forecast column(s) with no values for some {unit}: {no_fcst} (out of "
+            f"{len(groups)} {unit}). Scores computed from them are null, or "
+            "`zero_division` where the scale is zero.",
             UserWarning,
             stacklevel=2,
         )
