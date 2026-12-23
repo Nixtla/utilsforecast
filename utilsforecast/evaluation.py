@@ -608,29 +608,33 @@ def evaluate(
                 f"The following series are missing from the train_df: {reprlib.repr(missing_series)}"
             )
 
-    # a forecast column the metrics read that is all missing for a series/cutoff
-    # gives null scores
+    # warn about forecast columns the metrics read that are all missing for some
+    # series/cutoff: their scores are null, `zero_division` or skip that column
     kinds = {meta.input_kind for _, meta, _, _ in specs}
     check_cols = list(model_cols) if "point" in kinds else []
     if level is not None and kinds != {"point"}:
         check_cols += [c for m in model_cols for c in _models_from_levels(m, level)]
     check_cols = list(dict.fromkeys(check_cols))
-    groups = (
-        _clean(nw.from_native(df), check_cols)
-        .group_by(_get_group_cols(df, id_col, cutoff_col))
-        .agg(nw.col(*check_cols).count())
-    )
-    counts = groups.select((nw.col(*check_cols) == 0).sum()).to_dict(as_series=False)
-    no_fcst = {m: int(n[0]) for m, n in counts.items() if n[0]}
-    if no_fcst:
-        unit = "(cutoff, series) pairs" if cutoff_col in df.columns else "series"
-        warnings.warn(
-            f"Forecast column(s) with no values for some {unit}: {no_fcst} (out of "
-            f"{len(groups)} {unit}). Scores computed from them are null, or "
-            "`zero_division` where the scale is zero.",
-            UserWarning,
-            stacklevel=2,
+    fcst = _clean(nw.from_native(df), check_cols)
+    # only group the columns with nulls: complete forecasts are the common case
+    check_cols = [c for c in check_cols if fcst[c].is_null().any()]
+    if check_cols:
+        groups = fcst.group_by(_get_group_cols(df, id_col, cutoff_col)).agg(
+            nw.col(*check_cols).count()
         )
+        counts = groups.select((nw.col(*check_cols) == 0).sum()).to_dict(
+            as_series=False
+        )
+        no_fcst = {m: int(n[0]) for m, n in counts.items() if n[0]}
+        if no_fcst:
+            unit = "(cutoff, series) pairs" if cutoff_col in df.columns else "series"
+            warnings.warn(
+                f"Forecast column(s) with no values for some {unit}: {no_fcst} "
+                f"(out of {len(groups)} {unit}). Scores that use them may be null, "
+                "`zero_division`, or computed from the remaining quantiles only.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     results_per_metric = []
     for metric, spec in zip(metrics, specs):

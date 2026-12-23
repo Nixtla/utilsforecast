@@ -1848,3 +1848,22 @@ def test_evaluate_warns_on_columns_the_metrics_read(engine):
         ok = _to_engine(pdf.iloc[:2], engine)
         res = evaluate(ok, [mae], models=["m1", "m1"])
     assert nw.from_native(res).columns == ["unique_id", "metric", "m1"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_warns_when_mqloss_skips_an_empty_quantile(engine):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "ds": [1, 2],
+            "y": [1.0, 2.0],
+            "m1": [1.0, 2.0],
+            "m1-lo-80": np.nan,
+            "m1-hi-80": [2.0, 3.0],
+        }
+    )
+    with pytest.warns(UserWarning, match="remaining quantiles only") as rec:
+        res = evaluate(_to_engine(df, engine), [mqloss], level=[80])
+    assert len(rec) == 1
+    assert "{'m1-lo-80': 1}" in str(rec[0].message)
+    assert np.isfinite(nw.from_native(res)["m1"].to_numpy()).all()
