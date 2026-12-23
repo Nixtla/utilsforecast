@@ -472,10 +472,11 @@ def _check_freq_unprefixed(times: Series, freq: Union[str, int, BaseOffset]) -> 
     if not any(step):
         raise ValueError(f"the frequency {freq!r} can't be zero.")
     if is_polars:  # polars truncates finer steps (pandas changes the resolution)
-        try:
-            fixed = parse_freq(str(freq).lstrip("-"), "polars")
-        except NotImplementedError:  # compounds with months: always whole days
+        # months are whole days, so only the other parts can be too fine
+        rest = re.sub(r"\d+(mo|q|y)", "", str(freq).lstrip("-"))
+        if not rest:
             return
+        fixed = parse_freq(rest, "polars")
         dtype = times.dtype
         is_date = dtype == pl.Date
         check_step_fits_unit(fixed, "ms" if is_date else dtype.time_unit, freq, is_date)

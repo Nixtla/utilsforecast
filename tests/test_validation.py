@@ -676,6 +676,7 @@ def test_check_horizon_allow_zero():
         # steps finer than the column, which polars truncates
         (pl.Series([datetime.date(2000, 1, 1)]), "1h"),
         (pl.Series([datetime.date(2000, 1, 1)]), "1d1h"),
+        (pl.Series([datetime.date(2000, 1, 1)]), "1mo1h"),
         (pl.Series([datetime.datetime(2000, 1, 1)]).cast(pl.Datetime("ms")), "1us"),
     ],
 )
