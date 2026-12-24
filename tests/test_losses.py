@@ -373,6 +373,20 @@ def test_linex_loss_numerical(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("skipna", [True, False])
+def test_linex_float32_large_error(engine, skipna):
+    # exp(100) overflows float32, so the largest error used to be skipped.
+    df = pd.DataFrame(
+        {"unique_id": [0, 0], "y": np.float32([0, 100]), "model": np.float32([0, 0])}
+    )
+    if engine == "polars":
+        df = pl.from_pandas(df)
+    result = ufl.linex(df, ["model"], skipna=skipna)
+    actual = nw.from_native(result)["model"].item()
+    np.testing.assert_allclose(actual, (math.exp(100) - 101) / 2)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_spis(engine):
     """Test scaled PIS (sPIS)."""
     series, models = setup_series(engine)
