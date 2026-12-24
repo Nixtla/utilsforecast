@@ -161,3 +161,24 @@ def test_plotting_combinations(
                 category=FutureWarning,
             )
             fn()
+
+
+@pytest.mark.skipif(not POLARS_INSTALLED, reason="polars is not installed")
+@pytest.mark.parametrize("with_df", [True, False])
+def test_plot_series_polars_ids_are_reproducible(with_df):
+    series = generate_series(100, freq="D", engine="polars").with_columns(
+        pl.format("id_{}", pl.col("unique_id").cast(pl.Int64)).alias("unique_id")
+    )
+    df = series if with_df else None
+    forecasts_df = None if with_df else series
+
+    def plotted_ids(**kwargs):
+        fig = plot_series(df, forecasts_df, max_ids=4, **kwargs)
+        return [ax.get_title() for ax in fig.axes]
+
+    # without random selection we take the ids in order of appearance
+    expected = [f"unique_id=id_{i}" for i in range(4)]
+    assert plotted_ids(plot_random=False) == expected
+    # the same seed selects the same ids
+    first = plotted_ids(seed=1)
+    assert all(plotted_ids(seed=1) == first for _ in range(3))

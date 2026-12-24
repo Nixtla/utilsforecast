@@ -46,6 +46,14 @@ def _filter_series(df, id_col, time_col, uids, models=None, max_insample_length=
     return df
 
 
+def _unique_ids(ids):
+    """Unique ids in order of appearance, so that `seed` is reproducible."""
+    if isinstance(ids, pd.Series):
+        return ids.unique()
+    # polars doesn't guarantee any order by default
+    return ids.unique(maintain_order=True)
+
+
 def plot_series(
     df: Optional[DFType] = None,
     forecasts_df: Optional[DFType] = None,
@@ -157,10 +165,10 @@ def plot_series(
     # ids
     if ids is None:
         if df is not None:
-            uids: Union[np.ndarray, pl_Series, List] = df[id_col].unique()
+            uids: Union[np.ndarray, pl_Series, List] = _unique_ids(df[id_col])
         else:
             assert forecasts_df is not None
-            uids = forecasts_df[id_col].unique()
+            uids = _unique_ids(forecasts_df[id_col])
     else:
         uids = ids
     if ax is not None:
