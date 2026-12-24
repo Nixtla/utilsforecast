@@ -135,6 +135,17 @@ def test_is_nan_or_none():
         )
 
 
+def test_vertical_concat_single_categorical_frame_pd():
+    ids = pd.Categorical(["b", "a"], categories=["b", "a", "c"], ordered=True)
+    df = pd.DataFrame({"unique_id": ids, "y": [1, 2]}, index=[3, 5])
+    pd.testing.assert_frame_equal(vertical_concat([df]), df.reset_index(drop=True))
+
+
+def test_vertical_concat_single_categorical_frame_pl():
+    df = pl.DataFrame({"unique_id": ["b", "a"]}, schema={"unique_id": pl.Categorical})
+    polars.testing.assert_frame_equal(vertical_concat([df]), df)
+
+
 def test_vertical_concat_pd():
     df1 = pd.DataFrame({"x": ["a", "b", "c"]}, dtype="category")
     df2 = pd.DataFrame({"x": ["f", "b", "a"]}, dtype="category")
