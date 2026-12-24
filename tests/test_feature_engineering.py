@@ -576,6 +576,16 @@ def test_pipeline_future_exog_preserves_index(exog_series, index_case, shift_fir
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("feature", [trend, partial(fourier, season_length=7, k=2)])
+def test_future_features_have_train_dtypes(engine, feature):
+    df = generate_series(2, engine=engine)
+    freq = "D" if engine == "pandas" else "1d"
+    transformed, future = feature(df, freq=freq, h=2)
+    for col in set(future.columns) - {"unique_id", "ds"}:
+        assert future[col].dtype == transformed[col].dtype
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_fourier_drops_redundant_sine(engine):
     df = pd.DataFrame(
         {
