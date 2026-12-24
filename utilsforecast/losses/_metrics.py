@@ -997,7 +997,8 @@ def linex(
         raise ValueError("Parameter a in Linex loss must be non-zero.")
 
     def row(y, pred):
-        error = (y - pred) * a
+        # exp(100) overflows float32 and would be dropped as a non-finite loss.
+        error = (y.cast(nw.Float64) - pred.cast(nw.Float64)) * a
         return error.exp() - error - 1
 
     return Spec(rows=row)
