@@ -320,6 +320,35 @@ def test_multiply_freq_pl():
     )
 
 
+@pytest.mark.parametrize("n", [-2, 0, 1, 3])
+@pytest.mark.parametrize(
+    "compound, single", [("1h30m", "90m"), ("1d12h", "36h"), ("1h15m30s", "4530s")]
+)
+def test_offset_times_compound_freq_pl(compound, single, n):
+    times = pl_Series([dt(2024, 1, 1), dt(2024, 2, 28)])
+    expected = offset_times(times, single, n)
+    pl.testing.assert_series_equal(offset_times(times, compound, n), expected)
+    pl.testing.assert_series_equal(
+        offset_times(times, compound, pl_Series([n, n])), expected
+    )
+
+
+def test_compound_freq_matches_single_unit_pl():
+    times = pl.datetime_range(dt(2024, 1, 1), dt(2024, 1, 2), "90m", eager=True)
+    df = pl.DataFrame({"unique_id": "a", "ds": times, "y": 1.0})
+
+    def future(freq):
+        return make_future_dataframe(pl_Series(["a", "b"]), times[-2:], freq, h=3)
+
+    def splits(freq):
+        return backtest_splits(df, 2, 3, "unique_id", "ds", freq)
+
+    pl.testing.assert_frame_equal(future("1h30m"), future("90m"))
+    for compound, single in zip(splits("1h30m"), splits("90m")):
+        for res, expected in zip(compound, single):
+            pl.testing.assert_frame_equal(res, expected)
+
+
 def test_offset_times_with_month_end():
     pd.testing.assert_index_equal(
         offset_times(
