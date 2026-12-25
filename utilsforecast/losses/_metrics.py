@@ -165,7 +165,7 @@ def cfe(
     """
     Cumulative Forecast Error (CFE)
 
-    Total signed forecast error per series. Positive values mean under forecast; negative mean over forecast.
+    Total signed forecast error per series. Positive values mean over forecast; negative mean under forecast.
     """
     return Spec(rows=lambda y, pred: pred - y, agg="sum")
 
