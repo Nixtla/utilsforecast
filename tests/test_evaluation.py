@@ -1802,3 +1802,29 @@ def test_evaluate_output_sorted_and_reset(engine, agg_fn):
     assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
     if engine == "pandas":
         assert res.index.equals(pd.RangeIndex(len(res)))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", ["mean", "sum", "weighted_mean"])
+def test_evaluate_agg_keeps_metrics_with_the_same_name_apart(engine, agg_fn):
+    df, train = generate_cv_series(n_series=3, engine=engine)
+    metrics = [partial(mase, seasonality=1), mae, partial(mase, seasonality=7)]
+    kwargs = dict(train_df=train, agg_fn=agg_fn)
+    if agg_fn == "weighted_mean":
+        kwargs["weights"] = "auto"
+    res = nw.from_native(evaluate(df, metrics, **kwargs))
+
+    mase_rows = res.filter(nw.col("metric") == "mase")
+    models = res.columns[2:]
+    n_cutoffs = res["cutoff"].n_unique()
+    assert len(mase_rows) == 2 * n_cutoffs
+    assert res.columns[:2] == ["cutoff", "metric"]
+    # within each cutoff the rows follow the order of `metrics`
+    for i, seasonality in enumerate([1, 7]):
+        alone = nw.from_native(
+            evaluate(df, [partial(mase, seasonality=seasonality)], **kwargs)
+        )
+        np.testing.assert_allclose(
+            mase_rows[i::2].select(models).to_numpy(),
+            alone.select(models).to_numpy(),
+        )
