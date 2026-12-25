@@ -21,6 +21,7 @@ from .losses._spec import LossMeta, _get_group_cols, loss_meta
 
 _WEIGHT_COL = "__utilsforecast_weight"
 _N_ROWS = "__utilsforecast_n_rows"
+_METRIC_IDX = "__utilsforecast_metric_idx"
 
 
 def _function_name(f: Callable):
@@ -213,6 +214,7 @@ def _weighted_mean_agg(
     target_col: str,
     cutoff_col: str,
     model_cols: List[str],
+    group_cols: List[str],
     skipna: bool,
 ) -> DFType:
     join_cols = [id_col]
@@ -226,7 +228,6 @@ def _weighted_mean_agg(
     if cutoff_col in df.columns and cutoff_col in weights_df.columns:
         join_cols = [cutoff_col, id_col]
 
-    group_cols = [cutoff_col, "metric"] if cutoff_col in df.columns else ["metric"]
     df_nw = nw.from_native(df).join(weights_df, on=join_cols, how="left")
     if df_nw[_WEIGHT_COL].is_null().any():
         raise ValueError("`weights` is missing entries for some evaluation rows.")
@@ -620,6 +621,7 @@ def evaluate(
             )
 
     results_per_metric = []
+    out_names = []
     for metric, spec in zip(metrics, specs):
         fn, meta, params, name = spec
         accepted = inspect.signature(fn).parameters
@@ -650,12 +652,22 @@ def evaluate(
                 first = nw.col(cutoff_col) == nw.col(cutoff_col).min().over(id_col)
                 result = result.filter(~first).to_native()
             results_per_metric.append(ufp.assign_columns(result, "metric", out_name))
+            out_names.append(out_name)
+    # e.g. two partials of one loss: number them so they aren't aggregated together
+    number_metrics = agg_fn is not None and len(set(out_names)) < len(out_names)
+    if number_metrics:
+        results_per_metric = [
+            ufp.assign_columns(res, _METRIC_IDX, out_names[:i].count(out_names[i]))
+            for i, res in enumerate(results_per_metric)
+        ]
     if isinstance(df, pd.DataFrame):
         df = pd.concat(results_per_metric).reset_index(drop=True)
     else:
         df = pl.concat(results_per_metric, how="diagonal")
 
     id_cols = [c for c in (id_col, cutoff_col) if c in df.columns] + ["metric"]
+    if number_metrics:
+        id_cols.append(_METRIC_IDX)
     model_cols = [c for c in df.columns if c not in id_cols]
     df = df[id_cols + model_cols]
     group_cols = id_cols
@@ -671,8 +683,12 @@ def evaluate(
                 target_col=target_col,
                 cutoff_col=cutoff_col,
                 model_cols=model_cols,
+                group_cols=group_cols,
                 skipna=skipna,
             )
         else:
             df = _agg(df, agg_fn, model_cols, group_cols, skipna)
-    return nw.maybe_reset_index(nw.from_native(df).sort(*group_cols)).to_native()
+    out = nw.from_native(df).sort(*group_cols)
+    if number_metrics:
+        out = out.drop(_METRIC_IDX)
+    return nw.maybe_reset_index(out).to_native()
