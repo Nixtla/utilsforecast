@@ -1275,7 +1275,11 @@ def add_insample_levels(
         errors = df[models].sub(df[target_col], axis=0)
         stds = errors.groupby(df[id_col], observed=True).transform("std")
     else:
-        exprs = (pl.col(m).sub(pl.col(target_col)).std().over(id_col) for m in models)
+        # NaN as null, so polars skips missing errors like pandas does
+        exprs = (
+            pl.col(m).sub(pl.col(target_col)).fill_nan(None).std().over(id_col)
+            for m in models
+        )
         stds = df.select(exprs)
     stds = to_numpy(stds)
     preds = to_numpy(df[models])

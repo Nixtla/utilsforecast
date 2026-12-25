@@ -1725,6 +1725,23 @@ def test_backtest_splits_sorted_matches_original(engine):
             pl.testing.assert_frame_equal(fast_valid, slow_valid)
 
 
+@pytest.mark.skipif(not POLARS_INSTALLED, reason="polars not installed")
+@pytest.mark.parametrize("missing_col", ["y", "model"])
+def test_add_insample_levels_skips_nans(missing_col):
+    # e.g. a seasonal naive has no fitted values for its first season
+    data = {
+        "unique_id": [0] * 5 + [1] * 5,
+        "y": [1.0, 3.0, 2.0, 5.0, 4.0, 2.0, 2.5, 4.0, 3.0, 6.0],
+        "model": [2.0, 1.0, 3.0, 2.0, 5.0, 1.0, 2.0, 2.5, 4.0, 3.0],
+    }
+    data[missing_col][0] = float("nan")
+    cols = ["model-lo-80", "model-hi-80"]
+    expected = add_insample_levels(pd.DataFrame(data), ["model"], [80])[cols]
+    assert expected.iloc[1:].notna().all(axis=None)
+    actual = add_insample_levels(pl.DataFrame(data), ["model"], [80])[cols]
+    np.testing.assert_allclose(actual.to_numpy(), expected.to_numpy())
+
+
 def test_add_insample_levels_agreement():
     series = generate_series(100, n_models=2)
     models = ["model0", "model1"]
