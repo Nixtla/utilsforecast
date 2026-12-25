@@ -1279,7 +1279,9 @@ def add_insample_levels(
         stds = df.select(exprs)
     stds = to_numpy(stds)
     preds = to_numpy(df[models])
-    vals = np.empty_like(preds, shape=(preds.shape[0], len(models) * 2 * len(level)))
+    # integer predictions still have fractional bounds
+    dtype = preds.dtype if preds.dtype.kind == "f" else np.float64
+    vals = np.empty((preds.shape[0], len(models) * 2 * len(level)), dtype=dtype)
     cols = []
     k = 0
     for i, model in enumerate(models):

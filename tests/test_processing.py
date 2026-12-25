@@ -1743,6 +1743,20 @@ def test_add_insample_levels_agreement():
     )
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_add_insample_levels_integer_predictions(engine):
+    if engine == "polars" and not POLARS_INSTALLED:
+        pytest.skip("polars not installed")
+    constructor = pd.DataFrame if engine == "pandas" else pl.DataFrame
+    data = {"unique_id": [0] * 5, "y": [1, 3, 2, 5, 4], "model": [1, 1, 3, 2, 5]}
+    df = constructor(data)
+    float_df = constructor({**data, "model": [float(v) for v in data["model"]]})
+    cols = ["model-lo-80", "model-hi-80"]
+    actual = add_insample_levels(df, ["model"], [80])[cols].to_numpy()
+    expected = add_insample_levels(float_df, ["model"], [80])[cols].to_numpy()
+    np.testing.assert_allclose(actual, expected)
+
+
 def _grouped_rows(block_order):
     return [(i, t) for i in block_order for t in range(3)]
 
