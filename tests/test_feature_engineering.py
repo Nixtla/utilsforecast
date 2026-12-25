@@ -597,6 +597,16 @@ def test_fourier_drops_redundant_sine(engine):
         ]
 
 
+def test_fourier_is_periodic_in_long_series():
+    n = 24 * 5_000
+    df = pd.DataFrame({"unique_id": 0, "ds": np.arange(n)})
+    train, future = fourier(df, freq=1, season_length=24, k=12, h=24)
+    terms = train.drop(columns=["unique_id", "ds"]).to_numpy()
+    future_terms = future.drop(columns=["unique_id", "ds"]).to_numpy()
+    np.testing.assert_allclose(terms[-24:], terms[:24], atol=1e-6)
+    np.testing.assert_allclose(future_terms, terms[:24], atol=1e-6)
+
+
 def test_pipeline_no_horizon_keeps_existing_columns(exog_series, exog_backend):
     make_frame, freq, assert_equal = exog_backend
     df = make_frame(exog_series.rename(columns={"price": "trend"}))

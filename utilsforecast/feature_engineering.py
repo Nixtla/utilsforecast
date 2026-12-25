@@ -95,11 +95,11 @@ def _fourier(
     # taken from: https://github.com/tblume1992/TSUtilities/blob/main/TSUtilities/TSFeatures/fourier_seasonality.py
     orders = np.arange(1, k + 1)
     x = 2 * np.pi * orders / season_length
-    x = x.astype(np.float32)
-    t = np.arange(1, sizes.max() + 1 + h, dtype=np.float32)
+    # float32 angles lose the phase in long series, so only the terms are float32
+    t = np.arange(1, sizes.max() + 1 + h)
     x = x * t[:, None]
     keep_sin = 2 * orders != season_length
-    terms = np.hstack([np.sin(x[:, keep_sin]), np.cos(x)])
+    terms = np.hstack([np.sin(x[:, keep_sin]), np.cos(x)]).astype(np.float32)
     cols = [
         f"{op}{i + 1}_{season_length}"
         for op in ("sin", "cos")
