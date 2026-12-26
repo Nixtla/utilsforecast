@@ -257,6 +257,31 @@ def test_align_horizon_aware(engine):
     assert X.shape == (n_rows, 4)
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("mode", ["per_horizon", "horizon_aware"])
+@pytest.mark.parametrize("cutoff_col", ["cutoff", "fold"])
+def test_align_does_not_use_cutoff_as_model(engine, mode, cutoff_col):
+    dfs = _make_actuals_and_forecasts(engine=engine, h=5)
+    actuals_df, forecasts_df = (
+        nw.from_native(df).with_columns(nw.lit(0).alias(cutoff_col)).to_native()
+        for df in dfs
+    )
+    residuals_df = compute_rectify_residuals(
+        df=actuals_df,
+        forecasts_df=forecasts_df,
+        models=["model0", "model1"],
+        cutoff_col=cutoff_col,
+    )
+    features = np.zeros((residuals_df.shape[0], 1))
+
+    result = align_rectify_features(
+        residuals_df=residuals_df, features=features, mode=mode, cutoff_col=cutoff_col
+    )
+
+    _, y_dict = result[1] if mode == "per_horizon" else result
+    assert list(y_dict) == ["model0", "model1"]
+
+
 def test_align_invalid_mode():
     actuals_df, forecasts_df = _make_actuals_and_forecasts(engine="pandas", h=2)
     residuals_df = compute_rectify_residuals(

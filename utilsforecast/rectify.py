@@ -143,6 +143,7 @@ def align_rectify_features(
     id_col: str = "unique_id",
     time_col: str = "ds",
     mode: Literal["per_horizon"] = "per_horizon",
+    cutoff_col: str = "cutoff",
 ) -> PerHorizonTrainingData: ...
 
 
@@ -155,6 +156,7 @@ def align_rectify_features(
     time_col: str = "ds",
     *,
     mode: Literal["horizon_aware"],
+    cutoff_col: str = "cutoff",
 ) -> HorizonAwareTrainingData: ...
 
 
@@ -165,6 +167,7 @@ def align_rectify_features(
     id_col: str = "unique_id",
     time_col: str = "ds",
     mode: Mode = "per_horizon",
+    cutoff_col: str = "cutoff",
 ) -> Union[PerHorizonTrainingData, HorizonAwareTrainingData]:
     """Align feature matrices with horizon-indexed residuals.
 
@@ -174,14 +177,16 @@ def align_rectify_features(
         features (numpy ndarray): Feature matrix with shape
             (n_samples, n_features), row-aligned with residuals_df.
         models (list of str, optional): Columns that identify the model
-            residuals. If None, all columns except id_col, time_col, and
-            'horizon' are used.
+            residuals. If None, all columns except id_col, time_col,
+            cutoff_col, and 'horizon' are used.
         id_col (str, optional): Column that identifies each serie.
             Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestep.
             Defaults to 'ds'.
         mode (str, optional): 'per_horizon' or 'horizon_aware'.
             Defaults to 'per_horizon'.
+        cutoff_col (str, optional): Column that identifies the CV fold
+            cutoff, if residuals_df has one. Defaults to 'cutoff'.
 
     Returns:
         dict or tuple: Training data for rectification models.
@@ -198,7 +203,9 @@ def align_rectify_features(
         model_cols = models
     else:
         model_cols = [
-            c for c in residuals.columns if c not in (id_col, time_col, "horizon")
+            c
+            for c in residuals.columns
+            if c not in (id_col, time_col, cutoff_col, "horizon")
         ]
     missing_models = sorted(set(model_cols) - set(residuals.columns))
     if missing_models:
