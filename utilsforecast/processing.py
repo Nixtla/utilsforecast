@@ -47,6 +47,7 @@ from typing import Any, Dict, Generator, List, NamedTuple, Optional, Tuple, Unio
 
 import numpy as np
 import pandas as pd
+from packaging.version import Version
 from pandas.tseries.offsets import BaseOffset
 
 from utilsforecast.validation import (
@@ -56,6 +57,11 @@ from utilsforecast.validation import (
 )
 
 from .compat import DataFrame, Series, pl, pl_DataFrame, pl_Series
+
+# since 1.32 all polars Categoricals share their categories and sort lexically
+_POLARS_SHARED_CATEGORIES = pl is not None and Version(pl.__version__) >= Version(
+    "1.32.0"
+)
 
 
 def _polars_categorical_to_numerical(serie: pl_Series) -> pl_Series:
@@ -386,6 +392,8 @@ def match_if_categorical(
             name=s2.name,
         )
     elif isinstance(s1, pl_Series) and s1.dtype == pl.Categorical:
+        if _POLARS_SHARED_CATEGORIES:
+            return s1, s2.cast(pl.Utf8).cast(s1.dtype)
         with pl.StringCache():
             cat1 = s1.cat.get_categories()
             if s2.dtype == pl.Categorical:

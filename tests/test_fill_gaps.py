@@ -20,6 +20,7 @@ from utilsforecast.preprocessing import (
     fill_gaps,
     id_time_grid,
 )
+from utilsforecast.processing import _POLARS_SHARED_CATEGORIES
 
 FNS = {"fill_gaps": fill_gaps, "id_time_grid": id_time_grid}
 # one part of the lost-row warning: "<n> input row(s) ... e.g. (unique_id=<id>, ds=<time>)"
@@ -190,17 +191,19 @@ def test_columns_order_and_extra_dtypes(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_categorical_ids_keep_dtype_and_drop_unobserved(backend):
-    # first seen "a", category order "b" first: the output must follow the categories
+    # first seen "a", category order "b" first: the output must follow the categories,
+    # except for polars>=1.32, which has no category order and sorts them as strings
     ids = pd.Categorical(["a", "b", "b"], categories=["c", "b", "a"])
     ds = pd.to_datetime(["2024-01-01", "2024-01-01", "2024-01-03"])
     df = pd.DataFrame({"unique_id": ids, "ds": ds, "y": [0.0, 1.0, 2.0]})
     df = df if backend == "pandas" else pl.from_pandas(df)
     freq = "D" if backend == "pandas" else "1d"
+    lexical = backend == "polars" and _POLARS_SHARED_CATEGORIES
+    expected = ["a"] * 3 + ["b"] * 3 if lexical else ["b"] * 3 + ["a"] * 3
     for fn in FNS.values():
         res = fn(df, freq=freq)
         assert dtypes(res) == dtypes(df)
-        # sorted in category order
-        assert [str(u) for u, *_ in to_rows(res)] == ["b", "b", "b", "a", "a", "a"]
+        assert [str(u) for u, *_ in to_rows(res)] == expected
 
 
 # ---------------------------------------------------------------- lost-row warning
