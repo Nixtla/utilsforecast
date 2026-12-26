@@ -1506,6 +1506,24 @@ def test_pareto_frontier_evaluate_output():
     assert "model3" not in pareto_df_max.columns
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pareto_frontier_model_subset(engine):
+    from utilsforecast.model_selection import ParetoFrontier
+
+    df = {
+        "metric": ["rmse", "mae"],
+        "model1": [1.0, 1.0],
+        "model2": [1.5, 1.5],  # dominated by model1
+        "model3": [9.0, 9.0],  # worst model, not in the subset
+    }
+    df = pd.DataFrame(df) if engine == "pandas" else pl.DataFrame(df)
+
+    pareto_df = ParetoFrontier.find_non_dominated(df, model_subset=["model1", "model2"])
+
+    # models outside of the subset weren't compared, so they aren't returned
+    assert list(pareto_df.columns) == ["metric", "model1"]
+
+
 def test_pareto_frontier_fallback_format():
     from utilsforecast.model_selection import ParetoFrontier
 
