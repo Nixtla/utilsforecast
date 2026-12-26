@@ -51,7 +51,7 @@ def test_ensure_time_dtype():
     assert_raises_with_message(ensure_time_dtype, 'Please make sure that it contains valid timestamps', pd.DataFrame({'ds': ['2000-14-14']}))
     pl.testing.assert_frame_equal(
         ensure_time_dtype(pl.DataFrame({'ds': ['2000-01-01']})),
-        pl.DataFrame().with_columns(ds=pl.datetime(2000, 1, 1)),
+        pl.DataFrame({'ds': [datetime.datetime(2000, 1, 1)]}),
     )
     df = pl.DataFrame({'ds': [1, 2]})
     assert df is ensure_time_dtype(df)

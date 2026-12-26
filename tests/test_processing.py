@@ -152,9 +152,25 @@ def test_vertical_concat_pl():
     df1 = pl.DataFrame({"x": ["a", "b", "c"]}, schema={"x": pl.Categorical})
     df2 = pl.DataFrame({"x": ["f", "b", "a"]}, schema={"x": pl.Categorical})
     out = vertical_concat([df1, df2])["x"]
-    assert out.equals(pl.Series("x", ["a", "b", "c", "f", "b", "a"]))
-    assert out.to_physical().equals(pl.Series("x", [0, 1, 2, 3, 1, 0]))
-    assert out.cat.get_categories().equals(pl.Series("x", ["a", "b", "c", "f"]))
+    assert out.dtype == pl.Categorical
+    assert out.to_list() == ["a", "b", "c", "f", "b", "a"]
+    if not ufp._POLARS_SHARED_CATEGORIES:
+        assert out.to_physical().equals(pl.Series("x", [0, 1, 2, 3, 1, 0]))
+        assert out.cat.get_categories().equals(pl.Series("x", ["a", "b", "c", "f"]))
+
+
+@pytest.mark.parametrize("dtype", [pl.Categorical, pl.String])
+def test_match_if_categorical_pl(dtype):
+    s1 = pl.Series("s1", ["d", "c", None], dtype=pl.Categorical)
+    s2 = pl.Series("s2", ["x", None, "c", "d"], dtype=dtype)
+    m1, m2 = match_if_categorical(s1, s2)
+    assert (m1.name, m1.to_list()) == ("s1", s1.to_list())
+    assert (m2.name, m2.to_list()) == ("s2", s2.to_list())
+    assert m1.dtype == m2.dtype == pl.Categorical
+    codes1, codes2 = m1.to_physical(), m2.to_physical()
+    # same value, same code
+    assert (codes1[0], codes1[1]) == (codes2[3], codes2[2])
+    assert codes2[0] not in codes1.to_list()
 
 
 @pytest.mark.parametrize("as_index", [False, True])
@@ -1593,7 +1609,8 @@ def test_backtest_splits_polars_alignment():
 @pytest.mark.parametrize("engine", ["pandas"] + (["polars"] if POLARS_INSTALLED else []))
 def test_backtest_splits_sorted_uses_fast_path(monkeypatch, engine):
     """Sorted inputs should use the lower-memory boundary-based splitter."""
-    series = generate_series(20, freq="D", min_length=100, max_length=300, engine=engine)
+    # single digit ids, because polars>=1.32 sorts categorical ids as strings
+    series = generate_series(10, freq="D", min_length=100, max_length=300, engine=engine)
     n_windows = 3
     freq = pd.offsets.Day() if engine == "pandas" else "1d"
     fast_calls = 0
