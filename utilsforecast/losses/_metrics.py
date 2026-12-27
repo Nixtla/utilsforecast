@@ -10,6 +10,7 @@ from narwhals.stable.v2.typing import IntoDataFrameT
 from ._spec import (
     ScaleContext,
     Spec,
+    _get_group_cols,
     in_sample_mean,
     loss,
     safe_div,
@@ -61,6 +62,12 @@ def _abs_error(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
 
 def _squared_error(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
     return (y - pred) ** 2
+
+
+def _cumulative_error(df: Any, id_col: str, cutoff_col: str, time_col: str) -> Callable:
+    """Row of the running sum of `pred - y` over each group, in time order."""
+    over = _get_group_cols(nw.from_native(df), id_col, cutoff_col)
+    return lambda y, pred: (pred - y).cum_sum().over(*over, order_by=time_col)
 
 
 def _scaled(zero_division: Optional[float]) -> Callable:
@@ -171,23 +178,45 @@ def cfe(
 
 
 @loss.point()
-@_base_docstring
 def pis(
     df: IntoDataFrameT,
     models: List[str],
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
+    time_col: str = "ds",
     *,
     skipna: bool = True,
 ) -> Spec:
-    """
-    Compute the raw Absolute Periods In Stock (PIS) for one or multiple models.
+    """Absolute Periods In Stock (PIS)
 
-    The PIS metric sums the absolute forecast errors per series without any scaling,
-    yielding a scale-dependent measure of bias.
+    Accumulates the forecast error over time, as the stock left over (or missing) if
+    the forecasts had been ordered, and sums it over the horizon:
+    $|\\sum_{t=1}^{h} \\sum_{i=1}^{t} (\\hat{y}_i - y_i)|$. An early error counts for
+    every later period, and errors that cancel out only count until they do. It is
+    a scale-dependent measure of the size of the bias; see `cfe` for its sign.
+
+    Args:
+        df (pandas or polars DataFrame): Input dataframe with id, times, actual values and predictions.
+        models (list of str): Columns that identify the models predictions.
+        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+        time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+
+    Returns:
+        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+
+    References:
+        [1] Wallstrom & Segerstedt (2010), "Evaluation of forecasting error measurements
+        and techniques for intermittent demand", International Journal of Production
+        Economics 128(2), 625-636.
     """
-    return Spec(rows=_abs_error, agg="sum")
+    return Spec(
+        rows=_cumulative_error(df, id_col, cutoff_col, time_col),
+        agg="sum",
+        combine=lambda g: g["value"].abs(),
+    )
 
 
 @loss.point(needs_train=True)
@@ -203,28 +232,32 @@ def spis(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """
-    Compute the scaled Absolute Periods In Stock (sAPIS) for one or multiple models.
+    """Scaled Absolute Periods In Stock (sAPIS)
 
-    The sPIS metric scales the sum of absolute forecast errors by the mean in-sample demand,
-    yielding a scale-independent bias measure that can be aggregated across series.
+    `pis` divided by the mean in-sample demand, yielding a scale-independent measure
+    of the size of the bias that can be aggregated across series.
 
     Args:
-        df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
+        df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (list of str): Columns that identify the models predictions.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
         id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+        time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
 
     Returns:
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
+
+    References:
+        [1] Petropoulos & Kourentzes (2015), "Forecast combinations for intermittent
+        demand", eq. 10. https://doi.org/10.1057/jors.2014.62
     """
     return Spec(
-        rows=_abs_error,
+        rows=_cumulative_error(df, id_col, cutoff_col, time_col),
         agg="sum",
         scale=in_sample_mean(),
-        combine=_scaled(zero_division),
+        combine=lambda g: safe_div(g["value"].abs(), g.scale, zero_division),
     )
 
 

@@ -122,11 +122,11 @@ def cfe_single(y_true, y_pred, **kwargs):
 
 
 def pis_single(y_true, y_pred, **kwargs):
-    return np.sum(np.abs(y_pred - y_true))
+    return np.abs(np.cumsum(y_pred - y_true).sum())
 
 
 def spis_single(y_true, y_pred, **kwargs):
-    return np.sum(np.abs(y_pred - y_true)) / np.mean(y_true)
+    return pis_single(y_true, y_pred) / np.mean(y_true)
 
 
 def mape_single(y_true, y_pred, **kwargs):
@@ -387,6 +387,46 @@ def test_spis(engine):
         assert col in df_nw.columns
         # Check no nulls - narwhals series uses null_count()
         assert df_nw[col].null_count() == 0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pis_accumulates_errors_in_time_order(engine):
+    """Periods in stock depend on when each error happens, not on the row order."""
+    df = _frame(
+        {
+            "unique_id": ["a"] * 3 + ["b"] * 3 + ["c"] * 3,
+            "ds": [3, 1, 2, 1, 2, 3, 1, 2, 3],
+            "y": [0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0],
+            "m": [1.0] * 9,
+        },
+        engine,
+    )
+    # a: one unit per period and no demand, stored for 3, 2 and 1 periods
+    # b: one unit too many, sold in the next period
+    # c: perfect forecast
+    res = nw.from_native(ufl.pis(df, ["m"]))
+    assert res["m"].to_list() == [6.0, 1.0, 0.0]
+
+    train_df = _frame(
+        {"unique_id": list("abc"), "ds": [0] * 3, "y": [2.0, 4.0, 5.0]}, engine
+    )
+    res = nw.from_native(ufl.spis(df, ["m"], train_df=train_df))
+    assert res["m"].to_list() == [3.0, 0.25, 0.0]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pis_restarts_at_each_cutoff(engine):
+    df = _frame(
+        {
+            "unique_id": ["a"] * 4,
+            "cutoff": [0, 0, 1, 1],
+            "ds": [1, 2, 2, 3],
+            "y": [0.0] * 4,
+            "m": [1.0, 1.0, 2.0, 2.0],
+        },
+        engine,
+    )
+    assert nw.from_native(ufl.pis(df, ["m"]))["m"].to_list() == [3.0, 6.0]
 
 
 def quantile_loss_single(y_true, y_pred, q, **kwargs):
@@ -851,9 +891,9 @@ SPIS_TRAIN = {"unique_id": ["a"] * 4 + ["b"] * 4, "ds": list(range(4)) * 2, "y":
 LOSS_CASES = {
     # min-count 1: a group with no valid rows is null, not 0.0
     "cfe_all_missing": ("cfe", CFE, ["m"], {}, [NULL, 1.0]),
-    "pis_all_missing": ("pis", CFE, ["m"], {}, [NULL, 1.0]),
-    # b: (1 + 2) / mean(1, 2, 4, 7)
-    "spis_all_missing": ("spis", SPIS, ["m"], {"train_df": SPIS_TRAIN}, [NULL, 3 / 3.5]),
+    "pis_all_missing": ("pis", {**CFE, "ds": [1, 2, 1]}, ["m"], {}, [NULL, 1.0]),
+    # b: |-1 + (-1 - 2)| / mean(1, 2, 4, 7)
+    "spis_all_missing": ("spis", SPIS, ["m"], {"train_df": SPIS_TRAIN}, [NULL, 4 / 3.5]),
     # #342: a zero target is a missing row on both engines, then skipped
     "mape_zero_target": ("mape", {**A3, "y": [0.0, 2.0, 4.0], "m": [1.0] * 3}, ["m"], {}, [(1 / 2 + 3 / 4) / 2]),
     # sum|y| skips the row where the model is missing: 1 / (1 + 1)

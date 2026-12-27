@@ -1292,7 +1292,6 @@ def test_cutoff_aggregation_equivalence(engine):
         ("linex", partial(linex, a=1.0), "mean"),
         # Sum-aggregated metrics
         ("cfe", cfe, "sum"),
-        ("pis", pis, "sum"),
     ]
 
     for metric_name, metric, agg_type in equivalent_metrics:
