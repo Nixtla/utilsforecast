@@ -778,6 +778,17 @@ def _tweedie_frame(y, pred, engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("power", [1.5, 3.0])
+def test_tweedie_near_perfect_float32_forecast(engine, power):
+    y = np.array([10000.0], dtype=np.float32)
+    pred = y + 1
+    df = _tweedie_frame(y, pred, engine)
+    expected = mean_tweedie_deviance(y.astype(float), pred.astype(float), power=power)
+    result = ufl.tweedie_deviance(df, ["model"], power=power)
+    np.testing.assert_allclose(result["model"][0], expected, rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_tweedie_deviance_power_zero_allows_any_value(engine):
     # power=0 is the squared error, so non-positive targets and predictions are valid
     y, pred = np.array([1.0, -2.0, 0.5]), np.array([0.5, -1.0, 0.0])
