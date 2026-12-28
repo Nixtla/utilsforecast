@@ -100,22 +100,11 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Install dependencies
-        run: uv sync --group dev
-
-      # numpy has no declared minimum; the locked scipy needs >=1.26.4
-      - name: Downgrade to the minimum versions in pyproject.toml
-        run: >-
-          uv pip install --resolution lowest-direct
-          -P pandas -P narwhals -P polars -P numpy
-          -e ".[polars]" "numpy>=1.26.4"
+      - name: Install the minimum versions in pyproject.toml
+        run: make devenv-min
 
       - name: Show installed versions
-        run: uv pip list
-
-      - name: Set matplotlib backend (headless)
-        run: echo "MPLBACKEND=Agg" >> $GITHUB_ENV
-        shell: bash
+        run: uv pip list -p .venv-min
 
       - name: Run tests on the minimum versions
-        run: uv run --no-sync pytest --no-cov
+        run: make test-min

@@ -3,6 +3,7 @@ import datetime
 import numpy as np
 import pandas as pd
 import polars as pl
+import polars.testing
 import pytest
 from conftest import assert_raises_with_message
 
