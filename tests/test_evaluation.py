@@ -1844,6 +1844,8 @@ def test_evaluate_warns_on_columns_the_metrics_read(engine):
         evaluate(
             _to_engine(pdf[pdf["unique_id"] != "b"], engine), [coverage], level=[80]
         )
+        # point metrics don't read the empty intervals, even with `level`
+        evaluate(_to_engine(pdf[pdf["unique_id"] != "c"], engine), [mae], level=[80])
         # duplicate model names are deduplicated, as on main
         ok = _to_engine(pdf.iloc[:2], engine)
         res = evaluate(ok, [mae], models=["m1", "m1"])
@@ -1889,14 +1891,15 @@ def test_evaluate_warns_on_non_finite_forecasts(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_evaluate_warns_when_mqloss_skips_an_empty_quantile(engine):
+@pytest.mark.parametrize("empty", [np.nan, -np.inf])
+def test_evaluate_warns_when_mqloss_skips_an_empty_quantile(engine, empty):
     df = pd.DataFrame(
         {
             "unique_id": ["a", "a"],
             "ds": [1, 2],
             "y": [1.0, 2.0],
             "m1": [1.0, 2.0],
-            "m1-lo-80": np.nan,
+            "m1-lo-80": empty,
             "m1-hi-80": [2.0, 3.0],
         }
     )

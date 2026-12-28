@@ -612,14 +612,17 @@ def evaluate(
     # series/cutoff: their scores are null, `zero_division` or skip that column
     kinds = {meta.input_kind for _, meta, _, _ in specs}
     check_cols = list(model_cols) if "point" in kinds else []
+    # point and multi-quantile losses drop infinite forecasts, so their columns
+    # count finite values; coverage and calibration score infinite bounds fine
+    finite_cols = set(check_cols)
     if level is not None and kinds != {"point"}:
-        check_cols += [c for m in model_cols for c in _models_from_levels(m, level)]
+        level_cols = [c for m in model_cols for c in _models_from_levels(m, level)]
+        check_cols += level_cols
+        if "quantiles" in kinds:
+            finite_cols.update(level_cols)
     check_cols = list(dict.fromkeys(check_cols))
-    # a point loss of an infinite forecast is infinite and dropped, so point
-    # columns count finite values; infinite bounds score fine in e.g. coverage
-    point_cols = set(model_cols) if "point" in kinds else set()
     fcst = _clean(nw.from_native(df), check_cols).with_columns(
-        (nw.col(c).is_finite() if c in point_cols else ~nw.col(c).is_null())
+        (nw.col(c).is_finite() if c in finite_cols else ~nw.col(c).is_null())
         .fill_null(False)
         .alias(c)
         for c in check_cols
