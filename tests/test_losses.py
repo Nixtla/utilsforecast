@@ -405,6 +405,39 @@ def calibration_single(y_true, y_pred, **kwargs):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("q", [-0.01, 95, np.nan, np.inf, -np.inf])
+def test_invalid_quantile_probabilities(engine, q):
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "ds": [1, 2],
+            "y": [1.0, 2.0],
+            "lo": [0.0, 1.0],
+            "hi": [2.0, 3.0],
+        }
+    )
+    if engine == "polars":
+        df = pl.from_pandas(df)
+    scale = dict(train_df=df, seasonality=1)
+    for fn, kwargs in [(ufl.quantile_loss, {}), (ufl.scaled_quantile_loss, scale)]:
+        with pytest.raises(ValueError, match="quantile"):
+            fn(df, {"m": "hi"}, q=q, **kwargs)
+    for fn, kwargs in [
+        (ufl.mqloss, {}),
+        (ufl.scaled_mqloss, scale),
+        (ufl.scaled_crps, {}),
+    ]:
+        with pytest.raises(ValueError, match="quantile"):
+            fn(df, {"m": ["lo", "hi"]}, quantiles=np.array([0.05, q]), **kwargs)
+
+
+def test_quantile_endpoints_keep_column_order():
+    df = pd.DataFrame({"unique_id": ["a"], "y": [1.0], "lo": [0.0], "hi": [2.0]})
+    result = ufl.mqloss(df, {"m": ["hi", "lo"]}, quantiles=np.array([1.0, 0.0]))
+    assert result["m"].item() == 0.0
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("q", [0.1, 0.9])
 @pytest.mark.parametrize(
     "utils_fn,single_fn",
