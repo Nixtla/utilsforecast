@@ -116,6 +116,16 @@ def group_keys(df: Any, id_col: str, cutoff_col: str) -> List[str]:
     return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
 
 
+def _to_numpy(s: nw.Series) -> np.ndarray:
+    """Values that compare like `s`, as integers for points in time: tz-aware
+    pandas values would otherwise become one Python Timestamp per row."""
+    if _is_dt_dtype(s.to_native()):
+        if s.dtype == nw.Date:  # pyarrow can't cast date32 straight to int64
+            s = s.cast(nw.Datetime("ms"))
+        s = s.cast(nw.Int64)
+    return s.to_numpy()
+
+
 def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -> bool:
     if len(frame) < 2:
         return True
@@ -125,12 +135,9 @@ def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -
             native = frame[k].to_native()
             id_changed |= (native[1:] != native[:-1]).to_numpy()
         else:
-            values = frame[k].to_numpy()
+            values = _to_numpy(frame[k])
             id_changed |= values[1:] != values[:-1]
-    times = frame[time_col]
-    if _is_dt_dtype(times.to_native()):  # tz-aware pandas times become Timestamps
-        times = times.cast(nw.Int64)
-    if not _increasing_in_runs(id_changed, times.to_numpy()):
+    if not _increasing_in_runs(id_changed, _to_numpy(frame[time_col])):
         return False
     # the runs follow the backend's sort order, so each group is a single run
     runs = frame.select(keys)[np.flatnonzero(np.append(True, id_changed))]

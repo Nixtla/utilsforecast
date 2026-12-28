@@ -516,6 +516,25 @@ def test_validate_format_sorted_tz_aware(arrow):
         _check(df.iloc[::-1], {"sorted": True})
 
 
+@pytest.mark.parametrize("use_polars", [False, True])
+@pytest.mark.parametrize("date_cols", [["unique_id"], ["ds", "cutoff"]])
+def test_validate_format_sorted_dates(use_polars, date_cols):
+    # pyarrow can't cast date32 straight to int64
+    dates = pd.to_datetime(["2000-01-01", "2000-01-02"])
+    data = {"unique_id": [1, 1, 2], "ds": [1, 2, 1], "cutoff": [0, 0, 0], "y": 1.0}
+    if date_cols == ["unique_id"]:
+        data["unique_id"] = dates[[0, 0, 1]]
+    else:
+        data.update(ds=dates[[0, 1, 0]], cutoff=dates[[0, 0, 0]])
+    if use_polars:
+        df = pl.DataFrame(data).with_columns(pl.col(date_cols).cast(pl.Date))
+    else:
+        df = pd.DataFrame(data).astype(dict.fromkeys(date_cols, "date32[pyarrow]"))
+    _check(df, {"sorted": True, "cutoff_col": "cutoff"})
+    with pytest.raises(ValueError, match="must be sorted"):
+        _check(df[::-1], {"sorted": True, "cutoff_col": "cutoff"})
+
+
 @pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
 def test_group_keys(constructor):
     df = constructor({"unique_id": [1], "cutoff": [1]})
