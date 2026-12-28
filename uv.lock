@@ -2283,7 +2283,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "narwhals", specifier = ">=2.12" },
-    { name = "numpy" },
+    { name = "numpy", specifier = ">=1.26.4" },
     { name = "packaging" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "pandas", extras = ["plot"], marker = "extra == 'plotting'" },

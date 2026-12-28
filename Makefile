@@ -7,12 +7,11 @@ devenv:
 	uv run pre-commit install
 
 # environment with the minimum versions in pyproject.toml
-# numpy has no declared minimum; the locked scipy needs >=1.26.4
 devenv-min:
 	UV_PROJECT_ENVIRONMENT=$(MIN_ENV) uv sync --quiet --frozen -p 3.11 --group dev
 	uv pip install -p $(MIN_ENV) --resolution lowest-direct \
 		-P pandas -P narwhals -P polars -P numpy \
-		-e ".[polars]" "numpy>=1.26.4"
+		-e ".[polars]"
 
 # usage: make test-min [TESTS=tests/test_losses.py]
 test-min:
