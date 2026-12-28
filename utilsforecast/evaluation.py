@@ -615,16 +615,22 @@ def evaluate(
     if level is not None and kinds != {"point"}:
         check_cols += [c for m in model_cols for c in _models_from_levels(m, level)]
     check_cols = list(dict.fromkeys(check_cols))
-    fcst = _clean(nw.from_native(df), check_cols)
-    # only group the columns with nulls: complete forecasts are the common case
-    check_cols = [c for c in check_cols if fcst[c].is_null().any()]
+    # a point loss of an infinite forecast is infinite and dropped, so point
+    # columns count finite values; infinite bounds score fine in e.g. coverage
+    point_cols = set(model_cols) if "point" in kinds else set()
+    fcst = _clean(nw.from_native(df), check_cols).with_columns(
+        (nw.col(c).is_finite() if c in point_cols else ~nw.col(c).is_null())
+        .fill_null(False)
+        .alias(c)
+        for c in check_cols
+    )
+    # only group the columns with gaps: complete forecasts are the common case
+    check_cols = [c for c in check_cols if not fcst[c].all()]
     if check_cols:
         groups = fcst.group_by(_get_group_cols(df, id_col, cutoff_col)).agg(
-            nw.col(*check_cols).count()
+            nw.col(*check_cols).max()
         )
-        counts = groups.select((nw.col(*check_cols) == 0).sum()).to_dict(
-            as_series=False
-        )
+        counts = groups.select((~nw.col(*check_cols)).sum()).to_dict(as_series=False)
         no_fcst = {m: int(n[0]) for m, n in counts.items() if n[0]}
         if no_fcst:
             unit = "(cutoff, series) pairs" if cutoff_col in df.columns else "series"

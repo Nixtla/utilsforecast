@@ -1851,6 +1851,44 @@ def test_evaluate_warns_on_columns_the_metrics_read(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_warns_on_non_finite_forecasts(engine):
+    # the losses drop every non-finite value, so infinities are missing too
+    df = pd.DataFrame(
+        {
+            "unique_id": ["a", "a", "b", "b"],
+            "ds": [3, 4, 3, 4],
+            "y": 0.0,
+            "m1": [np.inf, -np.inf, np.inf, 1.0],  # b has a finite value
+            "m2": [np.inf, np.nan, 0.0, 0.0],
+        }
+    )
+    train = pd.DataFrame({"unique_id": np.repeat(["a", "b"], 2), "ds": [1, 2] * 2})
+    train["y"] = 0.0
+    df, train = _to_engine(df, engine), _to_engine(train, engine)
+    if engine == "polars":  # a null too
+        df = df.with_columns(
+            pl.when(pl.col("ds") == 4).then(None).otherwise("m2").alias("m2")
+        )
+    metric = partial(mase, seasonality=1, zero_division=0.0)
+    with pytest.warns(UserWarning, match="with no values") as rec:
+        evaluate(df, [metric], train_df=train)
+    assert len(rec) == 1
+    assert "series: {'m1': 1, 'm2': 1} (out of 2 series)" in str(rec[0].message)
+    nw_df = nw.from_native(df)
+    some_finite = nw_df.filter(nw.col("unique_id") == "b").with_columns(
+        m3=nw.col("ds")  # integer forecasts
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evaluate(some_finite.to_native(), [metric], train_df=train)
+        # infinite bounds are valid intervals: coverage scores them
+        bounds = some_finite.with_columns(
+            nw.lit(-np.inf).alias("m1-lo-80"), nw.lit(np.inf).alias("m1-hi-80")
+        )
+        evaluate(bounds.to_native(), [coverage], models=["m1"], level=[80])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_evaluate_warns_when_mqloss_skips_an_empty_quantile(engine):
     df = pd.DataFrame(
         {
