@@ -535,6 +535,14 @@ def test_validate_format_sorted_dates(use_polars, date_cols):
         _check(df[::-1], {"sorted": True, "cutoff_col": "cutoff"})
 
 
+@pytest.mark.parametrize("use_polars", [False, True])
+@pytest.mark.parametrize("n", [0, 1])
+def test_validate_format_sorted_short_frames(use_polars, n):
+    df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": [1.0]})[:n]
+    df = pl.from_pandas(df) if use_polars else df
+    _check(df, {"sorted": True, "unique": True})
+
+
 @pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
 def test_group_keys(constructor):
     df = constructor({"unique_id": [1], "cutoff": [1]})

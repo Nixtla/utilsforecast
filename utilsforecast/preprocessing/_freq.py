@@ -191,7 +191,9 @@ def parse_freq(
     return _parse_pandas(freq, freq)
 
 
-def check_step_fits_unit(step: Step, unit: str, freq, is_date: bool = False) -> None:
+def check_step_fits_unit(
+    step: Step, unit: str, freq: Union[str, int], is_date: bool = False
+) -> None:
     """Raise if a fixed step isn't a whole multiple of the datetime `unit`, or of a
     day on a Date column."""
     if step.kind != "fixed":
