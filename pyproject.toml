@@ -25,7 +25,7 @@ dependencies = [
     "numpy",
     "packaging",
     "pandas>=2.2",
-    "narwhals>=2.0",
+    "narwhals>=2.12",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +35,7 @@ plotting = [
     "plotly-resampler; python_version < '3.14'",
 ]
 polars = [
-    "polars[numpy]>=1.0,<=1.31",
+    "polars[numpy]>=1.18,<=1.31",
 ]
 
 [dependency-groups]
