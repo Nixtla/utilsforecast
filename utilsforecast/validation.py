@@ -29,9 +29,9 @@ def _is_int_dtype(s: Union[pd.Index, Series]) -> bool:
 
 def _is_dt_dtype(s: Union[pd.Index, Series]) -> bool:
     s = _nw_series(s)
-    if s.dtype == nw.Unknown and s.implementation.is_pandas():
+    if isinstance(s.dtype, (nw.Unknown, nw.Time)) and s.implementation.is_pandas():
         # narwhals maps pandas tz names outside [a-zA-Z/], like 'America/New_York'
-        # or 'Etc/GMT+1', to Unknown
+        # or 'Etc/GMT+1', to Unknown, or to Time for pyarrow on narwhals < 2.20
         return pd.api.types.is_datetime64_any_dtype(s.to_native().dtype)
     # is_temporal() minus Duration and Time: only points in time qualify
     return isinstance(s.dtype, (nw.Date, nw.Datetime))

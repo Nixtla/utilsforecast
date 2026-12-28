@@ -35,6 +35,14 @@ def test_dtypes_arrow():
     assert _is_int_dtype(pl.Series([1, 2], dtype=pl.UInt8))
 
 
+def test_dtypes_arrow_tz():
+    # older narwhals reports these as Time
+    times = pd.Series(pd.to_datetime(["2000-01-01"]))
+    for tz in ["America/New_York", "Etc/GMT+1"]:
+        assert _is_dt_dtype(times.astype(f"timestamp[ns, tz={tz}][pyarrow]"))
+    assert not _is_dt_dtype(pd.Series([datetime.time(1)], dtype="time64[ns][pyarrow]"))
+
+
 def test_dtypes_polars():
     assert not _is_int_dtype(pl.Series([1.0]))
     assert _is_dt_dtype(pl.Series([datetime.date(2000, 1, 1)]))
