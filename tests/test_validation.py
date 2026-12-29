@@ -174,6 +174,25 @@ def test_validate_format_sparse_target(dtype):
 
 
 @pytest.mark.parametrize(
+    "values",
+    [
+        pd.Series(np.array([1.0], dtype=np.float16)),
+        pd.Series([Decimal("1.5")], dtype=pd.ArrowDtype(pa.decimal256(10, 2))),
+    ],
+)
+def test_validate_format_unknown_numeric_value_cols(values):
+    df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": [1.0], "x": values})
+    validate_format(df, value_cols=["x"])
+
+
+def test_validate_format_sparse_value_col():
+    df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": [1.0]})
+    df["x"] = pd.arrays.SparseArray([1.0])
+    with pytest.raises(ValueError, match="column 'x' must be numeric"):
+        validate_format(df, value_cols=["x"])
+
+
+@pytest.mark.parametrize(
     "times, freq",
     [
         (pd.Series([1, 2]), True),

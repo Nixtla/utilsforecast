@@ -234,14 +234,14 @@ def validate_format(
                 f"column '{time_col}' ({kind}), got '{cutoffs.dtype}'."
             )
 
-    # numeric columns, narwhals doesn't count booleans as numeric
+    # numeric columns
     if target_col is not None and not _is_numeric_dtype(df[target_col]):
         raise ValueError(
             f"`{name}`: The target column ('{target_col}') should have a numeric "
             f"data type, got '{df[target_col].dtype}'."
         )
     for col in value_cols:
-        if not _nw_series(df[col]).dtype.is_numeric():
+        if not _is_numeric_dtype(df[col]):
             raise ValueError(
                 f"`{name}`: column '{col}' must be numeric (not bool), "
                 f"got '{df[col].dtype}'."
