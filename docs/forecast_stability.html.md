@@ -8,7 +8,7 @@ Forecast stability metrics compare the forecasts that consecutive
 cross-validation cutoffs make for the same target date, so they need
 overlapping windows (`step_size` smaller than the horizon). Below,
 $\hat{y}_{i,1}$ is a forecast and $\hat{y}_{i,2}$ its revision from the
-next cutoff, over the $N$ pairs of a series.
+next cutoff, over the $N$ pairs a cutoff revises in a series.
 
 Every metric returns one row per series and cutoff, like the losses in
 `utilsforecast.losses`. A row scores the revisions made at that cutoff, so the
@@ -26,10 +26,6 @@ evaluation.
 ## 1. Percentage change
 
 ### Symmetric Forecast Percentage Change
-
-```math
-\mathrm{sFPC} = \frac{200}{N} \sum_{i} \frac{|\hat{y}_{i,2}-\hat{y}_{i,1}|}{|\hat{y}_{i,2}| + |\hat{y}_{i,1}|}
-```
 
 Also known as the Symmetric Mean Absolute Percentage Change (sMAPC) of
 [Van Belle et al. (2023)](https://doi.org/10.1016/j.ijforecast.2022.06.007),
@@ -58,14 +54,6 @@ reports it as `smapc`.
 
 ### Symmetric Quantile Percentage Change
 
-sFPC applied to the forecasts $\hat{q}^{(\alpha)}$ of one quantile level
-$\alpha$, e.g. an interval bound, as in
-[Zanotti (2025)](https://arxiv.org/abs/2506.05776):
-
-```math
-\mathrm{sQPC}(\alpha) = \frac{200}{N} \sum_{i} \frac{|\hat{q}^{(\alpha)}_{i,2}-\hat{q}^{(\alpha)}_{i,1}|}{|\hat{q}^{(\alpha)}_{i,2}| + |\hat{q}^{(\alpha)}_{i,1}|}
-```
-
 ::: utilsforecast.forecast_stability.sqpc
     handler: python
     options:
@@ -75,12 +63,6 @@ $\alpha$, e.g. an interval bound, as in
       show_source: true
 
 ### Symmetric Multi-Quantile Percentage Change
-
-The mean of sQPC over the set of quantile levels $Q$:
-
-```math
-\mathrm{sMQPC} = \frac{1}{|Q|} \sum_{\alpha \in Q} \mathrm{sQPC}(\alpha)
-```
 
 ::: utilsforecast.forecast_stability.smqpc
     handler: python
@@ -94,14 +76,6 @@ The mean of sQPC over the set of quantile levels $Q$:
 
 ### Scaled Excess Volatility
 
-```math
-\mathrm{sEV} = \frac{\sum_{i} \mathrm{QL}(\hat{y}_{i,2},\hat{y}_{i,1}) - \big(\mathrm{QL}(y_i,\hat{y}_{i,1})-\mathrm{QL}(y_i,\hat{y}_{i,2})\big)}{\sum_{i} |y_i|}
-```
-
-Where $\mathrm{QL}$ is the quantile loss averaged over the forecast
-quantiles. A revision is penalized only by the part of its cost that it
-does not buy back in accuracy.
-
 ::: utilsforecast.forecast_stability.excess_volatility
     handler: python
     options:
@@ -114,15 +88,6 @@ does not buy back in accuracy.
 
 ### Mean Absolute Scaled Change
 
-```math
-\mathrm{MASC} = \frac{\frac{1}{N} \sum_{i} |\hat{y}_{i,2}-\hat{y}_{i,1}|}{\frac{1}{T-m} \sum_{j=m+1}^{T} |y_j - y_{j-m}|}
-```
-
-Each row averages the $N$ pairs revised at one cutoff. The scale is the in-sample MAE of the seasonal naive forecast with lag $m$
-(`seasonality`) on the history $y_1, \dots, y_T$ of the series. `scale_origin`
-picks where that history ends: `"previous"` (the default) stops at the cutoff
-of the forecast being revised, `"current"` at the cutoff of the revision.
-
 ::: utilsforecast.forecast_stability.masc
     handler: python
     options:
@@ -132,10 +97,6 @@ of the forecast being revised, `"current"` at the cutoff of the revision.
       show_source: true
 
 ### Root Mean Squared Scaled Change
-
-```math
-\mathrm{RMSSC} = \sqrt{\frac{\frac{1}{N} \sum_{i} (\hat{y}_{i,2}-\hat{y}_{i,1})^2}{\frac{1}{T-m} \sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}
-```
 
 The two papers that define these metrics use different scales:
 

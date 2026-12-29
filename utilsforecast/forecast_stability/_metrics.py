@@ -39,13 +39,18 @@ def forecast_percentage_change(
     *,
     zero_division: Optional[float] = 0.0,  # 0/0: both forecasts are 0
 ) -> StabilitySpec:
-    """Symmetric Forecast Percentage Change (sFPC)
+    r"""Symmetric Forecast Percentage Change (sFPC)
 
     Measures the relative change of the forecasts across consecutive cutoffs. When
     forecast windows overlap, the same target date is forecasted from several
-    cutoffs. For a forecast $\\hat{y}_1$ and its revision $\\hat{y}_2$ from the next
-    cutoff, sFPC averages $200 |\\hat{y}_2 - \\hat{y}_1| / (|\\hat{y}_1| + |\\hat{y}_2|)$
-    over the pairs revised at each cutoff. Unlike `excess_volatility`, every revision
+    cutoffs. For a forecast $\hat{y}_{i,1}$ and its revision $\hat{y}_{i,2}$ from the
+    next cutoff, over the $N$ pairs revised at one cutoff:
+
+    ```math
+    \mathrm{sFPC} = \frac{200}{N} \sum_{i} \frac{|\hat{y}_{i,2}-\hat{y}_{i,1}|}{|\hat{y}_{i,2}| + |\hat{y}_{i,1}|}
+    ```
+
+    Unlike `excess_volatility`, every revision
     is penalized, even the ones that improve accuracy, so the two are best read
     together. A missing cutoff is skipped, comparing with the next one on the same
     dates, with a warning. Also known as sMAPC [2], and available as `smapc`.
@@ -119,12 +124,18 @@ def sqpc(
     *,
     zero_division: Optional[float] = 0.0,  # 0/0: both quantiles are 0
 ) -> StabilitySpec:
-    """Symmetric Quantile Percentage Change (sQPC)
+    r"""Symmetric Quantile Percentage Change (sQPC)
 
-    `forecast_percentage_change` applied to the forecasts of one quantile: for a
-    quantile forecast $\\hat{q}_1$ and its revision $\\hat{q}_2$ from the next cutoff,
-    sQPC averages $200 |\\hat{q}_2 - \\hat{q}_1| / (|\\hat{q}_1| + |\\hat{q}_2|)$ over
-    the pairs revised at each cutoff. Use it to see how much a quantile, e.g. an
+    `forecast_percentage_change` applied to the forecasts of one quantile level
+    $\alpha$, e.g. an interval bound, as in [1]. For a quantile forecast
+    $\hat{q}^{(\alpha)}_{i,1}$ and its revision $\hat{q}^{(\alpha)}_{i,2}$ from the next
+    cutoff, over the $N$ pairs revised at one cutoff:
+
+    ```math
+    \mathrm{sQPC}(\alpha) = \frac{200}{N} \sum_{i} \frac{|\hat{q}^{(\alpha)}_{i,2}-\hat{q}^{(\alpha)}_{i,1}|}{|\hat{q}^{(\alpha)}_{i,2}| + |\hat{q}^{(\alpha)}_{i,1}|}
+    ```
+
+    Use it to see how much a quantile, e.g. an
     interval bound, moves between cutoffs. A missing cutoff is skipped, comparing
     with the next one on the same dates, with a warning.
 
@@ -157,11 +168,17 @@ def smqpc(
     *,
     zero_division: Optional[float] = 0.0,  # 0/0: both quantiles are 0
 ) -> StabilitySpec:
-    """Symmetric Multi-Quantile Percentage Change (sMQPC)
+    r"""Symmetric Multi-Quantile Percentage Change (sMQPC)
 
     The mean of `sqpc` over `quantiles`: each quantile's sQPC is the mean over its
     own valid pairs at each cutoff, and those are averaged with equal weight. A cutoff
     where some quantile has no valid pair averages the remaining ones, with a warning.
+
+    ```math
+    \mathrm{sMQPC} = \frac{1}{|Q|} \sum_{\alpha \in Q} \mathrm{sQPC}(\alpha)
+    ```
+
+    where $Q$ is the set of quantile levels, `quantiles`.
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
@@ -297,7 +314,7 @@ def excess_volatility(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
 ) -> StabilitySpec:
-    """Scaled Excess Volatility (sEV)
+    r"""Scaled Excess Volatility (sEV)
 
     Measures harmful forecast volatility across consecutive cutoffs. When forecast
     windows overlap, the same target date is forecasted from several cutoffs. Each
@@ -305,16 +322,24 @@ def excess_volatility(
     for the accuracy it buys, so only revisions that move away from the truth, or
     overshoot it, are penalized.
 
-    For a forecast $\\hat{y}_1$ and its revision $\\hat{y}_2$ from the next cutoff:
-    $EV = QL(\\hat{y}_2, \\hat{y}_1) - (QL(y, \\hat{y}_1) - QL(y, \\hat{y}_2))$,
-    averaged over `quantiles`. Values above 0 mean the revisions cost more than the
-    accuracy they bought.
+    For the forecasts $\hat{y}_{i,1}$ and their revisions $\hat{y}_{i,2}$ from the next
+    cutoff, over the pairs $i$ of a serie:
+
+    ```math
+    \mathrm{sEV} = \frac{\sum_{i} \Big[ \mathrm{QL}(\hat{y}_{i,2},\hat{y}_{i,1}) - \big(\mathrm{QL}(y_i,\hat{y}_{i,1})-\mathrm{QL}(y_i,\hat{y}_{i,2})\big) \Big]}{\sum_{i} |y_i|}
+    ```
+
+    where $\mathrm{QL}(y, \hat{y})$ is the quantile loss of the forecast $\hat{y}$ against
+    $y$, averaged over `quantiles`. The bracket is the excess volatility (EV) of a
+    revision: a revision is penalized only by the part of its cost that it does not buy
+    back in accuracy. Values above 0 mean the revisions cost more than the accuracy
+    they bought.
 
     Each row sums the EV of the revisions made at one cutoff and divides it by a
-    per-serie scale, $\\sum |y|$ over the serie's pairs over its number of scored
-    cutoffs, so a serie's rows average to its sEV, $\\sum EV / \\sum |y|$. The scale
+    per-serie scale, $\sum |y|$ over the serie's pairs over its number of scored
+    cutoffs, so a serie's rows average to its sEV above. The scale
     uses $|y|$ from all of the serie's scored cutoffs, later ones included, so a single
-    row is not a standalone score. A serie whose $\\sum |y|$ is 0 is null. Averaging
+    row is not a standalone score. A serie whose $\sum |y|$ is 0 is null. Averaging
     across series weights them equally, unlike the pooled sEV of [1]. A missing
     cutoff is skipped, comparing with the next one on the same dates, with a warning.
     A pair with a missing target, or with no quantile forecast at both cutoffs, is
@@ -394,13 +419,16 @@ def masc(
     scale_origin: Literal["previous", "current"] = "previous",
     zero_division: Optional[float] = None,
 ) -> StabilitySpec:
-    """Mean Absolute Scaled Change (MASC)
+    r"""Mean Absolute Scaled Change (MASC)
 
     Compares the forecasts for the same dates from consecutive cutoffs: for a
-    forecast $\\hat{y}_{t+i|t-1}$ and its revision $\\hat{y}_{t+i|t}$ from the
-    next cutoff, over the dates both forecast ($h-1$ with a step size of one),
+    forecast $\hat{y}_{i,1}$ and its revision $\hat{y}_{i,2}$ from the
+    next cutoff, over the $N$ pairs revised at one cutoff (the dates both forecast,
+    $h-1$ of them with a horizon $h$ and a step size of one):
 
-    $MASC = \\frac{\\frac{1}{h-1} \\sum_{i=1}^{h-1} |\\hat{y}_{t+i|t} - \\hat{y}_{t+i|t-1}|}{\\frac{1}{T-m} \\sum_{j=m+1}^{T} |y_j - y_{j-m}|}$,
+    ```math
+    \mathrm{MASC} = \frac{\frac{1}{N} \sum_{i} |\hat{y}_{i,2}-\hat{y}_{i,1}|}{\frac{1}{T-m} \sum_{j=m+1}^{T} |y_j - y_{j-m}|}
+    ```
 
     where the denominator is the in-sample mean absolute error of the seasonal naive forecast
     on the history up to the cutoff picked by `scale_origin`, with $T$ its last
@@ -464,13 +492,16 @@ def rmssc(
     scale_origin: Literal["previous", "current"] = "previous",
     zero_division: Optional[float] = None,
 ) -> StabilitySpec:
-    """Root Mean Squared Scaled Change (RMSSC)
+    r"""Root Mean Squared Scaled Change (RMSSC)
 
     Compares the forecasts for the same dates from consecutive cutoffs: for a
-    forecast $\\hat{y}_{t+i|t-1}$ and its revision $\\hat{y}_{t+i|t}$ from the
-    next cutoff, over the dates both forecast ($h-1$ with a step size of one),
+    forecast $\hat{y}_{i,1}$ and its revision $\hat{y}_{i,2}$ from the
+    next cutoff, over the $N$ pairs revised at one cutoff (the dates both forecast,
+    $h-1$ of them with a horizon $h$ and a step size of one):
 
-    $RMSSC = \\sqrt{\\frac{\\frac{1}{h-1} \\sum_{i=1}^{h-1} (\\hat{y}_{t+i|t} - \\hat{y}_{t+i|t-1})^2}{\\frac{1}{T-m} \\sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}$,
+    ```math
+    \mathrm{RMSSC} = \sqrt{\frac{\frac{1}{N} \sum_{i} (\hat{y}_{i,2}-\hat{y}_{i,1})^2}{\frac{1}{T-m} \sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}
+    ```
 
     where the denominator is the in-sample mean squared error of the seasonal naive forecast
     on the history up to the cutoff picked by `scale_origin`, with $T$ its last
