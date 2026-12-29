@@ -6,7 +6,7 @@ description: Loss functions for model evaluation.
 
 The most important train signal is the forecast error, which is the
 difference between the observed value $y_{\tau}$ and the prediction
-$\hat{y}_{\tau}$, at time $y_{\tau}$:
+$\hat{y}_{\tau}$, at time $\tau$:
 
 ```math
 e_{\tau} = y_{\tau}-\hat{y}_{\tau} \qquad \qquad \tau \in \{t+1,\dots,t+H \}
@@ -34,12 +34,28 @@ Mean Absolute Error (MAE)
 MAE measures the relative prediction
 accuracy of a forecasting method by calculating the
 deviation of the prediction and the true
-value at a given time and averages these devations
+value at a given time and averages these deviations
 over the length of the series.
 
 ```math
 \mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|
 ```
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Mean Squared Error
@@ -57,12 +73,28 @@ Mean Squared Error (MSE)
 MSE measures the relative prediction
 accuracy of a forecasting method by calculating the
 squared deviation of the prediction and the true
-value at a given time, and averages these devations
+value at a given time, and averages these deviations
 over the length of the series.
 
 ```math
 \mathrm{MSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}
 ```
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Root Mean Squared Error
@@ -79,7 +111,7 @@ Root Mean Squared Error (RMSE)
 RMSE measures the relative prediction
 accuracy of a forecasting method by calculating the squared deviation
 of the prediction and the observed value at a given time and
-averages these devations over the length of the series.
+averages these deviations over the length of the series.
 Finally the RMSE will be in the same scale
 as the original time series so its comparison with other
 series is possible only if they share a common scale.
@@ -88,6 +120,22 @@ RMSE has a direct connection to the L2 norm.
 ```math
 \mathrm{RMSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sqrt{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}}
 ```
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Bias
@@ -106,6 +154,22 @@ Mean signed error. Positive values mean over-forecast, negative ones under-forec
 \mathrm{Bias}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - y_{\tau})
 ```
 
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
+
 
 ### Cumulative Forecast Error
 
@@ -123,6 +187,22 @@ was over-forecast, a negative one that it was under-forecast.
 ```math
 \mathrm{CFE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - y_{\tau})
 ```
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Absolute Periods In Stock
@@ -161,8 +241,8 @@ frequency is unknown.
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actual values and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 `time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
@@ -172,7 +252,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -212,7 +292,18 @@ asymmetrically depending on the parameter a.
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 `a` | <code>[float](#float)</code> | Asymmetry parameter. Must be non-zero. Defaults to 1.0. | <code>1.0</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ## 2. Percentage Errors
@@ -231,7 +322,7 @@ Mean Absolute Percentage Error (MAPE)
 MAPE measures the relative prediction
 accuracy of a forecasting method by calculating the percentual deviation
 of the prediction and the observed value at a given time and
-averages these devations over the length of the series.
+averages these deviations over the length of the series.
 The closer to zero an observed value is, the higher penalty MAPE loss
 assigns to the corresponding error.
 
@@ -242,6 +333,22 @@ assigns to the corresponding error.
 A period with $y_{\tau} = 0$ takes the value of `zero_division`. By default it has
 none: with `skipna=True` it is left out of the mean, with `skipna=False` the score
 is null.
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Symmetric Mean Absolute Percentage Error
@@ -258,14 +365,30 @@ SMAPE measures the relative prediction
 accuracy of a forecasting method by calculating the relative deviation
 of the prediction and the observed value scaled by the sum of the
 absolute values for the prediction and observed value at a
-given time, then averages these devations over the length
+given time, then averages these deviations over the length
 of the series. This allows the SMAPE to have bounds between
-0% and 100% which is desirable compared to normal MAPE that
+0 and 1, which is desirable compared to normal MAPE that
 may be undetermined when the target is zero.
 
 ```math
-\mathrm{SMAPE}_{2}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|+|\hat{y}_{\tau}|}
+\mathrm{SMAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|+|\hat{y}_{\tau}|}
 ```
+
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ## 3. Scale-independent Errors
@@ -283,7 +406,7 @@ mase(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cuto
 Mean Absolute Scaled Error (MASE)
 
 MASE measures the relative prediction
-accuracy of a forecasting method by comparinng the mean absolute errors
+accuracy of a forecasting method by comparing the mean absolute errors
 of the prediction and the observed value against the mean
 absolute errors of the seasonal naive model.
 The MASE partially composed the Overall Weighted Average (OWA),
@@ -302,10 +425,10 @@ When both have a cutoff column, each cutoff uses its own `train_df` rows as give
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -313,7 +436,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -335,7 +458,7 @@ rmae(df, models, baseline, id_col='unique_id', target_col='y', cutoff_col='cutof
 
 Relative Mean Absolute Error (RMAE)
 
-Calculates the RAME between two sets of forecasts (from two different forecasting methods).
+Calculates the RMAE between two sets of forecasts (from two different forecasting methods).
 A number smaller than one implies that the forecast in the
 numerator is better than the forecast in the denominator.
 
@@ -350,9 +473,9 @@ where $\mathbf{\hat{y}}^{base}_{\tau}$ are the forecasts of the `baseline` colum
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `baseline` | <code>[str](#str)</code> | Column that identifies the baseline model predictions. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -360,7 +483,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Normalized Deviation
@@ -383,12 +506,24 @@ value of the ground truth.
 \mathrm{ND}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
 ```
 
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
+
 
 ### Weighted Absolute Percentage Error
-
-WAPE (also known as wMAPE or the MAD/Mean ratio) is mathematically identical
-to the Normalized Deviation (ND) above; it is exposed under this more common
-name for convenience.
 
 #### `wape`
 
@@ -411,10 +546,26 @@ WAPE is mathematically identical to the Normalized Deviation (`nd`); it is
 also known as wMAPE or the MAD/Mean ratio. It is exposed under the WAPE
 name, the most common name for this metric in business forecasting.
 
+**Parameters:**
+
+Name | Type | Description | Default
+---- | ---- | ----------- | -------
+`df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actual values and predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
+`cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
+
+**Returns:**
+
+Type | Description
+---- | -----------
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
+
 
 ### Mean Squared Scaled Error
 
-### `msse`
+#### `msse`
 
 ```python
 msse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
@@ -423,7 +574,7 @@ msse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cuto
 Mean Squared Scaled Error (MSSE)
 
 MSSE measures the relative prediction
-accuracy of a forecasting method by comparinng the mean squared errors
+accuracy of a forecasting method by comparing the mean squared errors
 of the prediction and the observed value against the mean
 squared errors of the seasonal naive model.
 
@@ -440,10 +591,10 @@ When both have a cutoff column, each cutoff uses its own `train_df` rows as give
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -451,7 +602,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -463,7 +614,7 @@ Type | Description
 
 ### Root Mean Squared Scaled Error
 
-### `rmsse`
+#### `rmsse`
 
 ```python
 rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_col='ds', *, skipna=True, zero_division=None)
@@ -472,7 +623,7 @@ rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cut
 Root Mean Squared Scaled Error (RMSSE)
 
 RMSSE, the square root of `msse`, measures the relative prediction
-accuracy of a forecasting method by comparinng the mean squared errors
+accuracy of a forecasting method by comparing the mean squared errors
 of the prediction and the observed value against the mean
 squared errors of the seasonal naive model.
 
@@ -489,10 +640,10 @@ When both have a cutoff column, each cutoff uses its own `train_df` rows as give
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -500,7 +651,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -548,9 +699,9 @@ frequency is unknown.
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 `time_col` | <code>[str](#str)</code> | Column that identifies each timestep. Defaults to 'ds'. | <code>'ds'</code>
@@ -560,7 +711,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -606,7 +757,7 @@ Name | Type | Description | Default
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
 `models` | <code>dict from str to str</code> | Mapping from model name to the model predictions for the specified quantile. | *required*
 `q` | <code>[float](#float)</code> | Quantile for the predictions' comparison. Defaults to 0.5. | <code>0.5</code>
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -614,7 +765,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 
 ### Scaled Quantile Loss
@@ -654,7 +805,7 @@ Name | Type | Description | Default
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
 `q` | <code>[float](#float)</code> | Quantile for the predictions' comparison. Defaults to 0.5. | <code>0.5</code>
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -662,7 +813,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -670,6 +821,7 @@ Type | Description
 [1] https://www.sciencedirect.com/science/article/pii/S0169207021001722
 
 </details>
+
 
 ### Multi-Quantile Loss
 
@@ -683,11 +835,11 @@ mqloss(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cu
 
 Multi-Quantile loss (MQL)
 
-MQL calculates the average multi-quantile Loss for
+MQL calculates the average multi-quantile loss for
 a given set of quantiles, based on the absolute
 difference between predicted quantiles and observed values.
 
-The limit behavior of MQL allows to measure the accuracy
+The limit behavior of MQL allows measuring the accuracy
 of a full predictive distribution with
 the continuous ranked probability score (CRPS). This can be achieved
 through a numerical integration technique, that discretizes the quantiles
@@ -709,7 +861,7 @@ Name | Type | Description | Default
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
 `models` | <code>dict from str to list of str</code> | Mapping from model name to the model predictions for each quantile. | *required*
 `quantiles` | <code>numpy array</code> | Quantiles to compare against. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -717,7 +869,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -737,11 +889,11 @@ scaled_mqloss(df, models, quantiles, seasonality, train_df, id_col='unique_id', 
 
 Scaled Multi-Quantile loss (SMQL)
 
-SMQL calculates the average multi-quantile Loss for
+SMQL calculates the average multi-quantile loss for
 a given set of quantiles, based on the absolute
 difference between predicted quantiles and observed values
 scaled by the mean absolute errors of the seasonal naive model.
-The limit behavior of MQL allows to measure the accuracy
+The limit behavior of MQL allows measuring the accuracy
 of a full predictive distribution with
 the continuous ranked probability score (CRPS). This can be achieved
 through a numerical integration technique, that discretizes the quantiles
@@ -770,7 +922,7 @@ Name | Type | Description | Default
 `quantiles` | <code>numpy array</code> | Quantiles to compare against. | *required*
 `seasonality` | <code>[int](#int)</code> | Main frequency of the time series; Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1. | *required*
 `train_df` | <code>pandas or polars DataFrame</code> | Training dataframe with id and actual values. Must be sorted by time. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -778,7 +930,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -803,9 +955,9 @@ Coverage of y with y_hat_lo and y_hat_hi.
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `level` | <code>[int](#int)</code> | Confidence level used for intervals. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -813,7 +965,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -854,16 +1006,16 @@ W_{\alpha,\tau} =
 where $[\ell_{\alpha,\tau}, u_{\alpha,\tau}]$ is the $100(1-\alpha)\%$ prediction interval and $\alpha = 1 - \text{level}/100$.
 
 Lower scores are better. Intervals that are both narrow and well calibrated
-are rewarded, while observations outside the interval incur on a penalty.
+are rewarded, while observations outside the interval incur a penalty.
 
 **Parameters:**
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `level` | <code>[int](#int)</code> | Confidence level used for intervals. Must satisfy 0 < level < 100. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -871,7 +1023,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -898,7 +1050,7 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
 `models` | <code>dict from str to str</code> | Mapping from model name to the model predictions. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -906,7 +1058,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -924,7 +1076,7 @@ Type | Description
 scaled_crps(df, models, quantiles, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True, zero_division=None)
 ```
 
-Scaled Continues Ranked Probability Score
+Scaled Continuous Ranked Probability Score
 
 Calculates a scaled variation of the CRPS, as proposed by Rangapuram (2021),
 to measure the accuracy of predicted quantiles `y_hat` compared to the observation `y`.
@@ -948,7 +1100,7 @@ Name | Type | Description | Default
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, times, actuals and predictions. | *required*
 `models` | <code>dict from str to list of str</code> | Mapping from model name to the model predictions for each quantile. | *required*
 `quantiles` | <code>numpy array</code> | Quantiles to compare against. | *required*
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -956,7 +1108,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: dataframe with one row per id and one column per model.
+<code>pandas or polars DataFrame</code> | dataframe with one row per id and one column per model.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -1018,11 +1170,11 @@ y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
 - $y \ln(y/\mu)$ is taken as 0 when $y = 0$.
 
 The `power` parameter defines the specific compound distribution and the valid domain:
-  - 0: Normal (squared error), any target and predictions
-  - 1: Poisson, target >= 0 and predictions > 0
-  - (1, 2): Compound Poisson-Gamma, target >= 0 and predictions > 0
-  - 2: Gamma, target > 0 and predictions > 0
-  - >2: Positive stable (3 is Inverse Gaussian), target > 0 and predictions > 0
+  - p = 0: Normal (squared error), any target and predictions
+  - p = 1: Poisson, target >= 0 and predictions > 0
+  - 1 < p < 2: Compound Poisson-Gamma, target >= 0 and predictions > 0
+  - p = 2: Gamma, target > 0 and predictions > 0
+  - p > 2: Positive stable (3 is Inverse Gaussian), target > 0 and predictions > 0
 
 Powers in (0, 1) and negative powers are rejected. The domain is only checked
 for eager dataframes; lazy frames are not validated.
@@ -1032,9 +1184,9 @@ for eager dataframes; lazy frames are not validated.
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>pandas or polars DataFrame</code> | Input dataframe with id, actuals and predictions. | *required*
-`models` | <code>list of str</code> | Columns that identify the models predictions. | *required*
+`models` | <code>list of str</code> | Columns that identify the models' predictions. | *required*
 `power` | <code>[float](#float)</code> | Tweedie power parameter. Determines the compound distribution. Defaults to 1.5. | <code>1.5</code>
-`id_col` | <code>[str](#str)</code> | Column that identifies each serie. Defaults to 'unique_id'. | <code>'unique_id'</code>
+`id_col` | <code>[str](#str)</code> | Column that identifies each series. Defaults to 'unique_id'. | <code>'unique_id'</code>
 `target_col` | <code>[str](#str)</code> | Column that contains the target. Defaults to 'y'. | <code>'y'</code>
 `cutoff_col` | <code>[str](#str)</code> | Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'. | <code>'cutoff'</code>
 
@@ -1042,7 +1194,7 @@ Name | Type | Description | Default
 
 Type | Description
 ---- | -----------
-<code>[Spec](#utilsforecast.losses._spec.Spec)</code> | pandas or polars DataFrame: DataFrame with one row per id and one column per model, containing the mean Tweedie deviance.
+<code>pandas or polars DataFrame</code> | DataFrame with one row per id and one column per model, containing the mean Tweedie deviance.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -1268,7 +1420,7 @@ Name | Type | Description | Default
 ---- | ---- | ----------- | -------
 `df` | <code>[Any](#typing.Any)</code> | the forecast frame (narwhals `LazyFrame`, inputs cast to float). | *required*
 `train_df` | <code>[Any](#typing.Any)</code> | `train_df` as a narwhals `LazyFrame`, or `None` if the loss takes no `train_df`. | *required*
-`id_col` | <code>[str](#str)</code> | column identifying each serie. | *required*
+`id_col` | <code>[str](#str)</code> | column identifying each series. | *required*
 `time_col` | <code>[Optional](#typing.Optional)[[str](#str)]</code> | column with the timestamps, or `None` if the loss takes none. | *required*
 `target_col` | <code>[str](#str)</code> | column with the target. | *required*
 `group_cols` | <code>[List](#typing.List)[[str](#str)]</code> | the columns the result is grouped by: `[cutoff_col, id_col]` when `df` has a cutoff column, else `[id_col]`. | *required*
