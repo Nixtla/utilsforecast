@@ -40,10 +40,12 @@ def _is_dt_dtype(s: Union[pd.Index, Series]) -> bool:
 def _is_numeric_dtype(s: Series) -> bool:
     s = _nw_series(s)
     if isinstance(s.dtype, nw.Unknown) and s.implementation.is_pandas():
-        # narwhals < 2.23 maps pandas float16 to Unknown. Sparse dtypes are also
-        # Unknown and stay rejected
+        # narwhals maps float16 (< 2.23) and some arrow decimals (>= 2.16) to
+        # Unknown, as well as sparse dtypes, which stay rejected
         dtype = s.to_native().dtype
-        return dtype.kind == "f" and not isinstance(dtype, pd.SparseDtype)
+        return pd.api.types.is_numeric_dtype(dtype) and not isinstance(
+            dtype, pd.SparseDtype
+        )
     # narwhals doesn't count booleans as numeric
     return s.dtype.is_numeric()
 

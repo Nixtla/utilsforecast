@@ -1,9 +1,11 @@
 import datetime
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
 import polars as pl
 import polars.testing
+import pyarrow as pa
 import pytest
 from conftest import assert_raises_with_message
 
@@ -159,9 +161,10 @@ def test_validate_format_bool_target(constructor):
     [
         pd.Series(np.array([1.0], dtype=np.float16)),
         pd.Series([np.float16(1)], dtype="halffloat[pyarrow]"),
+        pd.Series([Decimal("1.5")], dtype=pd.ArrowDtype(pa.decimal256(10, 2))),
     ],
 )
-def test_validate_format_float16_target(target):
+def test_validate_format_unknown_numeric_target(target):
     validate_format(pd.DataFrame({"unique_id": [1], "ds": [1], "y": target}))
 
 
