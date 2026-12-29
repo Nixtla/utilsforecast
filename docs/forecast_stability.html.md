@@ -102,8 +102,8 @@ The two papers that define these metrics use different scales:
 
 | Convention | `seasonality` | `scale_origin` | Scale history ends at |
 |---|---|---|---|
-| Godahewa et al. (2025), MASC and RMSSC, eqs. 10-11 | $m$ | `"previous"` | the older cutoff, $t-1$ |
-| Van Belle et al. (2023), RMSSC | `1` | `"current"` | the newer cutoff, $t$ |
+| Godahewa et al. (2025), MASC and RMSSC, eqs. 10-11 | $m$ | `"previous"` | the cutoff of the forecast being revised |
+| Van Belle et al. (2023), RMSSC | `1` | `"current"` | the cutoff of its revision |
 
 - Godahewa et al. (2025), "On forecast stability",
   *International Journal of Forecasting* 41(4), 1539-1558,
@@ -126,10 +126,10 @@ The two papers that define these metrics use different scales:
 A stability metric is a function that returns a `StabilitySpec`, decorated with
 its kind: `@stability.point()`, `@stability.quantile()` or
 `@stability.quantiles()`. The body only says *what* to compute per pair of
-forecasts; the engine pairs each forecast with the one from the serie's
+forecasts; the engine pairs each forecast with the one from the series'
 previous cutoff for the same date, aggregates by `(cutoff, id)`, and returns a
 DataFrame of the same type as `df`, one row per `(cutoff, id)` and one column
-per model. The first cutoff of each serie is null.
+per model. The first cutoff of each series is null.
 
 The engine handles the following the same way on every backend:
 

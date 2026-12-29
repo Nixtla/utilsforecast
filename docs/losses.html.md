@@ -6,7 +6,7 @@ description: Loss functions for model evaluation.
 
 The most important train signal is the forecast error, which is the
 difference between the observed value $y_{\tau}$ and the prediction
-$\hat{y}_{\tau}$, at time $y_{\tau}$:
+$\hat{y}_{\tau}$, at time $\tau$:
 
 ```math
 e_{\tau} = y_{\tau}-\hat{y}_{\tau} \qquad \qquad \tau \in \{t+1,\dots,t+H \}
@@ -155,10 +155,6 @@ metrics.
 
 ### Weighted Absolute Percentage Error
 
-WAPE (also known as wMAPE or the MAD/Mean ratio) is mathematically identical
-to the Normalized Deviation (ND) above; it is exposed under this more common
-name for convenience.
-
 ::: utilsforecast.losses.wape
     handler: python
     options:
@@ -173,7 +169,7 @@ name for convenience.
     handler: python
     options:
       docstring_style: google
-      heading_level: 3
+      heading_level: 4
       show_root_heading: true
       show_source: true
 
@@ -183,7 +179,7 @@ name for convenience.
     handler: python
     options:
       docstring_style: google
-      heading_level: 3
+      heading_level: 4
       show_root_heading: true
       show_source: true
 
@@ -218,8 +214,9 @@ name for convenience.
     options:
       docstring_style: google
       heading_level: 4
-      show_root_heading: tr
-      
+      show_root_heading: true
+      show_source: true
+
 ### Multi-Quantile Loss
 
 ![](./imgs/losses/mq_loss.png)

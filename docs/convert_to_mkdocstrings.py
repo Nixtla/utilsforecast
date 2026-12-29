@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import logging
 import re
 from typing import Any, Dict, Optional
@@ -68,13 +69,13 @@ class MkDocstringsParser:
                     actual_module = importlib.import_module(module_name)
                     actual_func = getattr(actual_module, func_name)
 
-                    # If the actual function has a docstring but griffe obj doesn't, use it
-                    if actual_func.__doc__ and (
-                        not obj.docstring or not obj.docstring.value
-                    ):
+                    # The runtime docstring has what decorators append to it
+                    if actual_func.__doc__:
                         from griffe import Docstring
 
-                        obj.docstring = Docstring(actual_func.__doc__, lineno=1)
+                        obj.docstring = Docstring(
+                            inspect.getdoc(actual_func), lineno=1, parent=obj
+                        )
                 except:
                     pass  # Fall back to griffe's detection
 
