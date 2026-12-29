@@ -21,10 +21,6 @@ metrics.
 
 ### Mean Absolute Error
 
-```math
-\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|
-```
-
 ![](./imgs/losses/mae_loss.png)
 
 #### `mae`
@@ -41,12 +37,12 @@ deviation of the prediction and the true
 value at a given time and averages these devations
 over the length of the series.
 
+```math
+\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|
+```
+
 
 ### Mean Squared Error
-
-```math
-\mathrm{MSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}
-```
 
 ![](./imgs/losses/mse_loss.png)
 
@@ -64,12 +60,12 @@ squared deviation of the prediction and the true
 value at a given time, and averages these devations
 over the length of the series.
 
+```math
+\mathrm{MSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}
+```
+
 
 ### Root Mean Squared Error
-
-```math
-\mathrm{RMSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sqrt{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}}
-```
 
 ![](./imgs/losses/rmse_loss.png)
 #### `rmse`
@@ -89,12 +85,12 @@ as the original time series so its comparison with other
 series is possible only if they share a common scale.
 RMSE has a direct connection to the L2 norm.
 
+```math
+\mathrm{RMSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sqrt{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}}
+```
+
 
 ### Bias
-
-```math
-\mathrm{Bias}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - \mathbf{y}_{\tau})
-```
 
 #### `bias`
 
@@ -104,14 +100,14 @@ bias(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, ski
 
 Forecast estimator bias.
 
-Defined as prediction - actual
+Mean signed error. Positive values mean over-forecast, negative ones under-forecast.
+
+```math
+\mathrm{Bias}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - y_{\tau})
+```
 
 
 ### Cumulative Forecast Error
-
-```math
-\mathrm{CFE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - \mathbf{y}_{\tau})
-```
 
 #### `cfe`
 
@@ -121,16 +117,15 @@ cfe(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skip
 
 Cumulative Forecast Error (CFE)
 
-Total signed forecast error per series. Positive values mean under forecast; negative mean over forecast.
+Sum of the signed forecast errors of each series. A positive total means the series
+was over-forecast, a negative one that it was under-forecast.
+
+```math
+\mathrm{CFE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - y_{\tau})
+```
 
 
 ### Absolute Periods In Stock
-
-```math
-\mathrm{|PIS|}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|
-```
-
-With `signed=True` it returns $\mathrm{PIS} = -\sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j})$: positive values imply that stock is left over, negative ones refer to stock-outs.
 
 #### `pis`
 
@@ -141,11 +136,16 @@ pis(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', time_co
 Absolute Periods In Stock (PIS)
 
 Accumulates the forecast error over time, as the stock left over (or missing) if
-the forecasts had been ordered, and sums it over the horizon. With `signed=True`
-this is PIS (eq. 8 of [1]),
-$-\sum_{h=1}^{H} \sum_{j=1}^{h} (y_j - \hat{y}_j)$: positive values imply that
-stock is left over (over-forecast), negative ones refer to stock-outs
-(under-forecast). By default it is the absolute value, $|PIS|$, a
+the forecasts had been ordered, and sums it over the horizon:
+
+```math
+\mathrm{|PIS|}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|
+```
+
+With `signed=True` it returns PIS (eq. 8 of [1]),
+$\mathrm{PIS} = -\sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j})$: positive
+values imply that stock is left over (over-forecast), negative ones refer to
+stock-outs (under-forecast). By default it is the absolute value, a
 scale-dependent measure of the size of the bias. An early error counts for every
 later period, and errors that cancel out only count until they do.
 
@@ -189,12 +189,6 @@ Economics 128(2), 625-636.
 
 ### Linex
 
-```math
-\mathrm{Linex}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (e^{a(y_{\tau} - \hat{y}_{\tau})} - a(y_{\tau} - \hat{y}_{\tau}) - 1)
-```
-
-where must be $a\neq0$.
-
 #### `linex`
 
 ```python
@@ -206,9 +200,13 @@ Linex Loss (Linear Exponential)
 The Linex loss penalizes over- and under-forecasting
 asymmetrically depending on the parameter a.
 
+```math
+\mathrm{Linex}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (e^{a(y_{\tau} - \hat{y}_{\tau})} - a(y_{\tau} - \hat{y}_{\tau}) - 1)
+```
+
 - If a > 0, under-forecasting ($y > \hat{y}$) is penalized more.
 - If a < 0, over-forecasting ($\hat{y} > y$) is penalized more.
-- a must not be 0.
+- $a\neq0$ is required.
 
 **Parameters:**
 
@@ -220,11 +218,6 @@ Name | Type | Description | Default
 ## 2. Percentage Errors
 
 ### Mean Absolute Percentage Error
-
-```math
-\mathrm{MAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|}
-```
-
 
 ![](./imgs/losses/mape_loss.png)
 #### `mape`
@@ -242,12 +235,16 @@ averages these devations over the length of the series.
 The closer to zero an observed value is, the higher penalty MAPE loss
 assigns to the corresponding error.
 
+```math
+\mathrm{MAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|}
+```
+
+A period with $y_{\tau} = 0$ takes the value of `zero_division`. By default it has
+none: with `skipna=True` it is left out of the mean, with `skipna=False` the score
+is null.
+
 
 ### Symmetric Mean Absolute Percentage Error
-
-```math
-\mathrm{SMAPE}_{2}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|+|\hat{y}_{\tau}|}
-```
 
 #### `smape`
 
@@ -266,18 +263,16 @@ of the series. This allows the SMAPE to have bounds between
 0% and 100% which is desirable compared to normal MAPE that
 may be undetermined when the target is zero.
 
+```math
+\mathrm{SMAPE}_{2}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|+|\hat{y}_{\tau}|}
+```
+
 
 ## 3. Scale-independent Errors
 
 ### Mean Absolute Scaled Error
 
-```math
-\mathrm{MASE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau}) = 
-\frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau})}
-```
-
 ![](./imgs/losses/mase_loss.png)
-
 
 #### `mase`
 
@@ -293,6 +288,14 @@ of the prediction and the observed value against the mean
 absolute errors of the seasonal naive model.
 The MASE partially composed the Overall Weighted Average (OWA),
 used in the M4 Competition.
+
+```math
+\mathrm{MASE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
+```
+
+where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
 **Parameters:**
 
@@ -322,10 +325,6 @@ Type | Description
 
 ### Relative Mean Absolute Error
 
-```math
-\mathrm{RMAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau})}
-```
-
 ![](./imgs/losses/rmae_loss.png)
 
 #### `rmae`
@@ -339,6 +338,12 @@ Relative Mean Absolute Error (RMAE)
 Calculates the RAME between two sets of forecasts (from two different forecasting methods).
 A number smaller than one implies that the forecast in the
 numerator is better than the forecast in the denominator.
+
+```math
+\mathrm{RMAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau})}
+```
+
+where $\mathbf{\hat{y}}^{base}_{\tau}$ are the forecasts of the `baseline` column.
 
 **Parameters:**
 
@@ -360,10 +365,6 @@ Type | Description
 
 ### Normalized Deviation
 
-```math
-\mathrm{ND}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
-```
-
 #### `nd`
 
 ```python
@@ -378,12 +379,12 @@ sum of the absolute deviation of the prediction and the true
 value at a given time and dividing it by the sum of the absolute
 value of the ground truth.
 
+```math
+\mathrm{ND}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
+```
+
 
 ### Weighted Absolute Percentage Error
-
-```math
-\mathrm{WAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
-```
 
 WAPE (also known as wMAPE or the MAD/Mean ratio) is mathematically identical
 to the Normalized Deviation (ND) above; it is exposed under this more common
@@ -397,7 +398,9 @@ wape(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, ski
 
 Weighted Absolute Percentage Error (WAPE)
 
-WAPE = sum(|y - ŷ|) / sum(|y|)
+```math
+\mathrm{WAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
+```
 
 Unlike MAPE, which averages per-point percentage errors, WAPE normalizes
 the total absolute error by the total absolute value of the actuals. This
@@ -411,11 +414,6 @@ name, the most common name for this metric in business forecasting.
 
 ### Mean Squared Scaled Error
 
-```math
-\mathrm{MSSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau}) = 
-\frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{(y_{\tau}-\hat{y}_{\tau})^2}{\mathrm{MSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau})}
-```
-
 ### `msse`
 
 ```python
@@ -428,6 +426,14 @@ MSSE measures the relative prediction
 accuracy of a forecasting method by comparinng the mean squared errors
 of the prediction and the observed value against the mean
 squared errors of the seasonal naive model.
+
+```math
+\mathrm{MSSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^2}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} (y_{\tau} - y_{\tau-m})^2}
+```
+
+where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
 **Parameters:**
 
@@ -457,12 +463,6 @@ Type | Description
 
 ### Root Mean Squared Scaled Error
 
-```math
-\mathrm{RMSSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau}) = 
-\sqrt{\frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{(y_{\tau}-\hat{y}_{\tau})^2}{\mathrm{MSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau})}}
-```
-
-
 ### `rmsse`
 
 ```python
@@ -471,10 +471,18 @@ rmsse(df, models, seasonality, train_df, id_col='unique_id', target_col='y', cut
 
 Root Mean Squared Scaled Error (RMSSE)
 
-MSSE measures the relative prediction
+RMSSE, the square root of `msse`, measures the relative prediction
 accuracy of a forecasting method by comparinng the mean squared errors
 of the prediction and the observed value against the mean
 squared errors of the seasonal naive model.
+
+```math
+\mathrm{RMSSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sqrt{\frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^2}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} (y_{\tau} - y_{\tau-m})^2}}
+```
+
+where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
 **Parameters:**
 
@@ -504,14 +512,6 @@ Type | Description
 
 ### Scaled Absolute Periods In Stock
 
-```math
-\mathrm{sAPIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|}{\bar{y}}
-```
-
-where $\bar{y}=\frac{1}{t}\sum^{t}_{\tau=1} y_{\tau}$ is the mean in-sample (training) demand.
-
-With `signed=True` it returns $\mathrm{sPIS} = \mathrm{PIS} / \bar{y}$, keeping the sign of $\mathrm{PIS}$.
-
 #### `spis`
 
 ```python
@@ -521,10 +521,20 @@ spis(df, models, train_df, id_col='unique_id', target_col='y', cutoff_col='cutof
 Scaled Absolute Periods In Stock (sAPIS)
 
 `pis` divided by the mean in-sample demand, yielding a scale-independent measure
-that can be aggregated across series. By default this is sAPIS, $|PIS|$ over the
-mean in-sample demand (eq. 10 of [1]), the size of the bias. With `signed=True`
-it is sPIS (eq. 9), which is positive when stock is left over (over-forecast)
-and negative for stock-outs (under-forecast).
+of the size of the bias that can be aggregated across series (eq. 10 of [1]):
+
+```math
+\mathrm{sAPIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|}{\bar{y}}
+```
+
+where $\bar{y}=\frac{1}{t}\sum^{t}_{\tau=1} y_{\tau}$ is the mean in-sample (training) demand,
+taken over `train_df` up to the cutoff (all of `train_df` when `df` has no cutoff
+column). When both have a cutoff column, each cutoff uses its own `train_df` rows
+as given.
+
+With `signed=True` it returns $\mathrm{sPIS} = \mathrm{PIS} / \bar{y}$ (eq. 9),
+keeping the sign of $\mathrm{PIS}$: positive when stock is left over
+(over-forecast) and negative for stock-outs (under-forecast).
 
 With `skipna=True` a period whose target or prediction is null, NaN or infinite
 is left out: its error isn't accumulated and its stock isn't counted. The score
@@ -563,15 +573,7 @@ demand", eq. 9-10. https://doi.org/10.1057/jors.2014.62
 
 ## 4. Probabilistic Errors
 
-
 ### Quantile Loss
-
-```math
-\mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q)}_{\tau}) = 
-\frac{1}{H} \sum^{t+H}_{\tau=t+1} 
-\Big( (1-q)\,( \hat{y}^{(q)}_{\tau} - y_{\tau} )_{+} 
-+ q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+} \Big)
-```
 
 ![](./imgs/losses/q_loss.png)
 
@@ -587,6 +589,15 @@ QL measures the deviation of a quantile forecast.
 By weighting the absolute deviation in a non symmetric way, the
 loss pays more attention to under or over estimation.
 A common value for q is 0.5 for the deviation from the median.
+
+```math
+\mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q)}_{\tau}) =
+\frac{1}{H} \sum^{t+H}_{\tau=t+1}
+\Big( (1-q)\,( \hat{y}^{(q)}_{\tau} - y_{\tau} )_{+}
++ q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+} \Big)
+```
+
+where $(x)_{+} = \max(x, 0)$.
 
 **Parameters:**
 
@@ -608,13 +619,6 @@ Type | Description
 
 ### Scaled Quantile Loss
 
-```math
-\mathrm{SQL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q)}_{\tau}) = 
-\frac{1}{H} \sum^{t+H}_{\tau=t+1} 
-\frac{(1-q)\,( \hat{y}^{(q)}_{\tau} - y_{\tau} )_{+} 
-+ q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+}}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau})}
-```
-
 #### `scaled_quantile_loss`
 
 ```python
@@ -630,6 +634,16 @@ loss pays more attention to under or over estimation.
 A common value for q is 0.5 for the deviation from the median.
 This was the official measure used in the M5 Uncertainty competition
 with seasonality = 1.
+
+```math
+\mathrm{SQL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q)}_{\tau}) =
+\frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} \Big( (1-q)\,( \hat{y}^{(q)}_{\tau} - y_{\tau} )_{+} + q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+} \Big)}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
+```
+
+where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+$(x)_{+} = \max(x, 0)$.
 
 **Parameters:**
 
@@ -659,12 +673,6 @@ Type | Description
 
 ### Multi-Quantile Loss
 
-```math
-\mathrm{MQL}(\mathbf{y}_{\tau},
-[\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\hat{y}^{(q_{n})}_{\tau}]) = 
-\frac{1}{n} \sum_{q_{i}} \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})
-```
-
 ![](./imgs/losses/mq_loss.png)
 
 #### `mqloss`
@@ -685,6 +693,14 @@ the continuous ranked probability score (CRPS). This can be achieved
 through a numerical integration technique, that discretizes the quantiles
 and treats the CRPS integral with a left Riemann approximation, averaging over
 uniformly distanced quantiles.
+
+```math
+\mathrm{MQL}(\mathbf{y}_{\tau},
+[\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\hat{y}^{(q_{n})}_{\tau}]) =
+\frac{1}{n} \sum_{q_{i}} \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})
+```
+
+where QL is the `quantile_loss` of one quantile.
 
 **Parameters:**
 
@@ -713,12 +729,6 @@ Type | Description
 
 ### Scaled Multi-Quantile Loss
 
-```math
-\mathrm{MQL}(\mathbf{y}_{\tau},
-[\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\hat{y}^{(q_{n})}_{\tau}]) = 
-\frac{1}{n} \sum_{q_{i}} \frac{\mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{season}_{\tau})}
-```
-
 #### `scaled_mqloss`
 
 ```python
@@ -739,6 +749,17 @@ and treats the CRPS integral with a left Riemann approximation, averaging over
 uniformly distanced quantiles.
 This was the official measure used in the M5 Uncertainty competition
 with seasonality = 1.
+
+```math
+\mathrm{SMQL}(\mathbf{y}_{\tau},
+[\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\hat{y}^{(q_{n})}_{\tau}]) =
+\frac{\frac{1}{n} \sum_{q_{i}} \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
+```
+
+where QL is the `quantile_loss` of one quantile, $m$ is `seasonality` and the
+denominator is computed on `train_df` up to the cutoff $t$ (all of `train_df`
+when `df` has no cutoff column).
+When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
 **Parameters:**
 
@@ -804,6 +825,17 @@ Type | Description
 
 ### Winkler Score
 
+#### `winkler_score`
+
+```python
+winkler_score(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+```
+
+Winkler Score
+
+The Winkler score evaluates a prediction interval by rewarding narrow
+intervals and penalizing observations that fall outside them:
+
 ```math
 \mathrm{Winkler}_{\alpha}(\mathbf{y}_{\tau}, \boldsymbol{\ell}_{\alpha,\tau}, \mathbf{u}_{\alpha,\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} W_{\alpha,\tau}
 ```
@@ -820,24 +852,6 @@ W_{\alpha,\tau} =
 ```
 
 where $[\ell_{\alpha,\tau}, u_{\alpha,\tau}]$ is the $100(1-\alpha)\%$ prediction interval and $\alpha = 1 - \text{level}/100$.
-
-#### `winkler_score`
-
-```python
-winkler_score(df, models, level, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
-```
-
-Winkler Score
-
-The Winkler score evaluates a prediction interval by rewarding narrow
-intervals and penalizing observations that fall outside them. For a
-100(1-alpha)% prediction interval [lo, hi] and an observation y, with
-alpha = 1 - level/100, it is defined as:
-
-- The interval width (hi - lo), if the observation lies within the interval
-  (between lo and hi, inclusive).
-- (hi - lo) + (2/alpha)(lo - y), if the observation lies below the interval.
-- (hi - lo) + (2/alpha)(y - hi), if the observation lies above the interval.
 
 Lower scores are better. Intervals that are both narrow and well calibrated
 are rewarded, while observations outside the interval incur on a penalty.
@@ -876,7 +890,7 @@ Type | Description
 calibration(df, models, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
 ```
 
-Fraction of y that is lower than the model's predictions.
+Fraction of y that is lower than or equal to the model's predictions.
 
 **Parameters:**
 
@@ -904,14 +918,6 @@ Type | Description
 
 ### CRPS
 
-```math
-\mathrm{sCRPS}(\hat{F}_{\tau}, \mathbf{y}_{\tau}) = \frac{2}{N} \sum_{i}
-\int^{1}_{0} \frac{\mathrm{QL}(\hat{F}_{i,\tau}, y_{i,\tau})_{q}}{\sum_{i} | y_{i,\tau} |} dq
-```
-
-Where $\hat{F}_{\tau}$ is the an estimated multivariate distribution,
-and $y_{i,\tau}$ are its realizations.
-
 #### `scaled_crps`
 
 ```python
@@ -924,6 +930,16 @@ Calculates a scaled variation of the CRPS, as proposed by Rangapuram (2021),
 to measure the accuracy of predicted quantiles `y_hat` compared to the observation `y`.
 This metric averages percentual weighted absolute deviations as
 defined by the quantile losses.
+
+```math
+\mathrm{sCRPS}(\mathbf{y}_{\tau}, [\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\mathbf{\hat{y}}^{(q_{n})}_{\tau}]) =
+\frac{2 \sum^{t+H}_{\tau=t+1} \frac{1}{n} \sum_{q_{i}} \mathrm{QL}_{q_{i}}(y_{\tau}, \hat{y}^{(q_{i})}_{\tau})}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
+```
+
+where $\mathrm{QL}_{q}(y, \hat{y}) = (1-q)\,( \hat{y} - y )_{+} + q\,( y - \hat{y} )_{+}$
+is the quantile loss of one period and $(x)_{+} = \max(x, 0)$. The average over the
+quantiles approximates the CRPS integral. The score is computed per series (and
+cutoff), with no average across series.
 
 **Parameters:**
 
@@ -952,6 +968,17 @@ Type | Description
 
 ### Tweedie Deviance
 
+#### `tweedie_deviance`
+
+```python
+tweedie_deviance(df, models, power=1.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
+```
+
+Compute the Tweedie deviance loss for one or multiple models, grouped by an identifier.
+
+Each group's deviance is the mean of the unit deviance below, which
+measures the deviation between actual and predicted values under the Tweedie distribution.
+
 For a set of forecasts $\{\mu_i\}_{i=1}^N$ and observations
 $\{y_i\}_{i=1}^N$, the mean Tweedie deviance with power $p$ is
 
@@ -972,7 +999,7 @@ d_{p}(y,\mu)
 \;-\;
 \frac{y\,\mu^{1-p}}{1-p}
 \;+\;
-\frac{\mu^{2-p}}{2-p}, 
+\frac{\mu^{2-p}}{2-p},
 & p \notin\{1,2\},\\[1em]
 \displaystyle
 y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
@@ -983,22 +1010,12 @@ y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
 \end{cases}
 ```
 
-- $y_i$ are the true values, $\mu_i$ the predicted means.  
+- $y_i$ are the true values, $\mu_i$ the predicted means.
 - $p$ controls the variance relationship
-  $\mathrm{Var}(Y)\propto\mu^{p}$.  
+  $\mathrm{Var}(Y)\propto\mu^{p}$.
 - When $1<p<2$, this smoothly interpolates between Poisson ($p=1$) and
   Gamma ($p=2$) deviance.
-
-#### `tweedie_deviance`
-
-```python
-tweedie_deviance(df, models, power=1.5, id_col='unique_id', target_col='y', cutoff_col='cutoff', *, skipna=True)
-```
-
-Compute the Tweedie deviance loss for one or multiple models, grouped by an identifier.
-
-Each group's deviance is calculated using the mean_tweedie_deviance function, which
-measures the deviation between actual and predicted values under the Tweedie distribution.
+- $y \ln(y/\mu)$ is taken as 0 when $y = 0$.
 
 The `power` parameter defines the specific compound distribution and the valid domain:
   - 0: Normal (squared error), any target and predictions
