@@ -17,6 +17,7 @@ from pyspark.sql import SparkSession
 import utilsforecast.processing as ufp
 from utilsforecast.data import generate_series
 from utilsforecast.evaluation import evaluate
+from utilsforecast.forecast_stability import smapc
 from utilsforecast.losses import (
     bias,
     calibration,
@@ -748,6 +749,11 @@ def _parity_inputs(case):
         df = df.astype({"unique_id": str})
         # no target column: it would fail if the training data were used
         return df, df[["unique_id", "ds"]], {"metrics": [mae, rmse]}
+    if case == "repeated_loss+train":
+        df, train = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
+        metrics = [partial(mase, seasonality=1), partial(mase, seasonality=7)]
+        df, train = df.astype({"unique_id": str}), train.astype({"unique_id": str})
+        return df, train, {"metrics": metrics}
     if case in ("cutoff_dt+train", "cutoff+train_per_fold", "missing_train_series"):
         df, train = generate_cv_series(n_series=3, n_models=2, n_cutoffs=2, seed=0)
         df = df.astype({"unique_id": str})
@@ -777,6 +783,7 @@ def _parity_inputs(case):
         "cutoff_int+train",
         "missing_train_series",
         "unused_train",
+        "repeated_loss+train",
     ],
 )
 def test_distributed_evaluate_matches_pandas(engine, case, request):
@@ -1814,6 +1821,118 @@ def test_evaluate_output_sorted_and_reset(engine, agg_fn):
     assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
     if engine == "pandas":
         assert res.index.equals(pd.RangeIndex(len(res)))
+
+
+def _assert_scores_match_alone(df, metrics, names, kwargs):
+    """Every output is named `names` and scores like its metric evaluated alone."""
+    res = nw.from_native(evaluate(df, metrics, **kwargs))
+    assert sorted(res["metric"].unique()) == sorted(names)
+    for metric, name in zip(metrics, names):
+        alone = nw.from_native(evaluate(df, [metric], **kwargs))
+        actual = res.filter(nw.col("metric") == name)
+        assert actual.columns == alone.columns
+        scores = actual.columns[actual.columns.index("metric") + 1 :]
+        np.testing.assert_allclose(
+            actual.select(scores).to_numpy(), alone.select(scores).to_numpy()
+        )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("agg_fn", [None, "mean", "sum", "weighted_mean"])
+def test_evaluate_names_metrics_by_the_differing_params(engine, agg_fn):
+    df, train = generate_cv_series(n_series=3, engine=engine)
+    kwargs = dict(train_df=train, agg_fn=agg_fn)
+    if agg_fn == "weighted_mean":
+        kwargs["weights"] = "auto"
+    # `zero_division` is equal across the group and `evaluate` overwrites `train_df`,
+    # so neither is part of the names
+    metrics = [
+        partial(mase, seasonality=1, zero_division=0.0, train_df=train),
+        mae,
+        partial(mase, seasonality=np.int64(7), zero_division=0.0),
+        linex,
+        partial(linex, a=2.0),
+    ]
+    names = ["mase_seasonality1", "mae", "mase_seasonality7", "linex", "linex_a2.0"]
+    _assert_scores_match_alone(df, metrics, names, kwargs)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_param_names_in_signature_order_per_output(engine):
+    df, _ = generate_cv_series(n_series=3, level=[80], engine=engine)
+    metrics = [
+        partial(linex, skipna=False, a=2.0),
+        partial(linex, a=3.0, skipna=True),
+        coverage,
+        partial(coverage, skipna=False),
+    ]
+    names = [
+        "linex_a2.0_skipnaFalse",
+        "linex_a3.0_skipnaTrue",
+        "coverage_level80",
+        "coverage_level80_skipnaFalse",
+    ]
+    _assert_scores_match_alone(df, metrics, names, dict(level=[80]))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_names_stability_metrics(engine):
+    df, _ = _overlapping_cv(engine)
+    metrics = [smapc, partial(smapc, zero_division=None)]
+    names = ["smapc", "smapc_zero_divisionNone"]
+    _assert_scores_match_alone(df, metrics, names, dict(agg_fn="mean"))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_unique_names_ignore_params(engine):
+    df, train = generate_cv_series(n_series=3, engine=engine)
+    metrics = [partial(mase, seasonality=12), partial(linex, a=2.0)]
+    res = nw.from_native(evaluate(df, metrics, train_df=train, agg_fn="mean"))
+    assert sorted(res["metric"].unique()) == ["linex", "mase"]
+
+
+def _scaled_error(df, models, id_col, target_col, scale=1):  # noqa: ARG001
+    raise AssertionError("names must be checked before computing any metric")
+
+
+def _linex_a2(df, models, id_col, target_col):  # noqa: ARG001
+    raise AssertionError("names must be checked before computing any metric")
+
+
+_linex_a2.__name__ = "linex_a2.0"
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "dask"])
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        [linex, linex],
+        [mae, partial(mae, target_col="y")],
+        [lambda df, models: df, lambda df, models: df],  # noqa: ARG005
+        # `evaluate` sets `q` and `level` itself
+        [partial(quantile_loss, q=0.1), partial(quantile_loss, q=0.9)],
+        [coverage, partial(coverage, level=80)],
+        [_scaled_error, partial(_scaled_error, scale=[2])],
+        [partial(_scaled_error, scale=[2]), partial(_scaled_error, scale=3)],
+        [linex, partial(linex, a=2.0), _linex_a2],
+    ],
+    ids=["same", "column", "lambdas", "q", "level", "not_scalar", "mixed", "generated"],
+)
+def test_evaluate_rejects_repeated_metric_names(engine, metrics):
+    df, _ = generate_cv_series(n_series=3, level=[80])
+    if engine == "dask":
+        # raised by the call itself, on the driver
+        df = dd.from_pandas(df.astype({"unique_id": str}), npartitions=2)
+    else:
+        df = _to_engine(df, engine)
+    with pytest.raises(ValueError, match="are repeated"):
+        evaluate(df, metrics, level=[80])
+
+
+def test_distributed_evaluate_requires_level_on_driver(setup_series):
+    df = dd.from_pandas(setup_series, npartitions=2)
+    with pytest.raises(ValueError, match="requires setting `level`"):
+        evaluate(df, [coverage])
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
