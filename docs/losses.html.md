@@ -97,8 +97,10 @@ metrics.
 ### Absolute Periods In Stock
 
 ```math
-\mathrm{PIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|
+\mathrm{|PIS|}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|
 ```
+
+With `signed=True` it returns $\mathrm{PIS} = -\sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j})$: positive values imply that stock is left over, negative ones refer to stock-outs.
 
 ::: utilsforecast.losses.pis
     handler: python
@@ -258,10 +260,12 @@ name for convenience.
 ### Scaled Absolute Periods In Stock
 
 ```math
-\mathrm{PIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau} - \hat{y}_{\tau}|}{\bar{y}}
+\mathrm{sAPIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|}{\bar{y}}
 ```
 
-where $\bar{y}=\frac{1}{H}\sum^{t+H}_{\tau=t+1} y_{\tau}$.
+where $\bar{y}=\frac{1}{t}\sum^{t}_{\tau=1} y_{\tau}$ is the mean in-sample (training) demand.
+
+With `signed=True` it returns $\mathrm{sPIS} = \mathrm{PIS} / \bar{y}$, keeping the sign of $\mathrm{PIS}$.
 
 ::: utilsforecast.losses.spis
     handler: python

@@ -1,6 +1,7 @@
 # ruff: noqa: ARG001
 """Loss functions for model evaluation."""
 
+import warnings
 from typing import Any, Callable, Dict, List, Optional
 
 import narwhals.stable.v2 as nw
@@ -10,6 +11,7 @@ from narwhals.stable.v2.typing import IntoDataFrameT
 from ._spec import (
     ScaleContext,
     Spec,
+    _clean,
     _get_group_cols,
     in_sample_mean,
     loss,
@@ -65,9 +67,48 @@ def _squared_error(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
 
 
 def _cumulative_error(df: Any, id_col: str, cutoff_col: str, time_col: str) -> Callable:
-    """Row of the running sum of `pred - y` over each group, in time order."""
+    """Row of the running sum of `pred - y` over each group, in time order.
+
+    A non-finite error is missing: it must not poison the later periods.
+    """
     over = _get_group_cols(nw.from_native(df), id_col, cutoff_col)
-    return lambda y, pred: (pred - y).cum_sum().over(*over, order_by=time_col)
+
+    def row(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
+        error = pred - y
+        finite = nw.when(error.is_finite()).then(error)
+        return finite.cum_sum().over(*over, order_by=time_col)
+
+    return row
+
+
+def _warn_left_out(
+    df: Any, models: List[str], id_col: str, target_col: str, cutoff_col: str
+) -> None:
+    """Warn about models scored on only part of the periods of some series."""
+    frame = _eager(df)
+    if frame is None:
+        return
+    y_ok = nw.col(target_col).is_finite()
+    ok = _clean(frame, [target_col, *models]).with_columns(
+        (y_ok & nw.col(m).is_finite()).fill_null(False).alias(m) for m in models
+    )
+    gaps = [m for m in models if not ok[m].all()]
+    if not gaps:
+        return
+    # a series with no valid period scores null, which is not an understated score
+    counts = ok.group_by(_get_group_cols(ok, id_col, cutoff_col)).agg(
+        nw.len().alias("__ufl_rows"), nw.col(*gaps).sum()
+    )
+    affected = [
+        m for m in gaps if ((counts[m] > 0) & (counts[m] < counts["__ufl_rows"])).any()
+    ]
+    if affected:
+        warnings.warn(
+            f"Missing or infinite values for model(s) {affected}: the score leaves "
+            "those periods out, so it is understated.",
+            UserWarning,
+            stacklevel=4,  # the caller of the loss
+        )
 
 
 def _scaled(zero_division: Optional[float]) -> Callable:
@@ -187,14 +228,24 @@ def pis(
     time_col: str = "ds",
     *,
     skipna: bool = True,
+    signed: bool = False,
 ) -> Spec:
     """Absolute Periods In Stock (PIS)
 
     Accumulates the forecast error over time, as the stock left over (or missing) if
-    the forecasts had been ordered, and sums it over the horizon:
-    $|\\sum_{t=1}^{h} \\sum_{i=1}^{t} (\\hat{y}_i - y_i)|$. An early error counts for
-    every later period, and errors that cancel out only count until they do. It is
-    a scale-dependent measure of the size of the bias; see `cfe` for its sign.
+    the forecasts had been ordered, and sums it over the horizon. With `signed=True`
+    this is PIS (eq. 8 of [1]),
+    $-\\sum_{h=1}^{H} \\sum_{j=1}^{h} (y_j - \\hat{y}_j)$: positive values imply that
+    stock is left over (over-forecast), negative ones refer to stock-outs
+    (under-forecast). By default it is the absolute value, $|PIS|$, a
+    scale-dependent measure of the size of the bias. An early error counts for every
+    later period, and errors that cancel out only count until they do.
+
+    With `skipna=True` a period whose target or prediction is null, NaN or infinite
+    is left out: its error isn't accumulated and its stock isn't counted, so the
+    score is understated and a `UserWarning` is emitted (not for lazy frames, which
+    aren't collected to check). Rows absent from `df` can't be detected, since the
+    frequency is unknown.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actual values and predictions.
@@ -203,19 +254,27 @@ def pis(
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+        signed (bool, optional): Return the signed PIS instead of its absolute value. Defaults to False.
 
     Returns:
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
     References:
-        [1] Wallstrom & Segerstedt (2010), "Evaluation of forecasting error measurements
+        [1] Petropoulos & Kourentzes (2015), "Forecast combinations for intermittent
+        demand", eq. 8. https://doi.org/10.1057/jors.2014.62
+
+        [2] Wallstrom & Segerstedt (2010), "Evaluation of forecasting error measurements
         and techniques for intermittent demand", International Journal of Production
         Economics 128(2), 625-636.
     """
+    if not isinstance(signed, bool):
+        raise TypeError(f"signed must be a bool, got {signed!r}")
+    if skipna:
+        _warn_left_out(df, models, id_col, target_col, cutoff_col)
     return Spec(
         rows=_cumulative_error(df, id_col, cutoff_col, time_col),
         agg="sum",
-        combine=lambda g: g["value"].abs(),
+        combine=lambda g: g["value"] if signed else g["value"].abs(),
     )
 
 
@@ -231,11 +290,21 @@ def spis(
     *,
     skipna: bool = True,
     zero_division: Optional[float] = None,
+    signed: bool = False,
 ) -> Spec:
     """Scaled Absolute Periods In Stock (sAPIS)
 
     `pis` divided by the mean in-sample demand, yielding a scale-independent measure
-    of the size of the bias that can be aggregated across series.
+    that can be aggregated across series. By default this is sAPIS, $|PIS|$ over the
+    mean in-sample demand (eq. 10 of [1]), the size of the bias. With `signed=True`
+    it is sPIS (eq. 9), which is positive when stock is left over (over-forecast)
+    and negative for stock-outs (under-forecast).
+
+    With `skipna=True` a period whose target or prediction is null, NaN or infinite
+    is left out: its error isn't accumulated and its stock isn't counted, so the
+    score is understated and a `UserWarning` is emitted (not for lazy frames, which
+    aren't collected to check). Rows absent from `df` can't be detected, since the
+    frequency is unknown.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
@@ -245,19 +314,26 @@ def spis(
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+        signed (bool, optional): Return the signed sPIS instead of sAPIS. Defaults to False.
 
     Returns:
         pandas or polars DataFrame: dataframe with one row per id and one column per model.
 
     References:
         [1] Petropoulos & Kourentzes (2015), "Forecast combinations for intermittent
-        demand", eq. 10. https://doi.org/10.1057/jors.2014.62
+        demand", eq. 9-10. https://doi.org/10.1057/jors.2014.62
     """
+    if not isinstance(signed, bool):
+        raise TypeError(f"signed must be a bool, got {signed!r}")
+    if skipna:
+        _warn_left_out(df, models, id_col, target_col, cutoff_col)
     return Spec(
         rows=_cumulative_error(df, id_col, cutoff_col, time_col),
         agg="sum",
         scale=in_sample_mean(),
-        combine=lambda g: safe_div(g["value"].abs(), g.scale, zero_division),
+        combine=lambda g: safe_div(
+            g["value"] if signed else g["value"].abs(), g.scale, zero_division
+        ),
     )
 
 

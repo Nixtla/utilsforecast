@@ -12,6 +12,7 @@ from sklearn.metrics import mean_tweedie_deviance
 
 import utilsforecast.losses as ufl
 from utilsforecast.data import generate_series
+from utilsforecast.evaluation import evaluate
 
 warnings.filterwarnings("ignore", message="Unknown section References")
 
@@ -427,6 +428,113 @@ def test_pis_restarts_at_each_cutoff(engine):
         engine,
     )
     assert nw.from_native(ufl.pis(df, ["m"]))["m"].to_list() == [3.0, 6.0]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pis_signed(engine):
+    """Positive is stock left over (over-forecast), negative is a stock-out."""
+    df = _frame(
+        {
+            "unique_id": ["over"] * 3 + ["under"] * 3,
+            "ds": [1, 2, 3] * 2,
+            "y": [1.0] * 6,
+            "m": [2.0] * 3 + [0.0] * 3,
+        },
+        engine,
+    )
+    train_df = _frame(
+        {"unique_id": ["over", "under"], "ds": [0, 0], "y": [2.0, 4.0]}, engine
+    )
+    for loss, expected in [
+        (ufl.pis, [6.0, -6.0]),
+        (partial(ufl.spis, train_df=train_df), [3.0, -1.5]),
+    ]:
+        signed = nw.from_native(loss(df, ["m"], signed=True))["m"].to_list()
+        assert signed == expected
+        default = nw.from_native(loss(df, ["m"]))["m"].to_list()
+        assert default == [abs(v) for v in signed]
+        res = evaluate(df, [partial(loss, signed=True)], train_df=train_df)
+        assert nw.from_native(res)["m"].to_list() == expected
+
+
+@pytest.mark.parametrize("name", ["pis", "spis"])
+def test_pis_signed_must_be_a_bool(name):
+    df = _frame({"unique_id": ["a"], "ds": [1], "y": [1.0], "m": [1.0]}, "pandas")
+    kwargs = {"train_df": df} if name == "spis" else {}
+    with pytest.raises(TypeError, match="signed must be a bool"):
+        getattr(ufl, name)(df, ["m"], signed=1, **kwargs)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "column,value",
+    [
+        ("m", None),
+        ("m", np.nan),
+        ("m", np.inf),
+        ("m", -np.inf),
+        ("y", None),
+        ("y", np.inf),
+    ],
+)
+def test_pis_leaves_out_missing_periods_and_warns(engine, column, value):
+    data = {
+        "unique_id": ["a"] * 4 + ["b"] * 4,
+        "ds": [1, 2, 3, 4] * 2,
+        "y": [0.0] * 8,
+        "gaps": [1.0] * 8,
+        "full": [1.0] * 8,
+    }
+    if column == "y":
+        data["y"][1] = value
+        affected = "['gaps', 'full']"
+    else:
+        data["gaps"][1] = value
+        data["gaps"][5] = value
+        affected = "['gaps']"
+    df = _frame(data, engine)
+    train_df = _frame({"unique_id": ["a", "b"], "ds": [0, 0], "y": [2.0, 2.0]}, engine)
+    models = ["gaps", "full"]
+    for loss, scale in [(ufl.pis, 1.0), (partial(ufl.spis, train_df=train_df), 2.0)]:
+        with pytest.warns(UserWarning) as record:
+            res = nw.from_native(loss(df, models))
+        assert len(record) == 1
+        assert affected in str(record[0].message)
+        assert record[0].filename == __file__
+        # periods 1, 3 and 4 accumulate 1, 2 and 3
+        assert res["gaps"].to_list()[0] == 6.0 / scale
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            strict = nw.from_native(loss(df, models, skipna=False))
+        assert strict.to_pandas()["gaps"].isna().iloc[0]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pis_does_not_warn_without_partial_gaps(engine):
+    # "m" has no forecasts for "b": its score is null, not understated
+    df = _frame(
+        {
+            "unique_id": ["a", "a", "b", "b"],
+            "ds": [1, 2] * 2,
+            "y": [0.0] * 4,
+            "m": [1.0, 1.0, None, None],
+        },
+        engine,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = nw.from_native(ufl.pis(df, ["m"]))
+    assert res.to_pandas()["m"].isna().tolist() == [False, True]
+
+
+def test_pis_does_not_warn_on_lazy_frames():
+    df = pl.LazyFrame(
+        {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0] * 3, "m": [1.0, None, 1.0]}
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        res = ufl.pis(df, ["m"])
+    assert res.collect()["m"].to_list() == [3.0]
 
 
 def quantile_loss_single(y_true, y_pred, q, **kwargs):
