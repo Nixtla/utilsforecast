@@ -340,7 +340,10 @@ def spis(
     \mathrm{sAPIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|}{\bar{y}}
     ```
 
-    where $\bar{y}=\frac{1}{t}\sum^{t}_{\tau=1} y_{\tau}$ is the mean in-sample (training) demand.
+    where $\bar{y}=\frac{1}{t}\sum^{t}_{\tau=1} y_{\tau}$ is the mean in-sample (training) demand,
+    taken over `train_df` up to the cutoff (all of `train_df` when `df` has no cutoff
+    column). When both have a cutoff column, each cutoff uses its own `train_df` rows
+    as given.
 
     With `signed=True` it returns $\mathrm{sPIS} = \mathrm{PIS} / \bar{y}$ (eq. 9),
     keeping the sign of $\mathrm{PIS}$: positive when stock is left over
@@ -409,8 +412,9 @@ def mape(
     \mathrm{MAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|}
     ```
 
-    A period with $y_{\tau} = 0$ takes the value of `zero_division`; by default it is
-    left out of the mean.
+    A period with $y_{\tau} = 0$ takes the value of `zero_division`. By default it has
+    none: with `skipna=True` it is left out of the mean, with `skipna=False` the score
+    is null.
     """
     return Spec(rows=lambda y, pred: safe_div((y - pred).abs(), y.abs(), zero_division))
 
@@ -478,6 +482,7 @@ def mase(
 
     where $m$ is `seasonality` and the denominator is computed on `train_df` up to
     the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
@@ -540,6 +545,8 @@ def rmae(
     ```math
     \mathrm{RMAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau})}
     ```
+
+    where $\mathbf{\hat{y}}^{base}_{\tau}$ are the forecasts of the `baseline` column.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
@@ -657,6 +664,7 @@ def msse(
 
     where $m$ is `seasonality` and the denominator is computed on `train_df` up to
     the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
@@ -708,6 +716,7 @@ def rmsse(
 
     where $m$ is `seasonality` and the denominator is computed on `train_df` up to
     the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
@@ -758,6 +767,8 @@ def quantile_loss(
     + q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+} \Big)
     ```
 
+    where $(x)_{+} = \max(x, 0)$.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to str): Mapping from model name to the model predictions for the specified quantile.
@@ -804,6 +815,8 @@ def scaled_quantile_loss(
 
     where $m$ is `seasonality` and the denominator is computed on `train_df` up to
     the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+    $(x)_{+} = \max(x, 0)$.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
@@ -930,8 +943,9 @@ def scaled_mqloss(
     \frac{\frac{1}{n} \sum_{q_{i}} \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
     ```
 
-    where QL is the `quantile_loss` of one quantile, $m$ is `seasonality` and the denominator is computed on `train_df` up to
-    the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    where QL is the `quantile_loss` of one quantile, $m$ is `seasonality` and the
+    denominator is computed on `train_df` up to the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
@@ -1111,8 +1125,9 @@ def scaled_crps(
     ```
 
     where $\mathrm{QL}_{q}(y, \hat{y}) = (1-q)\,( \hat{y} - y )_{+} + q\,( y - \hat{y} )_{+}$
-    is the quantile loss of one period. The average over the quantiles approximates the
-    CRPS integral.
+    is the quantile loss of one period and $(x)_{+} = \max(x, 0)$. The average over the
+    quantiles approximates the CRPS integral. The score is computed per series (and
+    cutoff), with no average across series.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.

@@ -435,9 +435,10 @@ def masc(
     time and $m$ = `seasonality`. The two papers that define it differ in the scale:
 
     - Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
-      (history up to $t-1$, the cutoff of the forecast being revised).
+      (history up to the cutoff of the forecast being revised).
     - The same with `scale_origin="current"` scales by the history up to
-      $t$, the convention of the RMSSC of Van Belle et al. (see `rmssc`).
+      the cutoff of its revision, the convention of the RMSSC of Van Belle et al.
+      (see `rmssc`).
 
     Each row scores the revisions made at one cutoff, so the first cutoff of each
     serie is null and averaging a serie's rows gives the mean over its pairs of
@@ -508,9 +509,9 @@ def rmssc(
     time and $m$ = `seasonality`. The two papers that define it differ in the scale:
 
     - Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
-      (history up to $t-1$, the cutoff of the forecast being revised).
+      (history up to the cutoff of the forecast being revised).
     - Van Belle et al. [2], as restated by Caljon et al. [3]: `seasonality=1` and
-      `scale_origin="current"` (history up to $t$, the cutoff of the revision).
+      `scale_origin="current"` (history up to the cutoff of its revision).
 
     Each row scores the revisions made at one cutoff, so the first cutoff of each
     serie is null and averaging a serie's rows gives the mean over its pairs of
