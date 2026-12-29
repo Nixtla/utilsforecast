@@ -505,6 +505,18 @@ def test_validate_format_sorted_categorical_ids():
     _check(df, {"sorted": True})
 
 
+@pytest.mark.parametrize("stored", [["a", "b"], ["b", "a"]])
+def test_validate_format_sorted_arrow_dictionary_ids(stored):
+    # what the pyarrow backend reads from categorical ids saved to parquet;
+    # pyarrow can't sort dictionaries, so they compare by value
+    ids = pd.Series(["a", "a", "b"], dtype=pd.CategoricalDtype(stored))
+    dtype = pd.ArrowDtype(pa.dictionary(pa.int8(), pa.string()))
+    df = pd.DataFrame({"unique_id": ids.astype(dtype), "ds": [1, 2, 1], "y": 1.0})
+    _check(df, {"sorted": True})
+    with pytest.raises(ValueError, match="must be sorted"):
+        _check(df.iloc[[2, 0, 1]], {"sorted": True})
+
+
 @pytest.mark.parametrize("arrow", [False, True])
 def test_validate_format_sorted_tz_aware(arrow):
     ds = pd.to_datetime(["2000-01-01", "2000-01-02"]).tz_localize("America/New_York")

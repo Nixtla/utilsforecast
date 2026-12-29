@@ -141,6 +141,11 @@ def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -
         return False
     # the runs follow the backend's sort order, so each group is a single run
     runs = frame.select(keys)[np.flatnonzero(np.append(True, id_changed))]
+    # only ids can be dictionaries here, and pyarrow can't sort those
+    dtype = getattr(runs[keys[-1]].to_native().dtype, "pyarrow_dtype", None)
+    if dtype is not None and str(dtype).startswith("dictionary"):
+        ids = runs[keys[-1]].to_native().astype(pd.ArrowDtype(dtype.value_type))
+        runs = runs.with_columns(nw.from_native(ids, series_only=True))
     row = "__ufl_row"
     try:
         return runs.with_row_index(row).sort(keys)[row].is_sorted()
