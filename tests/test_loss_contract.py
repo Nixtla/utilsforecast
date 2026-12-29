@@ -18,7 +18,8 @@ RATIO_NAMES = (
 ).split()
 
 # positional parameters of each loss on `main`, before the migration to `@loss`,
-# after `df, models`, in order (`pis` later gained `time_col`). Every parameter has the same default everywhere.
+# after `df, models`, in order (`pis` later gained `time_col`).
+# Every parameter has the same default everywhere.
 DEFAULTS = {"id_col": "unique_id", "target_col": "y", "cutoff_col": "cutoff",
             "time_col": "ds", "q": 0.5, "power": 1.5, "a": 1.0}  # fmt: skip
 _T = ("id_col", "target_col", "cutoff_col")

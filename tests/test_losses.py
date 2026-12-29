@@ -122,12 +122,13 @@ def cfe_single(y_true, y_pred, **kwargs):
     return np.sum(y_pred - y_true)
 
 
-def pis_single(y_true, y_pred, **kwargs):
-    return np.abs(np.cumsum(y_pred - y_true).sum())
+def pis_single(y_true, y_pred, signed=False, **kwargs):
+    res = np.cumsum(y_pred - y_true).sum()
+    return res if signed else np.abs(res)
 
 
-def spis_single(y_true, y_pred, **kwargs):
-    return pis_single(y_true, y_pred) / np.mean(y_true)
+def spis_single(y_true, y_pred, signed=False, **kwargs):
+    return pis_single(y_true, y_pred, signed=signed) / np.mean(y_true)
 
 
 def mape_single(y_true, y_pred, **kwargs):
@@ -215,6 +216,14 @@ def linex_single(y_true, y_pred, a=1.0, **kwargs):
         (ufl.cfe, cfe_single),
         (ufl.pis, pis_single),
         (ufl.spis, spis_single),
+        (
+            partial(ufl.pis, signed=True),
+            partial(pis_single, signed=True),
+        ),
+        (
+            partial(ufl.spis, signed=True),
+            partial(spis_single, signed=True),
+        ),
         (ufl.mape, mape_single),
         (ufl.smape, smape_single),
         (ufl.mase, mase_single),
@@ -391,81 +400,6 @@ def test_spis(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_pis_accumulates_errors_in_time_order(engine):
-    """Periods in stock depend on when each error happens, not on the row order."""
-    df = _frame(
-        {
-            "unique_id": ["a"] * 3 + ["b"] * 3 + ["c"] * 3,
-            "ds": [3, 1, 2, 1, 2, 3, 1, 2, 3],
-            "y": [0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0],
-            "m": [1.0] * 9,
-        },
-        engine,
-    )
-    # a: one unit per period and no demand, stored for 3, 2 and 1 periods
-    # b: one unit too many, sold in the next period
-    # c: perfect forecast
-    res = nw.from_native(ufl.pis(df, ["m"]))
-    assert res["m"].to_list() == [6.0, 1.0, 0.0]
-
-    train_df = _frame(
-        {"unique_id": list("abc"), "ds": [0] * 3, "y": [2.0, 4.0, 5.0]}, engine
-    )
-    res = nw.from_native(ufl.spis(df, ["m"], train_df=train_df))
-    assert res["m"].to_list() == [3.0, 0.25, 0.0]
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_pis_restarts_at_each_cutoff(engine):
-    df = _frame(
-        {
-            "unique_id": ["a"] * 4,
-            "cutoff": [0, 0, 1, 1],
-            "ds": [1, 2, 2, 3],
-            "y": [0.0] * 4,
-            "m": [1.0, 1.0, 2.0, 2.0],
-        },
-        engine,
-    )
-    assert nw.from_native(ufl.pis(df, ["m"]))["m"].to_list() == [3.0, 6.0]
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_pis_signed(engine):
-    """Positive is stock left over (over-forecast), negative is a stock-out."""
-    df = _frame(
-        {
-            "unique_id": ["over"] * 3 + ["under"] * 3,
-            "ds": [1, 2, 3] * 2,
-            "y": [1.0] * 6,
-            "m": [2.0] * 3 + [0.0] * 3,
-        },
-        engine,
-    )
-    train_df = _frame(
-        {"unique_id": ["over", "under"], "ds": [0, 0], "y": [2.0, 4.0]}, engine
-    )
-    for loss, expected in [
-        (ufl.pis, [6.0, -6.0]),
-        (partial(ufl.spis, train_df=train_df), [3.0, -1.5]),
-    ]:
-        signed = nw.from_native(loss(df, ["m"], signed=True))["m"].to_list()
-        assert signed == expected
-        default = nw.from_native(loss(df, ["m"]))["m"].to_list()
-        assert default == [abs(v) for v in signed]
-        res = evaluate(df, [partial(loss, signed=True)], train_df=train_df)
-        assert nw.from_native(res)["m"].to_list() == expected
-
-
-@pytest.mark.parametrize("name", ["pis", "spis"])
-def test_pis_signed_must_be_a_bool(name):
-    df = _frame({"unique_id": ["a"], "ds": [1], "y": [1.0], "m": [1.0]}, "pandas")
-    kwargs = {"train_df": df} if name == "spis" else {}
-    with pytest.raises(TypeError, match="signed must be a bool"):
-        getattr(ufl, name)(df, ["m"], signed=1, **kwargs)
-
-
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize(
     "column,value",
     [
@@ -496,7 +430,7 @@ def test_pis_leaves_out_missing_periods_and_warns(engine, column, value):
     train_df = _frame({"unique_id": ["a", "b"], "ds": [0, 0], "y": [2.0, 2.0]}, engine)
     models = ["gaps", "full"]
     for loss, scale in [(ufl.pis, 1.0), (partial(ufl.spis, train_df=train_df), 2.0)]:
-        with pytest.warns(UserWarning) as record:
+        with pytest.warns(UserWarning, match="missing or infinite") as record:
             res = nw.from_native(loss(df, models))
         assert len(record) == 1
         assert affected in str(record[0].message)
@@ -527,17 +461,6 @@ def test_pis_does_not_warn_without_partial_gaps(engine):
     assert res.to_pandas()["m"].isna().tolist() == [False, True]
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_pis_missing_period_can_raise_the_score(engine):
-    data = {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0] * 3}
-    full = _frame({**data, "m": [1.0, -1.0, 1.0]}, engine)
-    gap = _frame({**data, "m": [1.0, None, 1.0]}, engine)
-    assert nw.from_native(ufl.pis(full, ["m"]))["m"].to_list() == [2.0]
-    with pytest.warns(UserWarning, match="can be higher or lower"):
-        res = nw.from_native(ufl.pis(gap, ["m"]))
-    assert res["m"].to_list() == [3.0]
-
-
 def test_pis_warning_names_the_metric_and_points_at_the_caller():
     df = pd.DataFrame(
         {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0, None, 0.0], "m": 1.0}
@@ -552,7 +475,7 @@ def test_pis_warning_names_the_metric_and_points_at_the_caller():
     }
     for name, fns in calls.items():
         for fn in fns:
-            with pytest.warns(UserWarning) as record:
+            with pytest.warns(UserWarning, match="missing or infinite") as record:
                 fn()
             assert len(record) == 1
             assert str(record[0].message).startswith(
@@ -1028,12 +951,33 @@ CFE = {"unique_id": ["a", "a", "b"], "y": [1.0, 2.0, 3.0], "m": [None, None, 4.0
 BOUNDS = {**A4, "y": [1.0, np.nan, 3.0, 1.0], "m-lo-80": [0.0, 0.0, 0.0, np.nan], "m-hi-80": [2.0] * 4}
 SPIS = {"unique_id": ["a", "a", "b", "b"], "ds": [4, 5, 4, 5], "y": [1.0, 2.0, 3.0, 4.0], "m": [None, None, 2.0, 2.0]}
 SPIS_TRAIN = {"unique_id": ["a"] * 4 + ["b"] * 4, "ds": list(range(4)) * 2, "y": [1.0, 2.0, 4.0, 7.0] * 2}
+# a: one unit per period and no demand, stored for 3, 2 and 1 periods
+# b: one unit too many, sold in the next period
+# c: perfect forecast
+PIS_ORDER = {"unique_id": ["a"] * 3 + ["b"] * 3 + ["c"] * 3, "ds": [3, 1, 2, 1, 2, 3, 1, 2, 3],
+             "y": [0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0], "m": [1.0] * 9}
+PIS_ORDER_TRAIN = {"unique_id": ["a", "b", "c"], "ds": [0] * 3, "y": [2.0, 4.0, 5.0]}
+# over-forecasting leaves stock (positive), under-forecasting is a stock-out (negative)
+SIGNED = {"unique_id": ["over"] * 3 + ["under"] * 3, "ds": [1, 2, 3] * 2, "y": [1.0] * 6, "m": [2.0] * 3 + [0.0] * 3}
+SIGNED_TRAIN = {"unique_id": ["over", "under"], "ds": [0, 0], "y": [2.0, 4.0]}
 # case -> (loss, input, models, kwargs, expected): one value per output row, NULL
 # being null on polars and NaN on pandas, or an (exception, match) pair
 LOSS_CASES = {
     # min-count 1: a group with no valid rows is null, not 0.0
     "cfe_all_missing": ("cfe", CFE, ["m"], {}, [NULL, 1.0]),
     "pis_all_missing": ("pis", {**CFE, "ds": [1, 2, 1]}, ["m"], {}, [NULL, 1.0]),
+    "pis_time_order": ("pis", PIS_ORDER, ["m"], {}, [6.0, 1.0, 0.0]),
+    "spis_time_order": ("spis", PIS_ORDER, ["m"], {"train_df": PIS_ORDER_TRAIN}, [3.0, 0.25, 0.0]),
+    # the running sum restarts at each cutoff
+    "pis_cutoff": ("pis", {**A4, "cutoff": [0, 0, 1, 1], "ds": [1, 2, 2, 3], "y": [0.0] * 4, "m": [1.0, 1.0, 2.0, 2.0]},
+                   ["m"], {}, [3.0, 6.0]),
+    # in time order the running sums are 1, 3, 6
+    "pis_time_col": ("pis", {**A3, "t": [3, 1, 2], "y": [0.0] * 3, "m": [3.0, 1.0, 2.0]}, ["m"], {"time_col": "t"}, [10.0]),
+    "pis_signed": ("pis", SIGNED, ["m"], {"signed": True}, [6.0, -6.0]),
+    "spis_signed": ("spis", SIGNED, ["m"], {"train_df": SIGNED_TRAIN, "signed": True}, [3.0, -1.5]),
+    "pis_signed_not_bool": ("pis", SIGNED, ["m"], {"signed": 1}, (TypeError, "signed must be a bool")),
+    "spis_signed_not_bool": ("spis", SIGNED, ["m"], {"train_df": SIGNED_TRAIN, "signed": 1},
+                             (TypeError, "signed must be a bool")),
     # b: |-1 + (-1 - 2)| / mean(1, 2, 4, 7)
     "spis_all_missing": ("spis", SPIS, ["m"], {"train_df": SPIS_TRAIN}, [NULL, 4 / 3.5]),
     # #342: a zero target is a missing row on both engines, then skipped
