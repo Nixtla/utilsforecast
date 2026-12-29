@@ -1,8 +1,21 @@
-.PHONY: devenv init_codespace
+.PHONY: devenv devenv-min test-min init_codespace
+
+MIN_ENV := $(CURDIR)/.venv-min
 
 devenv:
 	uv sync --quiet --dev --all-packages --frozen
 	uv run pre-commit install
+
+# environment with the minimum versions in pyproject.toml
+devenv-min:
+	UV_PROJECT_ENVIRONMENT=$(MIN_ENV) uv sync --quiet --frozen -p 3.11 --group dev
+	uv pip install -p $(MIN_ENV) --resolution lowest-direct \
+		-P pandas -P narwhals -P polars -P numpy \
+		-e ".[polars]"
+
+# usage: make test-min [TESTS=tests/test_losses.py]
+test-min:
+	MPLBACKEND=Agg PYSPARK_PYTHON=$(MIN_ENV)/bin/python $(MIN_ENV)/bin/python -m pytest --no-cov $(TESTS)
 
 init_codespace:
 	curl -fsSL https://claude.ai/install.sh | bash

@@ -126,6 +126,13 @@ def test_validate_format_null_times(times, target_col):
         validate_format(df, time_col="time", target_col=target_col)
 
 
+@pytest.mark.parametrize("dtype", ["float16", "halffloat[pyarrow]"])
+def test_validate_format_float16_target(dtype):
+    # older narwhals versions report these dtypes as Unknown
+    df = pd.DataFrame({"unique_id": [1, 1], "ds": [1, 2], "y": [1.0, 2.0]})
+    validate_format(df.astype({"y": dtype}))
+
+
 def test_validate_freq():
     assert_raises_with_message(validate_freq, 'provide a valid integer',pd.Series([1, 2]), 'D')
     assert_raises_with_message(validate_freq, 'provide a valid pandas or polars offset', pd.to_datetime(['2000-01-01']).to_series(), 1),

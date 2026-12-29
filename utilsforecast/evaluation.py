@@ -6,6 +6,7 @@ __all__ = ["evaluate"]
 import inspect
 import re
 import reprlib
+import warnings
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_origin
 
@@ -17,7 +18,7 @@ import utilsforecast.processing as ufp
 
 from .compat import AnyDFType, DFType, DistributedDFType, pl, pl_DataFrame
 from .forecast_stability._spec import StabilityMeta, stability_meta
-from .losses._spec import LossMeta, _get_group_cols, loss_meta
+from .losses._spec import LossMeta, _clean, _get_group_cols, loss_meta
 
 _WEIGHT_COL = "__utilsforecast_weight"
 _N_ROWS = "__utilsforecast_n_rows"
@@ -367,11 +368,14 @@ def _evaluate_wrapper(
     target_col: str,
     cutoff_col: str,
     agg_fn: Optional[str],
+    train_has_cutoff: bool = True,
 ) -> pd.DataFrame:
-    group_cols = _get_group_cols(df, id_col, cutoff_col)
     if "_in_sample" in df:
         in_sample_mask = df["_in_sample"]
-        train_df = df.loc[in_sample_mask, [*group_cols, time_col, target_col]]
+        train_group_cols = (
+            _get_group_cols(df, id_col, cutoff_col) if train_has_cutoff else [id_col]
+        )
+        train_df = df.loc[in_sample_mask, [*train_group_cols, time_col, target_col]]
         df = df.loc[~in_sample_mask].drop(columns="_in_sample")
     else:
         train_df = None
@@ -405,7 +409,7 @@ def _distributed_evaluate(
     import fugue.api as fa
 
     if any(stability_meta(m) is not None for m in metrics):
-        # partitions by (cutoff, id) would split the cutoffs a metric compares
+        # not supported yet: untested in distributed mode
         raise NotImplementedError(
             "Forecast stability metrics are not supported in distributed evaluation."
         )
@@ -421,12 +425,19 @@ def _distributed_evaluate(
         raise ValueError("`agg_fn` is not supported in distributed")
     df_cols: list[str] = fa.get_column_names(df)
     group_cols: list[str] = _get_group_cols(df, id_col, cutoff_col)
-    if train_df is not None:
+    train_has_cutoff: bool = True
+    if train_df is not None and any(_as_loss(m)[1].needs_train for m in metrics):
         # align columns in order to vstack them
         def assign_cols(df: pd.DataFrame, cols) -> pd.DataFrame:
             return df.assign(**cols)
 
-        train_cols = [*group_cols, time_col, target_col]
+        train_has_cutoff = cutoff_col in fa.get_column_names(train_df)
+        train_cols = [
+            id_col,
+            *([cutoff_col] if train_has_cutoff else []),
+            time_col,
+            target_col,
+        ]
         extra_cols = [c for c in df_cols if c not in train_cols]
         train_df = fa.select_columns(train_df, train_cols)
         train_df = fa.transform(
@@ -472,8 +483,10 @@ def _distributed_evaluate(
             target_col=target_col,
             cutoff_col=cutoff_col,
             agg_fn=agg_fn,
+            train_has_cutoff=train_has_cutoff,
         ),
-        partition={"by": group_cols, "algo": "coarse"},
+        # every cutoff of a series plus its training rows must meet in one partition
+        partition={"by": [id_col], "algo": "coarse"},
     )
 
 
@@ -605,6 +618,43 @@ def evaluate(
         if missing_series:
             raise ValueError(
                 f"The following series are missing from the train_df: {reprlib.repr(missing_series)}"
+            )
+
+    # warn about forecast columns the metrics read that are all missing for some
+    # series/cutoff: their scores are null, `zero_division` or skip that column
+    kinds = {meta.input_kind for _, meta, _, _ in specs}
+    check_cols = list(model_cols) if "point" in kinds else []
+    # point and multi-quantile losses drop infinite forecasts, so their columns
+    # count finite values; coverage and calibration score infinite bounds fine
+    finite_cols = set(check_cols)
+    if level is not None and kinds != {"point"}:
+        level_cols = [c for m in model_cols for c in _models_from_levels(m, level)]
+        check_cols += level_cols
+        if "quantiles" in kinds:
+            finite_cols.update(level_cols)
+    check_cols = list(dict.fromkeys(check_cols))
+    fcst = _clean(nw.from_native(df), check_cols).with_columns(
+        (nw.col(c).is_finite() if c in finite_cols else ~nw.col(c).is_null())
+        .fill_null(False)
+        .alias(c)
+        for c in check_cols
+    )
+    # only group the columns with gaps: complete forecasts are the common case
+    check_cols = [c for c in check_cols if not fcst[c].all()]
+    if check_cols:
+        groups = fcst.group_by(_get_group_cols(df, id_col, cutoff_col)).agg(
+            nw.col(*check_cols).max()
+        )
+        counts = groups.select((~nw.col(*check_cols)).sum()).to_dict(as_series=False)
+        no_fcst = {m: int(n[0]) for m, n in counts.items() if n[0]}
+        if no_fcst:
+            unit = "(cutoff, series) pairs" if cutoff_col in df.columns else "series"
+            warnings.warn(
+                f"Forecast column(s) with no values for some {unit}: {no_fcst} "
+                f"(out of {len(groups)} {unit}). Scores that use them may be null, "
+                "`zero_division`, or computed from the remaining quantiles only.",
+                UserWarning,
+                stacklevel=2,
             )
 
     results_per_metric = []
