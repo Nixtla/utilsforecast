@@ -289,7 +289,7 @@ class ScaleContext:
         df: the forecast frame (narwhals `LazyFrame`, inputs cast to float).
         train_df: `train_df` as a narwhals `LazyFrame`, or `None` if the loss
             takes no `train_df`.
-        id_col: column identifying each serie.
+        id_col: column identifying each series.
         time_col: column with the timestamps, or `None` if the loss takes none.
         target_col: column with the target.
         group_cols: the columns the result is grouped by: `[cutoff_col, id_col]`
