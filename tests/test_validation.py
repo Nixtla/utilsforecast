@@ -3,6 +3,7 @@ import datetime
 import numpy as np
 import pandas as pd
 import polars as pl
+import polars.testing
 import pytest
 from conftest import assert_raises_with_message
 
@@ -113,6 +114,13 @@ def test_validate_format_null_times(times, target_col):
     df = constructor({"unique_id": [1, 1], "time": times, "y": [1.0, 2.0]})
     with pytest.raises(ValueError, match=r"The time column \('time'\) contains null"):
         validate_format(df, time_col="time", target_col=target_col)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "halffloat[pyarrow]"])
+def test_validate_format_float16_target(dtype):
+    # older narwhals versions report these dtypes as Unknown
+    df = pd.DataFrame({"unique_id": [1, 1], "ds": [1, 2], "y": [1.0, 2.0]})
+    validate_format(df.astype({"y": dtype}))
 
 
 def test_validate_freq():

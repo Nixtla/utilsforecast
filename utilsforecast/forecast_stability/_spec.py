@@ -331,7 +331,7 @@ def _pair_consecutive(
     uneven cutoffs; both are skipped on a lazy frame, as they would need to read
     the data.
     """
-    if cutoff_col not in frame.columns:
+    if cutoff_col not in frame.collect_schema():
         raise ValueError(
             "Forecast stability metrics compare forecasts across cutoffs, but `df` "
             f"has no '{cutoff_col}' column. Pass cross-validation output."

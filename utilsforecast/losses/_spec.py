@@ -485,7 +485,7 @@ def _train_scale(value: Callable[[nw.Expr, ScaleContext, list], nw.Expr]):
                 "seasonal_naive and in_sample_mean need a loss declared with "
                 "needs_train=True"
             )
-        per_cutoff = len(group_cols) == 2 and group_cols[0] in train.columns
+        per_cutoff = len(group_cols) == 2 and group_cols[0] in train.collect_schema()
         lag_over = group_cols if per_cutoff else [id_col]
         train = _clean(train.select(*lag_over, time_col, target_col), [target_col])
         expr = value(nw.col(target_col), ctx, lag_over).cast(nw.Float64)
