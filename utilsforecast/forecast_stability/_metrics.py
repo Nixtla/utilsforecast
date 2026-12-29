@@ -152,7 +152,7 @@ def sqpc(
             A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
-        [1] https://arxiv.org/abs/2506.05776
+        [1] Zanotti (2025). https://arxiv.org/abs/2506.05776
     """
     return StabilitySpec(rows=_percentage_change(zero_division))
 
@@ -194,7 +194,7 @@ def smqpc(
             A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
-        [1] https://arxiv.org/abs/2506.05776
+        [1] Zanotti (2025). https://arxiv.org/abs/2506.05776
     """
     change, n = _percentage_change(zero_division), len(quantiles)
 

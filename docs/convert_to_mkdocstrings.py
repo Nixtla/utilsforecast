@@ -11,6 +11,24 @@ from griffe2md import ConfigDict, render_object_docs
 logging.getLogger("griffe").setLevel(logging.ERROR)
 
 
+# how griffe2md renders References, Notes and other admonition sections
+DETAILS_PAT = re.compile(
+    r'<details class="[^"]*" open markdown="1">\s*<summary>(.*?)</summary>(.*?)</details>',
+    re.DOTALL,
+)
+
+
+def details_to_markdown(text: str) -> str:
+    """Mintlify drops `<details markdown="1">` blocks, so write them as plain Markdown."""
+
+    def plain(match: re.Match) -> str:
+        # a blank line before each `[n]` label keeps one reference per line
+        body = re.sub(r"\n+(?=\[\d+\] )", "\n\n", match[2].strip())
+        return f"**{match[1]}:**\n\n{body}"
+
+    return DETAILS_PAT.sub(plain, text)
+
+
 class MkDocstringsParser:
     def __init__(self):
         pass
@@ -118,7 +136,7 @@ class MkDocstringsParser:
 
             markdown_docs = markdown_docs.replace(f"### `{to_replace}.", "### `")
 
-            return markdown_docs
+            return details_to_markdown(markdown_docs)
 
         except Exception as e:
             return f"<!-- Error generating docs for {module_path}: {str(e)} -->"
