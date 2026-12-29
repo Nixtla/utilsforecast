@@ -107,6 +107,13 @@ If you're working on the local interface you can just use
 uv run pytest
 ```
 
+If your change touches pandas, polars or narwhals calls, also test it on the minimum versions we support. CI runs the full suite on them.
+
+```sh
+make devenv-min  # once, and again when pyproject.toml or uv.lock change
+make test-min TESTS=tests/test_losses.py  # leave out TESTS to run everything
+```
+
 ## Do you want to contribute to the documentation?
 
 - The docs are automatically generated from the docstrings in the utilsforecast folder.
