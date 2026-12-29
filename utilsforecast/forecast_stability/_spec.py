@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import functools
 import inspect
-import os
-import sys
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, NamedTuple, Optional, ParamSpec, Union
@@ -20,6 +18,7 @@ from ..losses._spec import (
     ScaleContext,
     _aggregate,
     _clean,
+    _external_stacklevel,
     _Groups,
     _outputs,
 )
@@ -406,14 +405,3 @@ def _warn_uneven_cutoffs(
             UserWarning,
             stacklevel=_external_stacklevel(),
         )
-
-
-def _external_stacklevel() -> int:
-    """`stacklevel` that points a warning at the first frame outside `utilsforecast`."""
-    package = os.path.dirname(os.path.dirname(__file__)) + os.sep
-    frame = sys._getframe(1)  # the function calling `warnings.warn`
-    level = 1
-    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
-        frame = frame.f_back
-        level += 1
-    return level

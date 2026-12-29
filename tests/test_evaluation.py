@@ -240,6 +240,19 @@ def test_evaluate_cutoff_col_with_plain_metric(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_signed_pis(engine):
+    df = pd.DataFrame(
+        {"unique_id": ["a", "a"], "ds": [1, 2], "y": [1.0, 1.0], "model": [0.0, 0.0]}
+    )
+    train_df = pd.DataFrame({"unique_id": ["a"], "ds": [0], "y": [2.0]})
+    if engine == "polars":
+        df, train_df = pl.from_pandas(df), pl.from_pandas(train_df)
+    metrics = [partial(pis, signed=True), partial(spis, signed=True)]
+    result = nw.from_native(evaluate(df, metrics, train_df=train_df))
+    assert result["model"].to_list() == [-3.0, -1.5]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_evaluate_weighted_mean(engine):
     df = pd.DataFrame(
         {
@@ -1292,7 +1305,6 @@ def test_cutoff_aggregation_equivalence(engine):
         ("linex", partial(linex, a=1.0), "mean"),
         # Sum-aggregated metrics
         ("cfe", cfe, "sum"),
-        ("pis", pis, "sum"),
     ]
 
     for metric_name, metric, agg_type in equivalent_metrics:
