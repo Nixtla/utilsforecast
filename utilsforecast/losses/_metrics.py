@@ -944,7 +944,8 @@ def scaled_mqloss(
     ```
 
     where QL is the `quantile_loss` of one quantile, $m$ is `seasonality` and the
-    denominator is computed on `train_df` up to the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    denominator is computed on `train_df` up to the cutoff $t$ (all of `train_df`
+    when `df` has no cutoff column).
     When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
 
     Args:
