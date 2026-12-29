@@ -37,6 +37,17 @@ def _is_dt_dtype(s: Union[pd.Index, Series]) -> bool:
     return isinstance(s.dtype, (nw.Date, nw.Datetime))
 
 
+def _is_numeric_dtype(s: Series) -> bool:
+    s = _nw_series(s)
+    if isinstance(s.dtype, nw.Unknown) and s.implementation.is_pandas():
+        # narwhals < 2.23 maps pandas float16 to Unknown. Sparse dtypes are also
+        # Unknown and stay rejected
+        dtype = s.to_native().dtype
+        return dtype.kind == "f" and not isinstance(dtype, pd.SparseDtype)
+    # narwhals doesn't count booleans as numeric
+    return s.dtype.is_numeric()
+
+
 def _is_dt_or_int(s: Series) -> bool:
     return _is_dt_dtype(s) or _is_int_dtype(s)
 
@@ -130,8 +141,7 @@ def validate_format(
     if target_col is None:
         return None
     target = df[target_col]
-    # narwhals doesn't count booleans as numeric
-    if not _nw_series(target).dtype.is_numeric():
+    if not _is_numeric_dtype(target):
         raise ValueError(
             f"The target column ('{target_col}') should have a numeric data type, got '{target.dtype}')"
         )

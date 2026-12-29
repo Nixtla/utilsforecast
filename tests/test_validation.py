@@ -155,6 +155,25 @@ def test_validate_format_bool_target(constructor):
 
 
 @pytest.mark.parametrize(
+    "target",
+    [
+        pd.Series(np.array([1.0], dtype=np.float16)),
+        pd.Series([np.float16(1)], dtype="halffloat[pyarrow]"),
+    ],
+)
+def test_validate_format_float16_target(target):
+    validate_format(pd.DataFrame({"unique_id": [1], "ds": [1], "y": target}))
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float64", "bool"])
+def test_validate_format_sparse_target(dtype):
+    target = pd.Series(pd.arrays.SparseArray([1], dtype=dtype))
+    df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": target})
+    with pytest.raises(ValueError, match=r"\('y'\) should have a numeric data type"):
+        validate_format(df)
+
+
+@pytest.mark.parametrize(
     "times, freq",
     [
         (pd.Series([1, 2]), True),
