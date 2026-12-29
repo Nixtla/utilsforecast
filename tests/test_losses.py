@@ -527,6 +527,40 @@ def test_pis_does_not_warn_without_partial_gaps(engine):
     assert res.to_pandas()["m"].isna().tolist() == [False, True]
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pis_missing_period_can_raise_the_score(engine):
+    data = {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0] * 3}
+    full = _frame({**data, "m": [1.0, -1.0, 1.0]}, engine)
+    gap = _frame({**data, "m": [1.0, None, 1.0]}, engine)
+    assert nw.from_native(ufl.pis(full, ["m"]))["m"].to_list() == [2.0]
+    with pytest.warns(UserWarning, match="can be higher or lower"):
+        res = nw.from_native(ufl.pis(gap, ["m"]))
+    assert res["m"].to_list() == [3.0]
+
+
+def test_pis_warning_names_the_metric_and_points_at_the_caller():
+    df = pd.DataFrame(
+        {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0, None, 0.0], "m": 1.0}
+    )
+    calls = {
+        "pis": [
+            lambda: ufl.pis(df, ["m"]),
+            lambda: evaluate(df, [ufl.pis]),
+            lambda: evaluate(df, [ufl.pis], agg_fn="mean"),
+        ],
+        "spis": [lambda: partial(ufl.spis, signed=True)(df, ["m"], train_df=df)],
+    }
+    for name, fns in calls.items():
+        for fn in fns:
+            with pytest.warns(UserWarning) as record:
+                fn()
+            assert len(record) == 1
+            assert str(record[0].message).startswith(
+                f"`{name}`: missing or infinite target or forecast values"
+            )
+            assert record[0].filename == __file__
+
+
 def test_pis_does_not_warn_on_lazy_frames():
     df = pl.LazyFrame(
         {"unique_id": ["a"] * 3, "ds": [1, 2, 3], "y": [0.0] * 3, "m": [1.0, None, 1.0]}

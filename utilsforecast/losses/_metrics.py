@@ -12,6 +12,7 @@ from ._spec import (
     ScaleContext,
     Spec,
     _clean,
+    _external_stacklevel,
     _get_group_cols,
     in_sample_mean,
     loss,
@@ -82,7 +83,12 @@ def _cumulative_error(df: Any, id_col: str, cutoff_col: str, time_col: str) -> C
 
 
 def _warn_left_out(
-    df: Any, models: List[str], id_col: str, target_col: str, cutoff_col: str
+    name: str,
+    df: Any,
+    models: List[str],
+    id_col: str,
+    target_col: str,
+    cutoff_col: str,
 ) -> None:
     """Warn about models scored on only part of the periods of some series."""
     frame = _eager(df)
@@ -95,7 +101,8 @@ def _warn_left_out(
     gaps = [m for m in models if not ok[m].all()]
     if not gaps:
         return
-    # a series with no valid period scores null, which is not an understated score
+    # a series with no valid period scores null, which already shows that it's
+    # missing, so it isn't reported here
     counts = ok.group_by(_get_group_cols(ok, id_col, cutoff_col)).agg(
         nw.len().alias("__ufl_rows"), nw.col(*gaps).sum()
     )
@@ -104,10 +111,11 @@ def _warn_left_out(
     ]
     if affected:
         warnings.warn(
-            f"Missing or infinite values for model(s) {affected}: the score leaves "
-            "those periods out, so it is understated.",
+            f"`{name}`: missing or infinite target or forecast values for model(s) "
+            f"{affected}. The score covers only the remaining periods and can be "
+            "higher or lower than the full one.",
             UserWarning,
-            stacklevel=4,  # the caller of the loss
+            stacklevel=_external_stacklevel(),
         )
 
 
@@ -242,9 +250,10 @@ def pis(
     later period, and errors that cancel out only count until they do.
 
     With `skipna=True` a period whose target or prediction is null, NaN or infinite
-    is left out: its error isn't accumulated and its stock isn't counted, so the
-    score is understated and a `UserWarning` is emitted (not for lazy frames, which
-    aren't collected to check). Rows absent from `df` can't be detected, since the
+    is left out: its error isn't accumulated and its stock isn't counted. The score
+    covers only the remaining periods and can be higher or lower than the full one.
+    A `UserWarning` is emitted (not for lazy frames, which aren't collected to
+    check). Rows absent from `df` can't be detected, since the
     frequency is unknown.
 
     Args:
@@ -270,7 +279,7 @@ def pis(
     if not isinstance(signed, bool):
         raise TypeError(f"signed must be a bool, got {signed!r}")
     if skipna:
-        _warn_left_out(df, models, id_col, target_col, cutoff_col)
+        _warn_left_out("pis", df, models, id_col, target_col, cutoff_col)
     return Spec(
         rows=_cumulative_error(df, id_col, cutoff_col, time_col),
         agg="sum",
@@ -301,9 +310,10 @@ def spis(
     and negative for stock-outs (under-forecast).
 
     With `skipna=True` a period whose target or prediction is null, NaN or infinite
-    is left out: its error isn't accumulated and its stock isn't counted, so the
-    score is understated and a `UserWarning` is emitted (not for lazy frames, which
-    aren't collected to check). Rows absent from `df` can't be detected, since the
+    is left out: its error isn't accumulated and its stock isn't counted. The score
+    covers only the remaining periods and can be higher or lower than the full one.
+    A `UserWarning` is emitted (not for lazy frames, which aren't collected to
+    check). Rows absent from `df` can't be detected, since the
     frequency is unknown.
 
     Args:
@@ -326,7 +336,7 @@ def spis(
     if not isinstance(signed, bool):
         raise TypeError(f"signed must be a bool, got {signed!r}")
     if skipna:
-        _warn_left_out(df, models, id_col, target_col, cutoff_col)
+        _warn_left_out("spis", df, models, id_col, target_col, cutoff_col)
     return Spec(
         rows=_cumulative_error(df, id_col, cutoff_col, time_col),
         agg="sum",

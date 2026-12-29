@@ -5,6 +5,8 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
+import os
+import sys
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -243,6 +245,17 @@ class _Groups:
     @property
     def n(self) -> nw.Expr:
         return nw.col(self._name("_n"))
+
+
+def _external_stacklevel() -> int:
+    """`stacklevel` that points a warning at the first frame outside `utilsforecast`."""
+    package = os.path.dirname(os.path.dirname(__file__)) + os.sep
+    frame = sys._getframe(1)  # the function calling `warnings.warn`
+    level = 1
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
+        frame = frame.f_back
+        level += 1
+    return level
 
 
 def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
