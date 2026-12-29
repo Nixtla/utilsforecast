@@ -1,18 +1,53 @@
 name-template: 'v$NEXT_PATCH_VERSION'
 tag-template: 'v$NEXT_PATCH_VERSION'
+# Sorted by conventional commit PR title, or by a label added by hand.
+# Each change is listed once, in the first category that matches.
 categories:
-  - title: 'New Features'
-    label: 'feature'
   - title: 'Breaking Change'
-    label: 'breaking change'
+    exclusive: true
+    when:
+      - conventional:
+          breaking: true
+      - label: 'breaking change'
+  - title: 'New Features'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'feat'
+      - label: 'feature'
   - title: 'Bug Fixes'
-    label: 'fix'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'fix'
+      - label: 'fix'
   - title: 'Documentation'
-    label: 'documentation'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'docs'
+      - label: 'documentation'
+  - title: 'Performance'
+    exclusive: true
+    when:
+      conventional:
+        type: 'perf'
   - title: 'Dependencies'
-    label: 'dependencies'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'build'
+          scopes: ['deps', 'deps-dev']
+      - label: 'dependencies'
+  # No conventional type maps here, so this one is label only.
   - title: 'Enhancement'
-    label: 'enhancement'
+    exclusive: true
+    when:
+      label: 'enhancement'
+  - title: 'Maintenance'
+    when:
+      conventional:
+        types: ['chore', 'refactor', 'style', 'test', 'build', 'ci', 'revert']
 change-template: '- $CHANGE_TITLE @$CHANGE_AUTHOR ($CHANGE_REFERENCE)'
 template: |
   $CHANGES
