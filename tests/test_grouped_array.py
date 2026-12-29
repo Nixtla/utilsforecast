@@ -1,5 +1,7 @@
 # test _append_one
 import numpy as np
+import pandas as pd
+import pyarrow as pa
 from conftest import assert_raises_with_message
 
 from utilsforecast.data import generate_series
@@ -137,3 +139,11 @@ def test_grouped_array_1d():
     ga_pl = GroupedArray.from_sorted_df(series_pl, "unique_id", "ds", "y")
     np.testing.assert_allclose(ga_pd.data, ga_pl.data)
     np.testing.assert_equal(ga_pd.indptr, ga_pl.indptr)
+
+
+def test_from_sorted_df_arrow_dictionary_ids():
+    dtype = pd.ArrowDtype(pa.dictionary(pa.int8(), pa.string()))
+    ids = pd.Series(["a", "b", "b"], dtype=pd.CategoricalDtype(["b", "a"]))
+    df = pd.DataFrame({"unique_id": ids.astype(dtype), "ds": [1, 1, 2], "y": 1.0})
+    ga = GroupedArray.from_sorted_df(df, "unique_id", "ds", "y")
+    np.testing.assert_equal(ga.indptr, np.array([0, 1, 3]))

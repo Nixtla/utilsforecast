@@ -50,6 +50,7 @@ import pandas as pd
 from pandas.tseries.offsets import BaseOffset
 
 from utilsforecast.validation import (
+    _decode_dictionary,
     _increasing_in_runs,
     _is_dt_dtype,
     _is_int_dtype,
@@ -95,7 +96,7 @@ def counts_by_id(df: DataFrame, id_col: str) -> DataFrame:
             # so this can return unseen categories
             id_counts = id_counts[id_counts > 0]
             ids = id_counts.index.codes
-        sort_idxs = ids.argsort()
+        sort_idxs = _decode_dictionary(ids).argsort()
         id_counts = id_counts.iloc[sort_idxs].reset_index()
     else:
         id_counts = df[id_col].value_counts().sort(id_col)
