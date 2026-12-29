@@ -39,19 +39,24 @@ def forecast_percentage_change(
     *,
     zero_division: Optional[float] = 0.0,  # 0/0: both forecasts are 0
 ) -> StabilitySpec:
-    """Symmetric Forecast Percentage Change (sFPC)
+    r"""Symmetric Forecast Percentage Change (sFPC)
 
     Measures the relative change of the forecasts across consecutive cutoffs. When
     forecast windows overlap, the same target date is forecasted from several
-    cutoffs. For a forecast $\\hat{y}_1$ and its revision $\\hat{y}_2$ from the next
-    cutoff, sFPC averages $200 |\\hat{y}_2 - \\hat{y}_1| / (|\\hat{y}_1| + |\\hat{y}_2|)$
-    over the pairs revised at each cutoff. Unlike `excess_volatility`, every revision
+    cutoffs. For a forecast $\hat{y}_{i,1}$ and its revision $\hat{y}_{i,2}$ from the
+    next cutoff, over the $N$ pairs revised at one cutoff:
+
+    ```math
+    \mathrm{sFPC} = \frac{200}{N} \sum_{i} \frac{|\hat{y}_{i,2}-\hat{y}_{i,1}|}{|\hat{y}_{i,2}| + |\hat{y}_{i,1}|}
+    ```
+
+    Unlike `excess_volatility`, every revision
     is penalized, even the ones that improve accuracy, so the two are best read
     together. A missing cutoff is skipped, comparing with the next one on the same
     dates, with a warning. Also known as sMAPC [2], and available as `smapc`.
 
-    Each row is the mean over that cutoff's valid pairs, so averaging a serie's rows
-    matches the paper's per-serie sFPC only when every cutoff has the same number of
+    Each row is the mean over that cutoff's valid pairs, so averaging a series' rows
+    matches the paper's per-series sFPC only when every cutoff has the same number of
     valid pairs, not when NaNs or missing cutoffs drop some.
 
     Pass the median column to measure the stability of a probabilistic forecast's
@@ -59,15 +64,15 @@ def forecast_percentage_change(
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
-        models (list of str): Columns that identify the models predictions.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        models (list of str): Columns that identify the models' predictions.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         zero_division (float, optional): Value for a pair whose forecasts are both 0. Defaults to 0.0; None skips the pair.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
         [1] https://openreview.net/forum?id=dXdycy7WCX
@@ -93,15 +98,15 @@ def smapc(
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
-        models (list of str): Columns that identify the models predictions.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        models (list of str): Columns that identify the models' predictions.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         zero_division (float, optional): Value for a pair whose forecasts are both 0. Defaults to 0.0; None skips the pair.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
         [1] https://doi.org/10.1016/j.ijforecast.2022.06.007
@@ -119,29 +124,35 @@ def sqpc(
     *,
     zero_division: Optional[float] = 0.0,  # 0/0: both quantiles are 0
 ) -> StabilitySpec:
-    """Symmetric Quantile Percentage Change (sQPC)
+    r"""Symmetric Quantile Percentage Change (sQPC)
 
-    `forecast_percentage_change` applied to the forecasts of one quantile: for a
-    quantile forecast $\\hat{q}_1$ and its revision $\\hat{q}_2$ from the next cutoff,
-    sQPC averages $200 |\\hat{q}_2 - \\hat{q}_1| / (|\\hat{q}_1| + |\\hat{q}_2|)$ over
-    the pairs revised at each cutoff. Use it to see how much a quantile, e.g. an
+    `forecast_percentage_change` applied to the forecasts of one quantile level
+    $\alpha$, e.g. an interval bound, as in [1]. For a quantile forecast
+    $\hat{q}^{(\alpha)}_{i,1}$ and its revision $\hat{q}^{(\alpha)}_{i,2}$ from the next
+    cutoff, over the $N$ pairs revised at one cutoff:
+
+    ```math
+    \mathrm{sQPC}(\alpha) = \frac{200}{N} \sum_{i} \frac{|\hat{q}^{(\alpha)}_{i,2}-\hat{q}^{(\alpha)}_{i,1}|}{|\hat{q}^{(\alpha)}_{i,2}| + |\hat{q}^{(\alpha)}_{i,1}|}
+    ```
+
+    Use it to see how much a quantile, e.g. an
     interval bound, moves between cutoffs. A missing cutoff is skipped, comparing
     with the next one on the same dates, with a warning.
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
         models (dict from str to str): Mapping from model name to the model predictions for one quantile.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         zero_division (float, optional): Value for a pair whose quantiles are both 0. Defaults to 0.0; None skips the pair.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
-        [1] https://arxiv.org/abs/2506.05776
+        [1] Zanotti (2025). https://arxiv.org/abs/2506.05776
     """
     return StabilitySpec(rows=_percentage_change(zero_division))
 
@@ -157,27 +168,33 @@ def smqpc(
     *,
     zero_division: Optional[float] = 0.0,  # 0/0: both quantiles are 0
 ) -> StabilitySpec:
-    """Symmetric Multi-Quantile Percentage Change (sMQPC)
+    r"""Symmetric Multi-Quantile Percentage Change (sMQPC)
 
     The mean of `sqpc` over `quantiles`: each quantile's sQPC is the mean over its
     own valid pairs at each cutoff, and those are averaged with equal weight. A cutoff
     where some quantile has no valid pair averages the remaining ones, with a warning.
 
+    ```math
+    \mathrm{sMQPC} = \frac{1}{|Q|} \sum_{\alpha \in Q} \mathrm{sQPC}(\alpha)
+    ```
+
+    where $Q$ is the set of quantile levels, `quantiles`.
+
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
         quantiles (numpy array): Quantiles of the predictions.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         zero_division (float, optional): Value for a pair whose quantiles are both 0. Defaults to 0.0; None skips the pair.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
-        [1] https://arxiv.org/abs/2506.05776
+        [1] Zanotti (2025). https://arxiv.org/abs/2506.05776
     """
     change, n = _percentage_change(zero_division), len(quantiles)
 
@@ -297,7 +314,7 @@ def excess_volatility(
     target_col: str = "y",
     cutoff_col: str = "cutoff",
 ) -> StabilitySpec:
-    """Scaled Excess Volatility (sEV)
+    r"""Scaled Excess Volatility (sEV)
 
     Measures harmful forecast volatility across consecutive cutoffs. When forecast
     windows overlap, the same target date is forecasted from several cutoffs. Each
@@ -305,16 +322,24 @@ def excess_volatility(
     for the accuracy it buys, so only revisions that move away from the truth, or
     overshoot it, are penalized.
 
-    For a forecast $\\hat{y}_1$ and its revision $\\hat{y}_2$ from the next cutoff:
-    $EV = QL(\\hat{y}_2, \\hat{y}_1) - (QL(y, \\hat{y}_1) - QL(y, \\hat{y}_2))$,
-    averaged over `quantiles`. Values above 0 mean the revisions cost more than the
-    accuracy they bought.
+    For the forecasts $\hat{y}_{i,1}$ and their revisions $\hat{y}_{i,2}$ from the next
+    cutoff, over the pairs $i$ of a series:
+
+    ```math
+    \mathrm{sEV} = \frac{\sum_{i} \Big[ \mathrm{QL}(\hat{y}_{i,2},\hat{y}_{i,1}) - \big(\mathrm{QL}(y_i,\hat{y}_{i,1})-\mathrm{QL}(y_i,\hat{y}_{i,2})\big) \Big]}{\sum_{i} |y_i|}
+    ```
+
+    where $\mathrm{QL}(y, \hat{y})$ is the quantile loss of the forecast $\hat{y}$ against
+    $y$, averaged over `quantiles`. The bracket is the excess volatility (EV) of a
+    revision: a revision is penalized only by the part of its cost that it does not buy
+    back in accuracy. Values above 0 mean the revisions cost more than the accuracy
+    they bought.
 
     Each row sums the EV of the revisions made at one cutoff and divides it by a
-    per-serie scale, $\\sum |y|$ over the serie's pairs over its number of scored
-    cutoffs, so a serie's rows average to its sEV, $\\sum EV / \\sum |y|$. The scale
-    uses $|y|$ from all of the serie's scored cutoffs, later ones included, so a single
-    row is not a standalone score. A serie whose $\\sum |y|$ is 0 is null. Averaging
+    per-series scale, $\sum |y|$ over the series' pairs over its number of scored
+    cutoffs, so a series' rows average to its sEV above. The scale
+    uses $|y|$ from all of the series' scored cutoffs, later ones included, so a single
+    row is not a standalone score. A series whose $\sum |y|$ is 0 is null. Averaging
     across series weights them equally, unlike the pooled sEV of [1]. A missing
     cutoff is skipped, comparing with the next one on the same dates, with a warning.
     A pair with a missing target, or with no quantile forecast at both cutoffs, is
@@ -325,14 +350,14 @@ def excess_volatility(
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
         quantiles (numpy array): Quantiles to compare against.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
         [1] https://openreview.net/forum?id=dXdycy7WCX
@@ -394,38 +419,42 @@ def masc(
     scale_origin: Literal["previous", "current"] = "previous",
     zero_division: Optional[float] = None,
 ) -> StabilitySpec:
-    """Mean Absolute Scaled Change (MASC)
+    r"""Mean Absolute Scaled Change (MASC)
 
     Compares the forecasts for the same dates from consecutive cutoffs: for a
-    forecast $\\hat{y}_{t+i|t-1}$ and its revision $\\hat{y}_{t+i|t}$ from the
-    next cutoff, over the dates both forecast ($h-1$ with a step size of one),
+    forecast $\hat{y}_{i,1}$ and its revision $\hat{y}_{i,2}$ from the
+    next cutoff, over the $N$ pairs revised at one cutoff (the dates both forecast,
+    $h-1$ of them with a horizon $h$ and a step size of one):
 
-    $MASC = \\frac{\\frac{1}{h-1} \\sum_{i=1}^{h-1} |\\hat{y}_{t+i|t} - \\hat{y}_{t+i|t-1}|}{\\frac{1}{T-m} \\sum_{j=m+1}^{T} |y_j - y_{j-m}|}$,
+    ```math
+    \mathrm{MASC} = \frac{\frac{1}{N} \sum_{i} |\hat{y}_{i,2}-\hat{y}_{i,1}|}{\frac{1}{T-m} \sum_{j=m+1}^{T} |y_j - y_{j-m}|}
+    ```
 
     where the denominator is the in-sample mean absolute error of the seasonal naive forecast
     on the history up to the cutoff picked by `scale_origin`, with $T$ its last
     time and $m$ = `seasonality`. The two papers that define it differ in the scale:
 
     - Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
-      (history up to $t-1$, the cutoff of the forecast being revised).
+      (history up to the cutoff of the forecast being revised).
     - The same with `scale_origin="current"` scales by the history up to
-      $t$, the convention of the RMSSC of Van Belle et al. (see `rmssc`).
+      the cutoff of its revision, the convention of the RMSSC of Van Belle et al.
+      (see `rmssc`).
 
     Each row scores the revisions made at one cutoff, so the first cutoff of each
-    serie is null and averaging a serie's rows gives the mean over its pairs of
-    origins, as in [1]. A zero scale or a serie missing from `train_df` gives null.
+    series is null and averaging a series' rows gives the mean over its pairs of
+    origins, as in [1]. A zero scale or a series missing from `train_df` gives null.
     A missing cutoff is skipped, comparing with the next one on the same dates,
     with a warning.
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         seasonality (int): Lag of the naive forecast in the scale;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id, times and actual values,
             holding the history up to every cutoff: the whole series, or one window per cutoff
             with a `cutoff_col` column.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column of `train_df` that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
@@ -435,8 +464,8 @@ def masc(
         zero_division (float, optional): Value for a zero scale. Defaults to None (null).
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
         [1] Godahewa et al. (2025), "On forecast stability", International Journal of
@@ -464,38 +493,41 @@ def rmssc(
     scale_origin: Literal["previous", "current"] = "previous",
     zero_division: Optional[float] = None,
 ) -> StabilitySpec:
-    """Root Mean Squared Scaled Change (RMSSC)
+    r"""Root Mean Squared Scaled Change (RMSSC)
 
     Compares the forecasts for the same dates from consecutive cutoffs: for a
-    forecast $\\hat{y}_{t+i|t-1}$ and its revision $\\hat{y}_{t+i|t}$ from the
-    next cutoff, over the dates both forecast ($h-1$ with a step size of one),
+    forecast $\hat{y}_{i,1}$ and its revision $\hat{y}_{i,2}$ from the
+    next cutoff, over the $N$ pairs revised at one cutoff (the dates both forecast,
+    $h-1$ of them with a horizon $h$ and a step size of one):
 
-    $RMSSC = \\sqrt{\\frac{\\frac{1}{h-1} \\sum_{i=1}^{h-1} (\\hat{y}_{t+i|t} - \\hat{y}_{t+i|t-1})^2}{\\frac{1}{T-m} \\sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}$,
+    ```math
+    \mathrm{RMSSC} = \sqrt{\frac{\frac{1}{N} \sum_{i} (\hat{y}_{i,2}-\hat{y}_{i,1})^2}{\frac{1}{T-m} \sum_{j=m+1}^{T} (y_j - y_{j-m})^2}}
+    ```
 
     where the denominator is the in-sample mean squared error of the seasonal naive forecast
     on the history up to the cutoff picked by `scale_origin`, with $T$ its last
     time and $m$ = `seasonality`. The two papers that define it differ in the scale:
 
     - Godahewa et al. [1]: `seasonality=m` and `scale_origin="previous"`
-      (history up to $t-1$, the cutoff of the forecast being revised).
+      (history up to the cutoff of the forecast being revised).
     - Van Belle et al. [2], as restated by Caljon et al. [3]: `seasonality=1` and
-      `scale_origin="current"` (history up to $t$, the cutoff of the revision).
+      `scale_origin="current"` (history up to the cutoff of its revision).
 
     Each row scores the revisions made at one cutoff, so the first cutoff of each
-    serie is null and averaging a serie's rows gives the mean over its pairs of
-    origins, as in [1]. A zero scale or a serie missing from `train_df` gives null.
+    series is null and averaging a series' rows gives the mean over its pairs of
+    origins, as in [1]. A zero scale or a series missing from `train_df` gives null.
     A missing cutoff is skipped, comparing with the next one on the same dates,
     with a warning.
 
     Args:
         df (pandas or polars DataFrame): Cross-validation output with id, times, cutoffs and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         seasonality (int): Lag of the naive forecast in the scale;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id, times and actual values,
             holding the history up to every cutoff: the whole series, or one window per cutoff
             with a `cutoff_col` column.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column of `train_df` that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
@@ -505,8 +537,8 @@ def rmssc(
         zero_division (float, optional): Value for a zero scale. Defaults to None (null).
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and cutoff and one column per model.
-            A row scores the revisions made at that cutoff, so the first cutoff of each serie is null.
+        (pandas or polars DataFrame): dataframe with one row per id and cutoff and one column per model.
+            A row scores the revisions made at that cutoff, so the first cutoff of each series is null.
 
     References:
         [1] Godahewa et al. (2025), "On forecast stability", International Journal of
