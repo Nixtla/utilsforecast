@@ -81,3 +81,30 @@ jobs:
 
       - name: Run tests on pandas 3
         run: uv run --no-sync pytest --no-cov
+
+  min-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install the minimum versions in pyproject.toml
+        run: make devenv-min
+
+      - name: Show installed versions
+        run: uv pip list -p .venv-min
+
+      - name: Run tests on the minimum versions
+        run: make test-min
