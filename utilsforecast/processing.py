@@ -1189,7 +1189,7 @@ def _single_split(
     else:
         cutoffs = train_ends.to_frame().with_columns(df[id_col])
         cutoffs = (
-            group_by(cutoffs, id_col)
+            group_by(cutoffs, id_col, maintain_order=True)
             .agg(pl.col(time_col).head(1))
             .explode(pl.col(time_col))
             .rename({time_col: "cutoff"})

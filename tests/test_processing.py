@@ -1590,6 +1590,23 @@ def test_backtest_splits_polars_alignment():
         pl.testing.assert_series_equal(valid_ends["ds"], expected_valid_ends)
 
 
+def test_backtest_splits_unsorted_cutoffs_keep_order(engine):
+    series = generate_series(50, freq="D", min_length=30, max_length=40, engine=engine)
+    order = np.random.RandomState(0).permutation(len(series))
+    shuffled = take_rows(series, order)
+    expected_ids = list(dict.fromkeys(shuffled["unique_id"].to_list()))
+    splits = backtest_splits(
+        shuffled,
+        n_windows=2,
+        h=3,
+        id_col="unique_id",
+        time_col="ds",
+        freq="D" if engine == "pandas" else "1d",
+    )
+    for cutoffs, _, _ in splits:
+        assert cutoffs["unique_id"].to_list() == expected_ids
+
+
 @pytest.mark.parametrize("engine", ["pandas"] + (["polars"] if POLARS_INSTALLED else []))
 def test_backtest_splits_sorted_uses_fast_path(monkeypatch, engine):
     """Sorted inputs should use the lower-memory boundary-based splitter."""
