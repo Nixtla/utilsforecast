@@ -2277,7 +2277,6 @@ dev = [
     { name = "pytest-cov" },
     { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scikit-learn", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "scipy" },
 ]
 
 [package.metadata]
@@ -2311,7 +2310,6 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "scikit-learn" },
-    { name = "scipy" },
 ]
 
 [[package]]
