@@ -46,7 +46,8 @@ def _group_mode(
     if (values == values[0]).all():
         return np.full(k, values[0])
     value_id, uniq = pd.factorize(values)
-    if k * uniq.size <= codes.size:
+    # The dense table masks non-modes with _I8_MAX, which can itself be a time.
+    if k * uniq.size <= codes.size and times.max() != _I8_MAX:
         # few distinct values: count on a dense (series, value) table, no sort
         key = codes * uniq.size + value_id
         count = np.bincount(key, minlength=k * uniq.size).reshape(k, uniq.size)
