@@ -297,7 +297,6 @@ def _weighted_mean_agg(
             *[
                 nw.when(nw.col(effective_weight_col) != 0)
                 .then(nw.col(effective_weight_col))
-                .otherwise(float("nan"))
                 .alias(effective_weight_col)
                 for effective_weight_col in effective_weight_cols
             ]
