@@ -113,6 +113,16 @@ def test_forecast_percentage_change_hand_computed(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("dtype", ["int64", "uint64"])
+def test_volatility_pairs_large_integer_cutoffs(engine, dtype):
+    # Rounding the middle cutoff to 2**53 compares the last window to the first.
+    df = volatility_df("pandas", [[10.0] * 3, [20.0] * 3, [20.0] * 3], h=3)
+    df[["cutoff", "ds"]] = (df[["cutoff", "ds"]] + 2**53).astype(dtype)
+    res = fs.forecast_percentage_change(_engine(df, engine), ["model"])
+    np.testing.assert_allclose(revised(res, engine), [200 / 3, 0.0])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize(
     "y, expected",
     [

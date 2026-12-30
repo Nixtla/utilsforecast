@@ -338,13 +338,16 @@ def _pair_consecutive(
         )
     lazy = isinstance(frame, nw.LazyFrame)
     dtype = frame.collect_schema()[cutoff_col]
-    prev = nw.col(cutoff_col).shift(1).over(id_col, order_by=cutoff_col)
+    cutoff = nw.col(cutoff_col)
+    if frame.implementation.is_pandas() and dtype in (nw.Int64, nw.UInt64):
+        # A null from shift promotes integers to float64, rounding cutoffs above 2**53.
+        cutoff = cutoff.cast(nw.Object)
+    prev = cutoff.shift(1).over(id_col, order_by=cutoff_col)
     origins = (
         frame.select(id_col, cutoff_col)
         .unique()
         .with_columns(prev.alias(_ORIGIN_PREV))
         .filter(~nw.col(_ORIGIN_PREV).is_null())
-        # pandas turns an int cutoff into float to hold the first cutoff's null
         .with_columns(nw.col(_ORIGIN_PREV).cast(dtype))
     )
     current = frame.select(id_col, time_col, cutoff_col, *pred_cols).join(
