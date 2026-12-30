@@ -58,7 +58,7 @@ except ImportError:
 
 try:
     from dask.dataframe import DataFrame as DaskDataFrame
-except ModuleNotFoundError:
+except ImportError:
     pass
 
 try:
