@@ -145,12 +145,17 @@ def _native_to_datetime64(dates) -> np.ndarray:
         raise ValueError(
             f"Can't compute calendar features, dates must be datetimes, got {dates.dtype}."
         )
+    # A UTC timestamp can fit in nanoseconds even when its local time doesn't.
     if isinstance(dates, pd.Series):
         if hasattr(dates.dtype, "pyarrow_dtype"):
             dates = _arrow_times_to_numpy(dates)
         if dates.dt.tz is not None:
+            if dates.dt.unit == "ns":
+                dates = dates.dt.as_unit("us")
             dates = dates.dt.tz_localize(None)
-    elif dates.dtype == pl.Datetime:
+    elif dates.dtype == pl.Datetime and dates.dtype.time_zone is not None:
+        if dates.dtype.time_unit == "ns":
+            dates = dates.dt.cast_time_unit("us")
         dates = dates.dt.replace_time_zone(None)
     return dates.to_numpy()
 
