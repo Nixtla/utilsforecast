@@ -1056,7 +1056,7 @@ def winkler_score(
         [1] https://otexts.com/fpppy/05-toolbox.html#winkler-score
         [2] Winkler, R. L. (1972). A decision-theoretic approach to interval estimation.
     """
-    if level <= 0 or level >= 100:
+    if not 0 < level < 100:
         raise ValueError(f"`level` must satisfy 0 < level < 100, but got {level}.")
     alpha = (100 - level) / 100
 
