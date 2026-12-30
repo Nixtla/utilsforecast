@@ -1080,6 +1080,42 @@ def test_cv_times(step_size, expected_ds, expected_cutoff):
     pd.testing.assert_frame_equal(actual, expected)
 
 
+@pytest.mark.parametrize("uid_type", [pd.Series, pd.Index])
+@pytest.mark.parametrize(
+    "ptr_dtype, test_size", [(np.int64, 3), (np.uint64, 3), (np.uint64, np.int64(3))]
+)
+def test_cv_times_unequal_series(uid_type, ptr_dtype, test_size):
+    actual = cv_times(
+        times=np.array([1, 2, 3, 10, 11, 12, 13]),
+        uids=uid_type(["short", "long"]),
+        indptr=np.array([0, 3, 7], dtype=ptr_dtype),
+        h=2,
+        test_size=test_size,
+        step_size=1,
+    )
+    expected = pd.DataFrame(
+        {
+            "unique_id": ["long", "long", "short", "short", "long", "long"],
+            "ds": [11, 12, 2, 3, 12, 13],
+            "cutoff": [10, 10, 1, 1, 11, 11],
+        }
+    )
+    pd.testing.assert_frame_equal(actual, expected)
+
+
+def test_cv_times_window_larger_than_pointer_dtype():
+    actual = cv_times(
+        times=np.arange(127),
+        uids=pd.Series(["a"]),
+        indptr=np.array([0, 127], dtype=np.int8),
+        h=1,
+        test_size=127,
+        step_size=126,
+    )
+    expected = pd.DataFrame({"unique_id": ["a"], "ds": [126], "cutoff": [125]})
+    pd.testing.assert_frame_equal(actual, expected)
+
+
 def test_backtest_vectorized_helpers_match_expected_indices():
     times = np.array(
         [

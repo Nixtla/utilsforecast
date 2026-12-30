@@ -804,6 +804,10 @@ def cv_times(
         df_constructor = pl_DataFrame
     else:
         df_constructor = pd.DataFrame
+        if isinstance(uids, pd.Index):
+            uids = uids.to_series()
+    # Avoid narrow integer overflow and promotion of uint64 indices to float64.
+    indptr = indptr.astype(np.intp, casting="same_kind", copy=False)
     sizes = np.diff(indptr)
     out_times = []
     out_cutoffs = []
