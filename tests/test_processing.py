@@ -1743,6 +1743,13 @@ def test_add_insample_levels_agreement():
     )
 
 
+@pytest.mark.parametrize("level", [-5, 0, 100, 101])
+def test_add_insample_levels_rejects_invalid_level(level):
+    series = generate_series(2, n_models=1)
+    with pytest.raises(ValueError, match=f"0 < level < 100, but got {level}"):
+        add_insample_levels(series, ["model0"], [80, level])
+
+
 def _grouped_rows(block_order):
     return [(i, t) for i in block_order for t in range(3)]
 
