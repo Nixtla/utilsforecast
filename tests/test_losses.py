@@ -989,6 +989,20 @@ LOSS_CASES = {
     "coverage_missing": ("coverage", BOUNDS, ["m"], {"level": 80}, [0.5]),
     # widths 2 and 2 + (2 / 0.2) * (3 - 2)
     "winkler_missing": ("winkler_score", BOUNDS, ["m"], {"level": 80}, [7.0]),
+    # crossed bounds (lo > hi): y=19.5 lies both below lo=20 and above hi=10,
+    # so both penalties apply: (10 - 20) + 10*(20 - 19.5) + 10*(19.5 - 10) = 90.0
+    "winkler_crossed": (
+        "winkler_score",
+        {
+            "unique_id": ["a", "b", "c", "d"],
+            "y": [19.5, 11.0, 5.0, 15.0],
+            "m-lo-80": [20.0, 12.0, 12.0, 12.0],
+            "m-hi-80": [10.0, 10.0, 10.0, 10.0],
+        },
+        ["m"],
+        {"level": 80},
+        [90.0, 18.0, 68.0, 48.0],
+    ),
     **{
         f"winkler_level_{level}": (
             "winkler_score",
@@ -1042,3 +1056,38 @@ def test_loss_cases(case, engine):
 
 def test_compat_private_imports():
     from utilsforecast.losses import _get_group_cols, _zero_to_nan  # noqa: F401
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "polars_lazy"])
+@pytest.mark.parametrize("level", [20, 50, 80, 95])
+def test_winkler_score_matches_mqloss_including_crossed_bounds(engine, level):
+    # Gneiting & Raftery (2007) eq. 43: S_alpha(lo, hi; y) = (4 / alpha) * MQL([alpha/2, 1-alpha/2])
+    # holds for all real (y, lo, hi), including crossed intervals (lo > hi) and negative values.
+    alpha = (100 - level) / 100
+    data = {
+        "unique_id": ["normal", "normal", "crossed", "crossed", "crossed", "neg"],
+        "y": [10.0, 15.0, 5.0, 19.5, 25.0, -15.0],
+        f"m-lo-{level}": [8.0, 12.0, 20.0, 20.0, 20.0, -10.0],
+        f"m-hi-{level}": [12.0, 14.0, 10.0, 10.0, 10.0, -20.0],
+    }
+    if engine == "polars_lazy":
+        import polars as pl
+
+        df = pl.DataFrame(data).lazy()
+    else:
+        df = _frame(data, engine)
+
+    winkler = ufl.winkler_score(df, ["m"], level=level)
+    mql = ufl.mqloss(
+        df,
+        {"m": [f"m-lo-{level}", f"m-hi-{level}"]},
+        quantiles=np.array([alpha / 2, 1 - alpha / 2]),
+    )
+    if engine == "polars_lazy":
+        winkler = winkler.collect()
+        mql = mql.collect()
+
+    w_vals = nw.from_native(winkler)["m"].to_numpy()
+    expected = (4 / alpha) * nw.from_native(mql)["m"].to_numpy()
+    assert (w_vals >= 0).all()
+    np.testing.assert_allclose(w_vals, expected)

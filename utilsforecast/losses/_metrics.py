@@ -1041,6 +1041,9 @@ def winkler_score(
     Lower scores are better. Intervals that are both narrow and well calibrated
     are rewarded, while observations outside the interval incur a penalty.
 
+    If the bounds cross ($\ell_{\alpha,\tau} > u_{\alpha,\tau}$), an observation can be
+    below the lower bound and above the upper bound. Both penalties then apply [3].
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (list of str): Columns that identify the models' predictions.
@@ -1055,6 +1058,8 @@ def winkler_score(
     References:
         [1] https://otexts.com/fpppy/05-toolbox.html#winkler-score
         [2] Winkler, R. L. (1972). A decision-theoretic approach to interval estimation.
+        [3] Gneiting, T., & Raftery, A. E. (2007). Strictly Proper Scoring Rules,
+            Prediction, and Estimation. JASA, 102(477), 359-378, eq. (43).
     """
     if not 0 < level < 100:
         raise ValueError(f"`level` must satisfy 0 < level < 100, but got {level}.")
@@ -1062,12 +1067,9 @@ def winkler_score(
 
     def score(y, pred):
         lo, hi = pred
-        penalty = (
-            nw.when(y < lo)
-            .then((2 / alpha) * (lo - y))
-            .otherwise(nw.when(y > hi).then((2 / alpha) * (y - hi)).otherwise(0.0))
-        )
-        return hi - lo + penalty
+        lower_penalty = nw.when(y < lo).then(lo - y).otherwise(0.0)
+        upper_penalty = nw.when(y > hi).then(y - hi).otherwise(0.0)
+        return hi - lo + (2 / alpha) * (lower_penalty + upper_penalty)
 
     return Spec(rows=score)
 
