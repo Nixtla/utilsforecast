@@ -7,7 +7,7 @@ import inspect
 import re
 import reprlib
 import warnings
-from collections import Counter, defaultdict
+from collections import Counter
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_origin
 
@@ -117,50 +117,16 @@ def _metric_names(
 def _resolve_outputs(
     specs: List[Tuple], level: Optional[List[int]], models: List[str]
 ) -> List[List[Tuple[str, Dict[str, Any]]]]:
-    """`_metric_names` of every spec, with unique names across all of them.
-
-    Outputs that share a name get the parameters that differ between them appended.
-    """
+    """`_metric_names` of every spec, raising if any name is repeated."""
     outputs = [
         _metric_names(name, meta.input_kind, params, level, models)
         for _, meta, params, name in specs
     ]
-    clashes = defaultdict(list)
-    for (fn, _, params, _), spec_outputs in zip(specs, outputs):
-        for j, (name, _) in enumerate(spec_outputs):
-            clashes[name].append((fn, params, spec_outputs, j))
-    # `evaluate` sets these itself, so they can't tell two metrics apart
-    fixed = set(
-        "models quantiles q level train_df id_col time_col target_col cutoff_col".split()
-    )
-    scalars = (str, bool, int, float, type(None), np.generic)
-    for name, group in clashes.items():
-        if len(group) == 1:
-            continue
-        tags = [
-            {k: f"_{k}{v}" for k, v in params.items() if k not in fixed}
-            for _, params, _, _ in group
-        ]
-        sig = inspect.signature(group[0][0]).parameters
-        keys = dict.fromkeys([*sig, *(k for t in tags for k in t)])  # signature order
-        differing = [k for k in keys if len({t.get(k) for t in tags}) > 1]
-        if any(
-            not isinstance(p[k], scalars)
-            for _, p, _, _ in group
-            for k in differing
-            if k in p
-        ):
-            continue  # can't go in a name: leave the check below to raise
-        for (_, _, spec_outputs, j), tag in zip(group, tags):
-            suffix = "".join(tag.get(k, "") for k in differing)
-            spec_outputs[j] = (name + suffix, spec_outputs[j][1])
     counts = Counter(name for spec_outputs in outputs for name, _ in spec_outputs)
     if repeated := [name for name, n in counts.items() if n > 1]:
         raise ValueError(
-            f"Metric names {repeated} are repeated. Pass each metric, and each value in "
-            "`level`, only once. `evaluate` sets `q`, `level` and the column names "
-            "itself, so they can't tell metrics apart. Use named functions for lambdas "
-            "or for parameters that can't go in a name."
+            f"Metric names must be unique, got repeated: {repeated}. To use the same "
+            "metric with different parameters, wrap each one in a named function."
         )
     return outputs
 
@@ -568,10 +534,7 @@ def evaluate(
             `@loss`, plain functions with arguments `df`, `models`, `id_col`,
             `target_col` and optionally `train_df`, or `functools.partial`s
             of them, whose keywords are passed as the loss parameters (e.g.
-            `partial(mase, seasonality=7)`). The `metric` column holds the
-            function names; losses that would share one get the parameters that
-            differ appended (e.g. `mase_seasonality1` and `mase_seasonality7`),
-            and a `ValueError` is raised if that can't tell them apart.
+            `partial(mase, seasonality=7)`). Their names must be unique.
         models (list of str, optional): Names of the models to evaluate.
             If `None` will use every column in the dataframe after removing
             id, time and target. Defaults to None.
