@@ -1061,7 +1061,7 @@ def winkler_score(
         [3] Gneiting, T., & Raftery, A. E. (2007). Strictly Proper Scoring Rules,
             Prediction, and Estimation. JASA, 102(477), 359-378, eq. (43).
     """
-    if level <= 0 or level >= 100:
+    if not 0 < level < 100:
         raise ValueError(f"`level` must satisfy 0 < level < 100, but got {level}.")
     alpha = (100 - level) / 100
 

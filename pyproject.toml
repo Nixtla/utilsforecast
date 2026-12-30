@@ -45,7 +45,6 @@ dev = [
     "pre-commit",
     "pyarrow",
     "scikit-learn",
-    "scipy",
     "pandas[plot]",
     "plotly",
     "plotly-resampler; python_version < '3.14'",

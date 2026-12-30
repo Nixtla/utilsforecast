@@ -1003,6 +1003,16 @@ LOSS_CASES = {
         {"level": 80},
         [90.0, 18.0, 68.0, 48.0],
     ),
+    **{
+        f"winkler_level_{level}": (
+            "winkler_score",
+            BOUNDS,
+            ["m"],
+            {"level": level},
+            (ValueError, f"0 < level < 100, but got {level}"),
+        )
+        for level in (0, 100, math.nan)
+    },
     # only row 1 (y missing) is excluded: [1 <= 2, 3 <= 2, 1 <= 2]
     "calibration_missing": ("calibration", BOUNDS, {"m": "m-hi-80"}, {}, [2 / 3]),
     # q=0.1 over its one valid row: 0.9; q=0.9 over both rows: (0.9 + 0) / 2
