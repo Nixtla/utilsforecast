@@ -1269,10 +1269,10 @@ def add_insample_levels(
     from statistics import NormalDist
 
     for lvl in level:
-        if lvl <= 0 or lvl >= 100:
+        if not 0 < lvl < 100:
             raise ValueError(f"`level` must satisfy 0 < level < 100, but got {lvl}.")
     df = copy_if_pandas(df, deep=False)
-    cuts = np.array([[NormalDist().inv_cdf(0.5 + lvl / 200) for lvl in level]])
+    cuts = np.array([[-NormalDist().inv_cdf((100 - lvl) / 200) for lvl in level]])
     if isinstance(df, pd.DataFrame):
         errors = df[models].sub(df[target_col], axis=0)
         stds = errors.groupby(df[id_col], observed=True).transform("std")

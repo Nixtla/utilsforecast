@@ -989,6 +989,16 @@ LOSS_CASES = {
     "coverage_missing": ("coverage", BOUNDS, ["m"], {"level": 80}, [0.5]),
     # widths 2 and 2 + (2 / 0.2) * (3 - 2)
     "winkler_missing": ("winkler_score", BOUNDS, ["m"], {"level": 80}, [7.0]),
+    **{
+        f"winkler_level_{level}": (
+            "winkler_score",
+            BOUNDS,
+            ["m"],
+            {"level": level},
+            (ValueError, f"0 < level < 100, but got {level}"),
+        )
+        for level in (0, 100, math.nan)
+    },
     # only row 1 (y missing) is excluded: [1 <= 2, 3 <= 2, 1 <= 2]
     "calibration_missing": ("calibration", BOUNDS, {"m": "m-hi-80"}, {}, [2 / 3]),
     # q=0.1 over its one valid row: 0.9; q=0.9 over both rows: (0.9 + 0) / 2

@@ -1743,11 +1743,17 @@ def test_add_insample_levels_agreement():
     )
 
 
-@pytest.mark.parametrize("level", [-5, 0, 100, 101])
+@pytest.mark.parametrize("level", [-5, 0, 100, 101, float("nan")])
 def test_add_insample_levels_rejects_invalid_level(level):
     series = generate_series(2, n_models=1)
     with pytest.raises(ValueError, match=f"0 < level < 100, but got {level}"):
         add_insample_levels(series, ["model0"], [80, level])
+
+
+def test_add_insample_levels_near_100():
+    level = np.nextafter(100, 0)
+    res = add_insample_levels(generate_series(2, n_models=1), ["model0"], [level])
+    assert np.isfinite(res[[f"model0-lo-{level}", f"model0-hi-{level}"]]).all(axis=None)
 
 
 def _grouped_rows(block_order):
