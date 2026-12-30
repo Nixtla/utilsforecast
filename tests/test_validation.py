@@ -22,6 +22,7 @@ from utilsforecast.validation import (
 def test_dtypes():
     assert _is_int_dtype(pd.Series([1, 2]))
     assert _is_int_dtype(pd.Index([1, 2], dtype='uint8'))
+    assert _is_int_dtype(pd.Series(pd.arrays.SparseArray([1, 2])))
     assert not _is_int_dtype(pd.Series([1.0]))
     assert _is_dt_dtype(pd.to_datetime(['2000-01-01']))
     assert _is_dt_dtype(pd.to_datetime(['2000-01-01'], utc=True))
@@ -38,7 +39,6 @@ def test_dtypes_arrow():
 
 
 def test_dtypes_arrow_tz():
-    # older narwhals reports these as Time
     times = pd.Series(pd.to_datetime(["2000-01-01"]))
     for tz in ["America/New_York", "Etc/GMT+1"]:
         assert _is_dt_dtype(times.astype(f"timestamp[ns, tz={tz}][pyarrow]"))
@@ -161,9 +161,14 @@ def test_validate_format_arrow_decimal256_target():
     validate_format(pd.DataFrame({"unique_id": [1], "ds": [1], "y": target}))
 
 
-@pytest.mark.parametrize("dtype", ["float16", "float64", "bool"])
+@pytest.mark.parametrize("dtype", ["float16", "float64", "int64"])
 def test_validate_format_sparse_target(dtype):
     target = pd.Series(pd.arrays.SparseArray([1], dtype=dtype))
+    validate_format(pd.DataFrame({"unique_id": [1], "ds": [1], "y": target}))
+
+
+def test_validate_format_sparse_bool_target():
+    target = pd.Series(pd.arrays.SparseArray([True], dtype="bool"))
     df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": target})
     with pytest.raises(ValueError, match=r"\('y'\) should have a numeric data type"):
         validate_format(df)
