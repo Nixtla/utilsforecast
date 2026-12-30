@@ -83,7 +83,7 @@ class GroupedArray:
     ) -> "GroupedArray":
         id_counts = counts_by_id(df, id_col)
         sizes = id_counts["counts"].to_numpy()
-        indptr = np.append(0, sizes.cumsum())
+        indptr = np.append(0, sizes.cumsum(dtype=np.intp))
         data = value_cols_to_numpy(df, id_col, time_col, target_col)
         if data.dtype not in (np.float32, np.float64):
             data = data.astype(np.float32)
