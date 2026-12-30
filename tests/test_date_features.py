@@ -112,6 +112,29 @@ def test_compute_matches_pandas_attributes(dates, container):
         )
 
 
+@pytest.mark.parametrize("container", ["pandas", "pandas_arrow", "polars"])
+@pytest.mark.parametrize(
+    "timestamp, tz, local_time",
+    [
+        (pd.Timestamp.min, "Etc/GMT+5", "1677-09-20 19:12:43"),
+        (pd.Timestamp.max, "Asia/Tokyo", "2262-04-12 08:47:16"),
+    ],
+)
+def test_local_time_outside_nanosecond_range(container, timestamp, tz, local_time):
+    dates = pd.Series([timestamp]).dt.tz_localize("UTC").dt.tz_convert(tz)
+    if container == "pandas_arrow":
+        dates = dates.astype(pd.ArrowDtype(pa.timestamp("ns", tz=tz)))
+    elif container == "polars":
+        dates = pl.from_pandas(dates)
+    expected = pd.Series([local_time], dtype="datetime64[s]")
+    for feature in dtf.available():
+        np.testing.assert_array_equal(
+            feature.compute(dates),
+            _pandas_reference(expected, feature.name),
+            err_msg=feature.name,
+        )
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_null_dates_raise(engine):
     dates = pd.Series(pd.to_datetime(["2020-01-01", None, "2020-03-01"]))
