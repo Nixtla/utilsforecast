@@ -427,6 +427,23 @@ def test_evaluate_auto_weighted_mean(engine):
     np.testing.assert_allclose(result_nw["model"].to_numpy(), [3.0])
 
 
+def test_weighted_mean_polars_missing_cutoff():
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a", "b", "a", "b"],
+            "cutoff": [1, 1, 2, 2],
+            "ds": [2, 2, 3, 3],
+            "y": [0.0, 0.0, 4.0, 8.0],
+            "model": [1.0, 2.0, 2.0, 6.0],
+        }
+    )
+    weights = pl.DataFrame({"unique_id": ["a", "b"], "weight": [1, 3]})
+    result = evaluate(df, [mape], agg_fn="weighted_mean", weights=weights)
+    scores = result.sort("cutoff")["model"]
+    assert scores.to_list() == [None, 0.3125]
+    assert scores.mean() == 0.3125
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_evaluate_cutoff_weighted_mean(engine):
     df = pd.DataFrame(
