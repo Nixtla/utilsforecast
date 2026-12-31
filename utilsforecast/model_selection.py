@@ -19,6 +19,9 @@ class ParetoFrontier:
     def is_dominated(data: np.ndarray, directions: np.ndarray) -> np.ndarray:
         """Returns a boolean mask of which models are dominated.
 
+        A missing value (NaN) counts as the worst possible score for its metric,
+        so models that are all missing a metric are tied on it.
+
         Args:
             data (np.ndarray): Shape (n, m) — metric values for n models, m metrics.
             directions (np.ndarray): Shape (m,) — 1 for minimization, -1 for maximization.
@@ -26,7 +29,10 @@ class ParetoFrontier:
         Returns:
             np.ndarray: Shape (n,) boolean array — True where a model is dominated.
         """
-        d = data * directions  # (n, m)
+        d = np.asarray(data, dtype=np.float64) * directions  # (n, m)
+        # comparisons with NaN are always False, so a single missing score would
+        # keep a model from being dominated and from dominating any other
+        d = np.where(np.isnan(d), np.inf, d)
         better_or_equal = d[None, :, :] <= d[:, None, :]  # (n, n, m)
         strictly_better = d[None, :, :] < d[:, None, :]  # (n, n, m)
         dominates = better_or_equal.all(axis=2) & strictly_better.any(axis=2)  # (n, n)
@@ -44,6 +50,9 @@ class ParetoFrontier:
         cutoff_col: str = "cutoff",
     ) -> AnyDFType:
         """Returns the non-dominated models (Pareto frontier).
+
+        A missing score counts as the worst possible one for its metric, and a
+        metric that is missing for every model doesn't affect the result.
 
         Args:
             performance_df (AnyDFType): Output from evaluate, aggregated to one
