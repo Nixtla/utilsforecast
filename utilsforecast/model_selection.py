@@ -131,7 +131,22 @@ class ParetoFrontier:
         show_dominated: bool = True,
         title: str = "Pareto Frontier",
     ):
-        """Plots the 2D Pareto frontier."""
+        """Plots the 2D Pareto frontier.
+
+        Args:
+            performance_df (AnyDFType): Output from evaluate, aggregated to one
+                row per metric (e.g. via evaluate(..., agg_fn='mean')), or a
+                dataframe with one row per model and one column per metric.
+            metric_x (str): Metric to show in the x axis.
+            metric_y (str): Metric to show in the y axis.
+            maximize_x (bool): Whether higher values of metric_x are better.
+                Defaults to False.
+            maximize_y (bool): Whether higher values of metric_y are better.
+                Defaults to False.
+            show_dominated (bool): Whether to also plot the dominated models.
+                Defaults to True.
+            title (str): Title of the plot. Defaults to 'Pareto Frontier'.
+        """
         import warnings
 
         try:
@@ -152,6 +167,13 @@ class ParetoFrontier:
             if len(row_x) == 0 or len(row_y) == 0:
                 raise ValueError(
                     f"Metrics {metric_x} or {metric_y} not found in the 'metric' column."
+                )
+            if len(row_x) > 1 or len(row_y) > 1:
+                raise ValueError(
+                    "Expected a single row per metric, but found "
+                    f"{len(row_x)} for {metric_x} and {len(row_y)} for {metric_y}. "
+                    "Please aggregate the scores first, e.g. with "
+                    "`evaluate(..., agg_fn='mean')`."
                 )
 
             models = [
