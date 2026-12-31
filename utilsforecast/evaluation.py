@@ -711,7 +711,8 @@ def evaluate(
     if isinstance(df, pd.DataFrame):
         df = pd.concat(results_per_metric).reset_index(drop=True)
     else:
-        df = pl.concat(results_per_metric, how="diagonal")
+        # float32 inputs give float32 scores for some metrics and float64 for others
+        df = pl.concat(results_per_metric, how="diagonal_relaxed")
 
     id_cols = [c for c in (id_col, cutoff_col) if c in df.columns] + ["metric"]
     model_cols = [c for c in df.columns if c not in id_cols]

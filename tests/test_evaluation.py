@@ -1801,6 +1801,34 @@ def test_quantile_metric_names_rounded(engine):
     ]
 
 
+@pytest.mark.parametrize("agg_fn", [None, "mean"])
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_float32_with_mixed_score_dtypes(engine, agg_fn):
+    """With polars, mae scores are float32 here and coverage scores are float64."""
+    lib = pd if engine == "pandas" else pl
+    values = {
+        "y": [1, 2, 3, 4],
+        "model": [2, 4, 3, 3],
+        "model-lo-80": [0, 3, 2, 3],
+        "model-hi-80": [3, 5, 4, 5],
+    }
+    df = lib.DataFrame(
+        {
+            "unique_id": ["a", "a", "b", "b"],
+            "ds": [1, 2, 1, 2],
+            **{k: np.array(v, dtype=np.float32) for k, v in values.items()},
+        }
+    )
+    result = evaluate(df, metrics=[mae, coverage], level=[80], agg_fn=agg_fn)
+    scores = {}
+    for metric, score in zip(result["metric"], result["model"]):
+        scores.setdefault(metric, []).append(score)
+    if agg_fn is None:
+        assert scores == {"mae": [1.5, 0.5], "coverage_level80": [0.5, 1.0]}
+    else:
+        assert scores == {"mae": [1.0], "coverage_level80": [0.75]}
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("agg_fn", [None, "mean", "weighted_mean"])
 def test_evaluate_output_sorted_and_reset(engine, agg_fn):
