@@ -516,11 +516,14 @@ def sort(df: DataFrame, by: Optional[Union[str, List[str]]] = None) -> DataFrame
 
 
 def _multiply_pl_freq(freq: str, n: Union[int, Series]) -> str:
-    freq_n, freq_offset = re.findall(r"(\d+)(\w+)", freq)[0]
-    freq_n = int(freq_n)
+    # compound intervals have several parts, e.g. "1h30m", and all of them are multiplied
+    # polars only allows a sign at the start, so only the first part keeps the one from n
+    parts = [(int(value), unit) for value, unit in re.findall(r"(\d+)(\D+)", freq)]
+    (freq_n, freq_offset), *rest = parts
     if isinstance(n, int):
-        total_n = freq_n * n
-        out = f"{total_n}{freq_offset}"
+        out = f"{freq_n * n}{freq_offset}"
+        for value, unit in rest:
+            out += f"{value * abs(n)}{unit}"
     else:
         try:
             is_int = n.dtype.is_integer()
@@ -529,6 +532,8 @@ def _multiply_pl_freq(freq: str, n: Union[int, Series]) -> str:
         if not is_int:
             raise ValueError("`n` must be an integer or a polars series of integers.")
         out = (n * freq_n).cast(pl.Utf8) + freq_offset
+        for value, unit in rest:
+            out = out + (n.abs() * value).cast(pl.Utf8) + unit
     return out
 
 
