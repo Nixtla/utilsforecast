@@ -1,9 +1,11 @@
 import datetime
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
 import polars as pl
 import polars.testing
+import pyarrow as pa
 import pytest
 from conftest import assert_raises_with_message
 
@@ -20,9 +22,12 @@ from utilsforecast.validation import (
 def test_dtypes():
     assert _is_int_dtype(pd.Series([1, 2]))
     assert _is_int_dtype(pd.Index([1, 2], dtype="uint8"))
+    assert _is_int_dtype(pd.Series(pd.arrays.SparseArray([1, 2])))
     assert not _is_int_dtype(pd.Series([1.0]))
     assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]))
     assert _is_dt_dtype(pd.to_datetime(["2000-01-01"], utc=True))
+    assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]).tz_localize("America/New_York"))
+    assert not _is_dt_dtype(pd.Series(pd.to_timedelta([1], unit="D")))
 
 
 def test_dtypes_arrow():
@@ -31,6 +36,13 @@ def test_dtypes_arrow():
     assert _is_dt_dtype(pd.to_datetime(["2000-01-01"]).astype("timestamp[ns][pyarrow]"))
     assert _is_int_dtype(pl.Series([1, 2]))
     assert _is_int_dtype(pl.Series([1, 2], dtype=pl.UInt8))
+
+
+def test_dtypes_arrow_tz():
+    times = pd.Series(pd.to_datetime(["2000-01-01"]))
+    for tz in ["America/New_York", "Etc/GMT+1"]:
+        assert _is_dt_dtype(times.astype(f"timestamp[ns, tz={tz}][pyarrow]"))
+    assert not _is_dt_dtype(pd.Series([datetime.time(1)], dtype="time64[ns][pyarrow]"))
 
 
 def test_dtypes_polars():
@@ -174,3 +186,210 @@ def test_validate_freq():
             "D",
         ),
     )
+
+
+def test_ensure_time_dtype_mixed_formats_polars():
+    df = pl.DataFrame({"ds": ["2020-01-01", "01/02/2020"]})
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(df)
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_validate_format_bool_target(constructor):
+    df = constructor({"unique_id": [1], "ds": [1], "y": [True]})
+    with pytest.raises(ValueError, match=r"\('y'\) should have a numeric data type"):
+        validate_format(df)
+
+
+def test_validate_format_arrow_decimal256_target():
+    target = pd.Series([Decimal("1.5")], dtype=pd.ArrowDtype(pa.decimal256(10, 2)))
+    validate_format(pd.DataFrame({"unique_id": [1], "ds": [1], "y": target}))
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float64", "int64"])
+def test_validate_format_sparse_target(dtype):
+    target = pd.Series(pd.arrays.SparseArray([1], dtype=dtype))
+    validate_format(pd.DataFrame({"unique_id": [1], "ds": [1], "y": target}))
+
+
+def test_validate_format_sparse_bool_target():
+    target = pd.Series(pd.arrays.SparseArray([True], dtype="bool"))
+    df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": target})
+    with pytest.raises(ValueError, match=r"\('y'\) should have a numeric data type"):
+        validate_format(df)
+
+
+@pytest.mark.parametrize(
+    "times, freq",
+    [
+        (pd.Series([1, 2]), True),
+        (pl.Series([1, 2]), True),
+        (pl.Series([datetime.datetime(2000, 1, 1)]), "1"),
+    ],
+)
+def test_validate_freq_rejects(times, freq):
+    with pytest.raises(ValueError):
+        validate_freq(times, freq)
+
+
+@pytest.mark.parametrize("freq", ["1mo_saturating", "1d12h", "-1d"])
+def test_validate_freq_polars_accepts(freq):
+    validate_freq(pl.Series([datetime.datetime(2000, 1, 1)]), freq)
+
+
+_PARITY_DATA = {
+    "int": {"unique_id": [1, 1], "ds": [1, 2], "y": [1.0, 2.0]},
+    "dt": {
+        "unique_id": [1, 1],
+        "ds": [datetime.datetime(2000, 1, 1), datetime.datetime(2000, 1, 2)],
+        "y": [1, 2],
+    },
+    "str_ds": {"unique_id": [1, 1], "ds": ["2000-01-01", "2000-01-02"], "y": [1, 2]},
+    "bad_str_ds": {"unique_id": [1, 1], "ds": ["hello", "x"], "y": [1, 2]},
+    "float_ds": {"unique_id": [1, 1], "ds": [1.0, 2.0], "y": [1, 2]},
+    "null_id": {"unique_id": ["a", None], "ds": [1, 2], "y": [1, 2]},
+    "null_ds": {"unique_id": [1, 1], "ds": [1, None], "y": [1, 2]},
+    "str_y": {"unique_id": [1, 1], "ds": [1, 2], "y": ["a", "b"]},
+    "bool_y": {"unique_id": [1, 1], "ds": [1, 2], "y": [True, False]},
+}
+
+
+def _outcome(fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:
+        return type(e)
+    return None
+
+
+@pytest.mark.parametrize(
+    "data, fn",
+    [(k, validate_format) for k in _PARITY_DATA]
+    + [
+        (k, ensure_time_dtype)
+        for k in ["int", "dt", "str_ds", "bad_str_ds", "float_ds"]
+    ],
+)
+def test_backend_parity(data, fn):
+    pd_out = _outcome(fn, pd.DataFrame(_PARITY_DATA[data]))
+    pl_out = _outcome(fn, pl.DataFrame(_PARITY_DATA[data]))
+    assert pd_out == pl_out
+
+
+@pytest.mark.parametrize(
+    "data, freq",
+    [
+        ("int", 1),
+        ("int", "1d"),
+        ("int", True),
+        ("dt", 1),
+        ("dt", "1d"),
+        ("dt", True),
+    ],
+)
+def test_validate_freq_parity(data, freq):
+    df = _PARITY_DATA[data]
+    pd_out = _outcome(validate_freq, pd.Series(df["ds"]), freq)
+    pl_out = _outcome(validate_freq, pl.Series(df["ds"]), freq)
+    assert pd_out == pl_out
+
+
+def test_ensure_time_dtype_mixed_offsets_pandas():
+    # pandas < 3 returns an object column instead of raising
+    ds = ["2020-01-01T00:00:00+01:00", "2020-01-02T00:00:00+02:00"]
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(pd.DataFrame({"ds": ds}))
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_ensure_time_dtype_offset_and_naive(constructor):
+    # polars raises InvalidOperationError
+    ds = ["2020-01-01T00:00:00+01:00", "2020-01-02T00:00:00"]
+    with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+        ensure_time_dtype(constructor({"ds": ds}))
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.DataFrame])
+def test_ensure_time_dtype_unparsable_polars_time(constructor):
+    # pandas parses a one-digit hour; polars raises InvalidOperationError
+    ds = ["2020-01-01 9:00+01:00"]
+    if constructor is pd.DataFrame:
+        out = ensure_time_dtype(constructor({"ds": ds}))["ds"]
+        assert out.iloc[0] == pd.Timestamp("2020-01-01 08:00", tz="UTC")
+    else:
+        with pytest.raises(ValueError, match="Failed to parse 'ds'"):
+            ensure_time_dtype(constructor({"ds": ds}))
+
+
+@pytest.mark.parametrize("missing", [None, np.nan])
+def test_ensure_time_dtype_object_strings_with_nulls(missing):
+    df = pd.DataFrame({"ds": pd.Series(["2020-01-01", missing], dtype=object)})
+    out = ensure_time_dtype(df)["ds"]
+    assert pd.api.types.is_datetime64_dtype(out)
+    assert out.isna().tolist() == [False, True]
+
+
+def test_ensure_time_dtype_object_non_strings():
+    df = pd.DataFrame({"ds": pd.Series(["2020-01-01", 1], dtype=object)})
+    with pytest.raises(ValueError, match="should have valid timestamps"):
+        ensure_time_dtype(df)
+
+
+@pytest.mark.parametrize(
+    "ds, offset",
+    [
+        (["2020-01-01 10:00+01:00", "2020-01-02 10:00+01:00"], 1),
+        (["2020-01-01T10:00:00-05:00", None], -5),
+        (["2020-01-01T10:00:00Z", "2020-01-02T10:00:00Z"], 0),
+        (["20200101T100000Z"], 0),
+        (["2020-01-01T10:00:00+05:30"], 5.5),
+    ],
+)
+def test_ensure_time_dtype_offsets(ds, offset):
+    # pandas keeps a single offset; polars converts to UTC
+    utc = datetime.datetime(2020, 1, 1, 10) - datetime.timedelta(hours=offset)
+    pd_out = ensure_time_dtype(pd.DataFrame({"ds": ds}))["ds"]
+    assert pd_out.iloc[0].hour == 10
+    assert pd_out.iloc[0].utcoffset() == datetime.timedelta(hours=offset)
+    if ds[0] == "20200101T100000Z":
+        return  # polars doesn't infer this format, on main too
+    pl_out = ensure_time_dtype(pl.DataFrame({"ds": ds}))["ds"]
+    assert pl_out.dtype == pl.Datetime("us", "UTC")
+    assert pl_out[0].replace(tzinfo=None) == utc
+
+
+def test_ensure_time_dtype_offsets_across_dst_polars():
+    # polars gives UTC for any offsets, so frames from both sides of a DST change
+    # share a dtype
+    ds = ["2020-03-28 10:00+01:00", "2020-03-30 10:00+02:00"]
+    out = ensure_time_dtype(pl.DataFrame({"ds": ds}))["ds"]
+    assert out.dtype == pl.Datetime("us", "UTC")
+    assert [t.hour for t in out] == [9, 8]
+
+
+@pytest.mark.parametrize(
+    "df",
+    [
+        pd.DataFrame({"ds": [1, 2]}),
+        pd.DataFrame({"ds": pd.to_datetime(["2020-01-01"])}),
+        pd.DataFrame({"ds": pd.to_datetime(["2020-01-01"]).tz_localize("UTC")}),
+        pd.DataFrame(
+            {"ds": pd.Series([datetime.date(2020, 1, 1)], dtype="date32[pyarrow]")}
+        ),
+        pl.DataFrame({"ds": [1, 2]}),
+        pl.DataFrame({"ds": [datetime.datetime(2020, 1, 1)]}),
+        pl.DataFrame({"ds": [datetime.date(2020, 1, 1)]}),
+    ],
+)
+def test_ensure_time_dtype_passthrough(df):
+    assert ensure_time_dtype(df) is df
+
+
+def test_ensure_time_dtype_categorical():
+    # as on main: pandas parses categorical strings, polars rejects them
+    ds = ["2020-01-01", "2020-01-02"]
+    out = ensure_time_dtype(pd.DataFrame({"ds": pd.Categorical(ds)}))["ds"]
+    assert out.tolist() == pd.to_datetime(ds).tolist()
+    df = pl.DataFrame({"ds": pl.Series(ds, dtype=pl.Categorical)})
+    with pytest.raises(ValueError, match="should have valid timestamps"):
+        ensure_time_dtype(df)

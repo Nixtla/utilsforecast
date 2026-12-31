@@ -10,28 +10,38 @@ __all__ = [
 import re
 from typing import Optional, Union
 
+import narwhals.stable.v2 as nw
 import pandas as pd
 
 from .compat import DataFrame, DFType, Series, pl, pl_DataFrame, pl_Series
 
 
+def _nw_series(s: Union[pd.Index, Series]) -> nw.Series:
+    if isinstance(s, pd.Index):
+        # narwhals doesn't wrap pandas Index objects
+        s = pd.Series(s, copy=False)
+    return nw.from_native(s, series_only=True)
+
+
 def _is_int_dtype(s: Union[pd.Index, Series]) -> bool:
     if isinstance(s, (pd.Index, pd.Series)):
-        out = pd.api.types.is_integer_dtype(s.dtype)
-    else:
-        try:
-            out = s.dtype.is_integer()
-        except AttributeError:
-            out = s.is_integer()
-    return out
+        return pd.api.types.is_integer_dtype(s.dtype)
+    return s.dtype.is_integer()
 
 
 def _is_dt_dtype(s: Union[pd.Index, Series]) -> bool:
     if isinstance(s, (pd.Index, pd.Series)):
-        out = pd.api.types.is_datetime64_any_dtype(s.dtype)
-    else:
-        out = s.dtype in (pl.Date, pl.Datetime)
-    return out
+        return pd.api.types.is_datetime64_any_dtype(s.dtype)
+    return s.dtype in (pl.Date, pl.Datetime)
+
+
+def _is_numeric_dtype(s: Series) -> bool:
+    if isinstance(s, pd.Series):
+        # pandas counts booleans as numeric
+        return pd.api.types.is_numeric_dtype(
+            s.dtype
+        ) and not pd.api.types.is_bool_dtype(s.dtype)
+    return s.dtype.is_numeric()
 
 
 def _is_dt_or_int(s: Series) -> bool:
@@ -39,14 +49,15 @@ def _is_dt_or_int(s: Series) -> bool:
 
 
 def _has_nulls(s: Series) -> bool:
-    if isinstance(s, pd.Series):
-        return s.hasnans
-    return s.null_count() > 0
+    return _nw_series(s).null_count() > 0
 
 
 def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
     """Make sure that `time_col` contains timestamps or integers.
-    If it contains strings, try to cast them as timestamps."""
+    If it contains strings, try to cast them as timestamps.
+
+    Polars converts strings with UTC offsets to UTC. To keep a specific time
+    zone, parse the column before calling this."""
     times = df[time_col]
     if _is_dt_or_int(times):
         return df
@@ -54,17 +65,24 @@ def ensure_time_dtype(df: DFType, time_col: str = "ds") -> DFType:
         f"Failed to parse '{time_col}' from string to datetime. "
         "Please make sure that it contains valid timestamps or integers."
     )
-    if isinstance(times, pd.Series) and pd.api.types.is_string_dtype(times):
+    if isinstance(times, pd.Series) and (
+        pd.api.types.is_string_dtype(times)
+        # object columns with strings and nulls
+        or pd.api.types.infer_dtype(times) == "string"
+    ):
         try:
             times = pd.to_datetime(times)
         except ValueError:
+            raise ValueError(parse_err_msg)
+        # pandas 2 returns an object column for mixed offsets instead of raising
+        if not pd.api.types.is_datetime64_any_dtype(times):
             raise ValueError(parse_err_msg)
         df = df.copy(deep=False)
         df[time_col] = times
     elif isinstance(times, pl_Series) and times.dtype == pl.Utf8:
         try:
             times = times.str.to_datetime()
-        except pl.exceptions.ComputeError:
+        except (pl.exceptions.ComputeError, pl.exceptions.InvalidOperationError):
             raise ValueError(parse_err_msg)
         df = df.with_columns(times)
     else:
@@ -119,14 +137,7 @@ def validate_format(
     if target_col is None:
         return None
     target = df[target_col]
-    if isinstance(target, pd.Series):
-        is_numeric = pd.api.types.is_numeric_dtype(target.dtype)
-    else:
-        try:
-            is_numeric = target.dtype.is_numeric()
-        except AttributeError:
-            is_numeric = target.is_numeric()
-    if not is_numeric:
+    if not _is_numeric_dtype(target):
         raise ValueError(
             f"The target column ('{target_col}') should have a numeric data type, got '{target.dtype}')"
         )
@@ -136,7 +147,7 @@ def validate_freq(
     times: Series,
     freq: Union[str, int],
 ) -> None:
-    if _is_int_dtype(times) and not isinstance(freq, int):
+    if _is_int_dtype(times) and (not isinstance(freq, int) or isinstance(freq, bool)):
         raise ValueError(
             "Time column contains integers but the specified frequency is not an integer. "
             "Please provide a valid integer, e.g. `freq=1`"
@@ -146,11 +157,11 @@ def validate_freq(
             "Time column contains timestamps but the specified frequency is an integer. "
             "Please provide a valid pandas or polars offset, e.g. `freq='D'` or `freq='1d'`."
         )
-    # try to catch pandas frequency in polars dataframe
-    if isinstance(times, pl_Series) and isinstance(freq, str):
-        missing_n = re.search(r"\d+", freq) is None
-        uppercase = re.sub(r"\d+", "", freq).isupper()
-        if missing_n or uppercase:
+    # string freqs follow each backend's own grammar (pandas offsets, polars
+    # durations): catch pandas aliases and unitless numbers in polars
+    is_polars = _nw_series(times).implementation.is_polars()
+    if is_polars and isinstance(freq, str):
+        if re.fullmatch(r"-?(\d+[a-z_]+)+", freq) is None:
             raise ValueError(
                 "You must specify a valid polars offset when using polars dataframes. "
                 "You can find the available offsets in "
