@@ -2042,3 +2042,18 @@ def test_factorized_sort_indices_null_fallback(null_col):
         ufp.maybe_compute_sort_indices(df, "unique_id", "ds"),
         np.lexsort((df["ds"].to_numpy(), df["unique_id"].to_numpy())),
     )
+
+
+@pytest.mark.parametrize("ordered", [False, True])
+def test_counts_by_id_arrow_dictionary_ids(ordered):
+    # what the pyarrow backend reads from categorical ids saved to parquet;
+    # the stored dictionary order differs from the value order
+    dtype = pd.ArrowDtype(pa.dictionary(pa.int8(), pa.string(), ordered=ordered))
+    ids = pd.Series(
+        ["b", "c", "a", "c", None, "c"],
+        dtype=pd.CategoricalDtype(["c", "a", "b"], ordered=ordered),
+    ).astype(dtype)
+    res = ufp.counts_by_id(pd.DataFrame({"unique_id": ids}), "unique_id")
+    assert res["unique_id"].dtype == dtype
+    assert res["unique_id"].tolist() == ["a", "b", "c"]
+    assert res["counts"].tolist() == [1, 1, 3]

@@ -120,6 +120,14 @@ def _to_numpy(s: nw.Series) -> np.ndarray:
     return s.to_numpy()
 
 
+def _decode_dictionary(ids):
+    """Cast pyarrow dictionaries to their values, since pyarrow can't sort them."""
+    dtype = getattr(ids.dtype, "pyarrow_dtype", None)
+    if dtype is not None and str(dtype).startswith("dictionary"):
+        return ids.astype(pd.ArrowDtype(dtype.value_type))
+    return ids
+
+
 def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -> bool:
     if len(frame) < 2:
         return True
@@ -135,11 +143,11 @@ def _is_sorted(frame: nw.DataFrame, keys: List[str], time_col: str, name: str) -
         return False
     # the runs follow the backend's sort order, so each group is a single run
     runs = frame.select(keys)[np.flatnonzero(np.append(True, id_changed))]
-    # only ids can be dictionaries here, and pyarrow can't sort those
-    dtype = getattr(runs[keys[-1]].to_native().dtype, "pyarrow_dtype", None)
-    if dtype is not None and str(dtype).startswith("dictionary"):
-        ids = runs[keys[-1]].to_native().astype(pd.ArrowDtype(dtype.value_type))
-        runs = runs.with_columns(nw.from_native(ids, series_only=True))
+    # only ids can be dictionaries here
+    ids = runs[keys[-1]].to_native()
+    decoded = _decode_dictionary(ids)
+    if decoded is not ids:
+        runs = runs.with_columns(nw.from_native(decoded, series_only=True))
     row = "__ufl_row"
     try:
         return runs.with_row_index(row).sort(keys)[row].is_sorted()
