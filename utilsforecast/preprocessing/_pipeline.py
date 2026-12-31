@@ -12,7 +12,7 @@ from ._axes import first_off_anchor, first_skipped, group_max, group_min, make_a
 from ._bounds import check_int_bounds, resolve_bound
 from ._build import expand, k_range, place
 from ._frames import grid_frame, series_codes, time_to_i8
-from ._freq import DAY_NANOS, check_step_fits_unit, parse_freq
+from ._freq import check_step_fits_unit, parse_freq
 
 
 class GridInferenceWarning(UserWarning):
@@ -144,12 +144,8 @@ def build_grid(df, freq, start, end, id_col: str, time_col: str):
             f"freq {freq!r} mixes days with smaller units, which isn't supported on a column with a time zone."
         )
     if unit is not None:
-        check_step_fits_unit(step, unit)
         is_date = isinstance(times, pl_Series) and times.dtype == pl.Date
-        if is_date and step.kind == "fixed" and step.n % DAY_NANOS:
-            raise ValueError(
-                f"freq {freq!r} isn't a whole number of days but the time column has type Date."
-            )
+        check_step_fits_unit(step, unit, freq, is_date)
     frame = nw.from_native(df, eager_only=True)
     if len(frame) == 0:
         return frame, None, None, None

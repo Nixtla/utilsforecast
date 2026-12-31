@@ -23,6 +23,8 @@ from typing import (
 import narwhals.stable.v2 as nw
 from narwhals.stable.v2.typing import IntoDataFrameT
 
+from ..validation import group_keys
+
 P = ParamSpec("P")
 RowFn = Callable[[nw.Expr, Any], nw.Expr]
 
@@ -258,8 +260,7 @@ def _external_stacklevel() -> int:
     return level
 
 
-def _get_group_cols(df: Any, id_col: str, cutoff_col: str) -> list[str]:
-    return [cutoff_col, id_col] if cutoff_col in df.columns else [id_col]
+_get_group_cols = group_keys  # one definition, in validation
 
 
 def _clean(frame, cols: list):
