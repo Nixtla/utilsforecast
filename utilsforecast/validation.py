@@ -30,29 +30,23 @@ def _nw_series(s: Union[pd.Index, Series]) -> nw.Series:
 
 
 def _is_int_dtype(s: Union[pd.Index, Series]) -> bool:
-    return _nw_series(s).dtype.is_integer()
+    if isinstance(s, (pd.Index, pd.Series)):
+        return pd.api.types.is_integer_dtype(s.dtype)
+    return s.dtype.is_integer()
 
 
 def _is_dt_dtype(s: Union[pd.Index, Series]) -> bool:
-    s = _nw_series(s)
-    if isinstance(s.dtype, (nw.Unknown, nw.Time)) and s.implementation.is_pandas():
-        # narwhals maps pandas tz names outside [a-zA-Z/], like 'America/New_York'
-        # or 'Etc/GMT+1', to Unknown, or to Time for pyarrow on narwhals < 2.20
-        return pd.api.types.is_datetime64_any_dtype(s.to_native().dtype)
-    # is_temporal() minus Duration and Time: only points in time qualify
-    return isinstance(s.dtype, (nw.Date, nw.Datetime))
+    if isinstance(s, (pd.Index, pd.Series)):
+        return pd.api.types.is_datetime64_any_dtype(s.dtype)
+    return s.dtype in (pl.Date, pl.Datetime)
 
 
 def _is_numeric_dtype(s: Series) -> bool:
-    s = _nw_series(s)
-    if isinstance(s.dtype, nw.Unknown) and s.implementation.is_pandas():
-        # narwhals maps float16 (< 2.23) and some arrow decimals (>= 2.16) to
-        # Unknown, as well as sparse dtypes, which stay rejected
-        dtype = s.to_native().dtype
-        return pd.api.types.is_numeric_dtype(dtype) and not isinstance(
-            dtype, pd.SparseDtype
-        )
-    # narwhals doesn't count booleans as numeric
+    if isinstance(s, pd.Series):
+        # pandas counts booleans as numeric
+        return pd.api.types.is_numeric_dtype(
+            s.dtype
+        ) and not pd.api.types.is_bool_dtype(s.dtype)
     return s.dtype.is_numeric()
 
 
