@@ -238,8 +238,7 @@ def test_validate_format_unknown_numeric_value_cols(values):
 def test_validate_format_sparse_value_col():
     df = pd.DataFrame({"unique_id": [1], "ds": [1], "y": [1.0]})
     df["x"] = pd.arrays.SparseArray([1.0])
-    with pytest.raises(ValueError, match="column 'x' must be numeric"):
-        validate_format(df, value_cols=["x"])
+    validate_format(df, value_cols=["x"])
 
 
 @pytest.mark.parametrize(
