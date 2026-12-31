@@ -535,7 +535,8 @@ def _multiply_pl_freq(freq: str, n: Union[int, Series]) -> str:
 def _ensure_month_ends(
     times: pl_Series, orig_times: pl_Series, freq: Union[str, int, BaseOffset]
 ) -> pl_Series:
-    if not isinstance(freq, str) or "mo" not in freq:
+    # units that are a whole number of calendar months
+    if not isinstance(freq, str) or not any(u in freq for u in ("mo", "q", "y")):
         return times
     next_days = orig_times.dt.offset_by("1d")
     month_ends = (next_days.dt.month() != orig_times.dt.month()).all()
