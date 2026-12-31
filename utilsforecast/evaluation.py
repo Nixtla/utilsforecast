@@ -7,6 +7,7 @@ import inspect
 import re
 import reprlib
 import warnings
+from collections import Counter
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_origin
 
@@ -111,6 +112,23 @@ def _metric_names(
         else:
             raise ValueError(f"Unknown input_kind: {kind}")
     return out
+
+
+def _resolve_outputs(
+    specs: List[Tuple], level: Optional[List[int]], models: List[str]
+) -> List[List[Tuple[str, Dict[str, Any]]]]:
+    """`_metric_names` of every spec, raising if any name is repeated."""
+    outputs = [
+        _metric_names(name, meta.input_kind, params, level, models)
+        for _, meta, params, name in specs
+    ]
+    counts = Counter(name for spec_outputs in outputs for name, _ in spec_outputs)
+    if repeated := [name for name, n in counts.items() if n > 1]:
+        raise ValueError(
+            f"Metric names must be unique, got repeated: {repeated}. To use the same "
+            "metric with different parameters, wrap each one in a named function."
+        )
+    return outputs
 
 
 def _q_name(q: float) -> str:
@@ -466,6 +484,8 @@ def _distributed_evaluate(
         model_cols = _get_model_cols(df_cols, id_col, time_col, target_col, cutoff_col)
     else:
         model_cols = models
+    # name clashes must raise here, not in the workers
+    _resolve_outputs([_as_loss(m) for m in metrics], level, model_cols)
     models_schema = ",".join(f"{m}:double" for m in model_cols)
     # same key order as the local path: id first, then cutoff
     key_cols = [c for c in (id_col, cutoff_col) if c in group_cols]
@@ -514,7 +534,7 @@ def evaluate(
             `@loss`, plain functions with arguments `df`, `models`, `id_col`,
             `target_col` and optionally `train_df`, or `functools.partial`s
             of them, whose keywords are passed as the loss parameters (e.g.
-            `partial(mase, seasonality=7)`).
+            `partial(mase, seasonality=7)`). Their names must be unique.
         models (list of str, optional): Names of the models to evaluate.
             If `None` will use every column in the dataframe after removing
             id, time and target. Defaults to None.
@@ -601,6 +621,8 @@ def evaluate(
                 f"The following metrics require setting `level`: {requires_level}"
             )
 
+    outputs_per_metric = _resolve_outputs(specs, level, model_cols)
+
     # y_train
     y_train_metrics = list(
         dict.fromkeys(
@@ -658,8 +680,7 @@ def evaluate(
             )
 
     results_per_metric = []
-    for metric, spec in zip(metrics, specs):
-        fn, meta, params, name = spec
+    for (fn, meta, params, _), outputs in zip(specs, outputs_per_metric):
         accepted = inspect.signature(fn).parameters
         cols = dict(
             id_col=id_col,
@@ -668,7 +689,6 @@ def evaluate(
             time_col=time_col,
             train_df=train_df,
         )
-        outputs = _metric_names(name, meta.input_kind, params, level, model_cols)
         for out_name, kwargs in outputs:
             kwargs = {
                 k: v

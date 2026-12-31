@@ -5,6 +5,8 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
+import os
+import sys
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -247,6 +249,17 @@ class _Groups:
         return nw.col(self._name("_n"))
 
 
+def _external_stacklevel() -> int:
+    """`stacklevel` that points a warning at the first frame outside `utilsforecast`."""
+    package = os.path.dirname(os.path.dirname(__file__)) + os.sep
+    frame = sys._getframe(1)  # the function calling `warnings.warn`
+    level = 1
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
+        frame = frame.f_back
+        level += 1
+    return level
+
+
 _get_group_cols = group_keys  # one definition, in validation
 
 
@@ -277,7 +290,7 @@ class ScaleContext:
         df: the forecast frame (narwhals `LazyFrame`, inputs cast to float).
         train_df: `train_df` as a narwhals `LazyFrame`, or `None` if the loss
             takes no `train_df`.
-        id_col: column identifying each serie.
+        id_col: column identifying each series.
         time_col: column with the timestamps, or `None` if the loss takes none.
         target_col: column with the target.
         group_cols: the columns the result is grouped by: `[cutoff_col, id_col]`

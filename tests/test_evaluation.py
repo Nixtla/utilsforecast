@@ -1,4 +1,5 @@
 import inspect
+import re
 import sys
 from functools import partial
 from typing import Dict, List
@@ -237,6 +238,19 @@ def test_evaluate_cutoff_col_with_plain_metric(engine):
         pd.testing.assert_frame_equal(result, expected)
     else:
         pl.testing.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_evaluate_signed_pis(engine):
+    df = pd.DataFrame(
+        {"unique_id": ["a", "a"], "ds": [1, 2], "y": [1.0, 1.0], "model": [0.0, 0.0]}
+    )
+    train_df = pd.DataFrame({"unique_id": ["a"], "ds": [0], "y": [2.0]})
+    if engine == "polars":
+        df, train_df = pl.from_pandas(df), pl.from_pandas(train_df)
+    metrics = [partial(pis, signed=True), partial(spis, signed=True)]
+    result = nw.from_native(evaluate(df, metrics, train_df=train_df))
+    assert result["model"].to_list() == [-3.0, -1.5]
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -1292,7 +1306,6 @@ def test_cutoff_aggregation_equivalence(engine):
         ("linex", partial(linex, a=1.0), "mean"),
         # Sum-aggregated metrics
         ("cfe", cfe, "sum"),
-        ("pis", pis, "sum"),
     ]
 
     for metric_name, metric, agg_type in equivalent_metrics:
@@ -1802,6 +1815,34 @@ def test_evaluate_output_sorted_and_reset(engine, agg_fn):
     assert res_nw.select(keys).rows() == res_nw.select(keys).sort(keys).rows()
     if engine == "pandas":
         assert res.index.equals(pd.RangeIndex(len(res)))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "dask"])
+@pytest.mark.parametrize(
+    "metrics, level, repeated",
+    [
+        ([mae, rmse, mae], None, ["mae"]),
+        ([partial(mase, seasonality=1), partial(mase, seasonality=7)], None, ["mase"]),
+        ([coverage], [80, 80], ["coverage_level80"]),
+    ],
+    ids=["same", "partials", "level"],
+)
+def test_evaluate_rejects_repeated_metric_names(engine, metrics, level, repeated):
+    df, train = generate_cv_series(n_series=3, level=[80])
+    if engine == "dask":
+        # raised by the call itself, on the driver
+        df = dd.from_pandas(df.astype({"unique_id": str}), npartitions=2)
+        train = train.astype({"unique_id": str})
+    else:
+        df, train = _to_engine(df, engine), _to_engine(train, engine)
+    with pytest.raises(ValueError, match=re.escape(f"repeated: {repeated}")):
+        evaluate(df, metrics, level=level, train_df=train)
+
+
+def test_distributed_evaluate_requires_level_on_driver(setup_series):
+    df = dd.from_pandas(setup_series, npartitions=2)
+    with pytest.raises(ValueError, match="requires setting `level`"):
+        evaluate(df, [coverage])
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

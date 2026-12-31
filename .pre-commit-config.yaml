@@ -5,11 +5,14 @@ repos:
     rev: v0.15.18
     hooks:
       - id: ruff-check
+        args: [--fix]
+        files: ^(utilsforecast|tests)/
       - id: ruff-format
+        files: ^(utilsforecast|tests)/
 
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v1.8.0
     hooks:
       - id: mypy
         args: [--ignore-missing-imports]
-        files: utilsforecast
+        files: ^utilsforecast/

@@ -19,6 +19,7 @@ def test_append_one():
         np.array([0, 3, 7]),
     )
 
+
 # 2d
 def test_append_one_2d():
     data = np.arange(5).reshape(-1, 1)
@@ -31,6 +32,7 @@ def test_append_one_2d():
         np.array([0, 3, 7]),
     )
 
+
 # test append several
 def test_append_several():
     data = np.arange(5)
@@ -38,12 +40,15 @@ def test_append_several():
     new_sizes = np.array([0, 2, 1])
     new_values = np.array([6, 7, 5])
     new_groups = np.array([False, True, False])
-    new_data, new_indptr = _append_several(data, indptr, new_sizes, new_values, new_groups)
+    new_data, new_indptr = _append_several(
+        data, indptr, new_sizes, new_values, new_groups
+    )
     np.testing.assert_equal(new_data, np.array([0, 1, 6, 7, 2, 3, 4, 5]))
     np.testing.assert_equal(
         new_indptr,
         np.array([0, 2, 4, 8]),
     )
+
 
 # 2d
 def test_append_several_2d():
@@ -52,7 +57,9 @@ def test_append_several_2d():
     new_sizes = np.array([0, 2, 1])
     new_values = np.array([6, 7, 5]).reshape(-1, 1)
     new_groups = np.array([False, True, False])
-    new_data, new_indptr = _append_several(data, indptr, new_sizes, new_values, new_groups)
+    new_data, new_indptr = _append_several(
+        data, indptr, new_sizes, new_values, new_groups
+    )
     np.testing.assert_equal(new_data, np.array([0, 1, 6, 7, 2, 3, 4, 5]).reshape(-1, 1))
     np.testing.assert_equal(
         new_indptr,
@@ -82,6 +89,7 @@ def test_grouped_array():
         ),
     )
     np.testing.assert_equal(last2_indptr, np.array([0, 2, 4]))
+
 
 # 1d
 def test_grouped_array_1d():
@@ -131,7 +139,9 @@ def test_grouped_array_1d():
     np.testing.assert_allclose(subset1d[0].data, ga2_1d[0].data)
     np.testing.assert_allclose(subset1d[1].data, ga2_1d[2].data)
     # try to append new values that don't match the number of groups
-    assert_raises_with_message(lambda: ga.append(np.array([1.0, 2.0, 3.0])), "new must have 2 rows")
+    assert_raises_with_message(
+        lambda: ga.append(np.array([1.0, 2.0, 3.0])), "new must have 2 rows"
+    )
     # build from df
     series_pd = generate_series(10, static_as_categorical=False, engine="pandas")
     ga_pd = GroupedArray.from_sorted_df(series_pd, "unique_id", "ds", "y")
