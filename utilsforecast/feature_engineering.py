@@ -77,7 +77,7 @@ def _assign_slices(
 ) -> Tuple[np.ndarray, np.ndarray]:
     max_samples, n_feats = feats.shape
     vals = np.empty((sizes.sum(), n_feats), dtype=np.float32)
-    future_vals = np.empty((h * sizes.size, n_feats))
+    future_vals = np.empty((h * sizes.size, n_feats), dtype=np.float32)
     start = 0
     for i, size in enumerate(sizes):
         vals[start : start + size, :] = feats[max_samples - size - h : max_samples - h]
