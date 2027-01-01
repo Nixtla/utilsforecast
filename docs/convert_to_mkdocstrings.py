@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import logging
 import re
 from typing import Any, Dict, Optional
@@ -8,6 +9,24 @@ import yaml
 from griffe2md import ConfigDict, render_object_docs
 
 logging.getLogger("griffe").setLevel(logging.ERROR)
+
+
+# how griffe2md renders References, Notes and other admonition sections
+DETAILS_PAT = re.compile(
+    r'<details class="[^"]*" open markdown="1">\s*<summary>(.*?)</summary>(.*?)</details>',
+    re.DOTALL,
+)
+
+
+def details_to_markdown(text: str) -> str:
+    """Mintlify drops `<details markdown="1">` blocks, so write them as plain Markdown."""
+
+    def plain(match: re.Match) -> str:
+        # a blank line before each `[n]` label keeps one reference per line
+        body = re.sub(r"\n+(?=\[\d+\] )", "\n\n", match[2].strip())
+        return f"**{match[1]}:**\n\n{body}"
+
+    return DETAILS_PAT.sub(plain, text)
 
 
 class MkDocstringsParser:
@@ -68,13 +87,13 @@ class MkDocstringsParser:
                     actual_module = importlib.import_module(module_name)
                     actual_func = getattr(actual_module, func_name)
 
-                    # If the actual function has a docstring but griffe obj doesn't, use it
-                    if actual_func.__doc__ and (
-                        not obj.docstring or not obj.docstring.value
-                    ):
+                    # The runtime docstring has what decorators append to it
+                    if actual_func.__doc__:
                         from griffe import Docstring
 
-                        obj.docstring = Docstring(actual_func.__doc__, lineno=1)
+                        obj.docstring = Docstring(
+                            inspect.getdoc(actual_func), lineno=1, parent=obj
+                        )
                 except:
                     pass  # Fall back to griffe's detection
 
@@ -117,7 +136,7 @@ class MkDocstringsParser:
 
             markdown_docs = markdown_docs.replace(f"### `{to_replace}.", "### `")
 
-            return markdown_docs
+            return details_to_markdown(markdown_docs)
 
         except Exception as e:
             return f"<!-- Error generating docs for {module_path}: {str(e)} -->"

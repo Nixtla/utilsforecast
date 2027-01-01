@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import functools
 import inspect
-import os
-import sys
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, NamedTuple, Optional, ParamSpec, Union
@@ -20,6 +18,7 @@ from ..losses._spec import (
     ScaleContext,
     _aggregate,
     _clean,
+    _external_stacklevel,
     _Groups,
     _outputs,
 )
@@ -35,7 +34,7 @@ class Pair(NamedTuple):
     """What `rows` receives: a forecast and the one it revises, same id and date.
 
     Args:
-        previous: the older forecast, from the serie's previous cutoff: a column
+        previous: the older forecast, from the series' previous cutoff: a column
             expression (point, quantile) or a list of them (quantiles).
         current: the newer forecast, shaped like `previous`.
         y: the target, or `None` unless the metric is declared with
@@ -320,19 +319,19 @@ def _pair_consecutive(
     time_col: str,
     cutoff_col: str,
 ) -> tuple[Any, Any]:
-    """Pair each forecast with the one from the serie's previous cutoff, same date.
+    """Pair each forecast with the one from the series' previous cutoff, same date.
 
     Returns `(pairs, origins)`. `pairs` holds `id_col`, `time_col`, `cutoff_col`
     (the newer cutoff), `_ORIGIN_PREV` (the older one), each prediction column `c`
     (newer forecast), `_PREV + c` (older forecast) and the target. `origins` has
     one row per `(id, cutoff)` with its previous cutoff, for every cutoff but the
-    first of each serie.
+    first of each series.
 
     Raises when no date is forecast from two consecutive cutoffs and warns about
     uneven cutoffs; both are skipped on a lazy frame, as they would need to read
     the data.
     """
-    if cutoff_col not in frame.columns:
+    if cutoff_col not in frame.collect_schema():
         raise ValueError(
             "Forecast stability metrics compare forecasts across cutoffs, but `df` "
             f"has no '{cutoff_col}' column. Pass cross-validation output."
@@ -376,10 +375,10 @@ def _warn_uneven_cutoffs(
 ) -> None:
     """Warn about series with a pair spanning more steps than the usual one in `df`.
 
-    A step is the number of forecast periods between consecutive cutoffs of a serie.
+    A step is the number of forecast periods between consecutive cutoffs of a series.
     The usual step is the most common one (the smallest on ties), so a window that
     lost a row is not mistaken for the spacing. A single gap in a run where every
-    serie shares it cannot be detected.
+    series shares it cannot be detected.
     """
     steps = (
         origins.join(
@@ -406,14 +405,3 @@ def _warn_uneven_cutoffs(
             UserWarning,
             stacklevel=_external_stacklevel(),
         )
-
-
-def _external_stacklevel() -> int:
-    """`stacklevel` that points a warning at the first frame outside `utilsforecast`."""
-    package = os.path.dirname(os.path.dirname(__file__)) + os.sep
-    frame = sys._getframe(1)  # the function calling `warnings.warn`
-    level = 1
-    while frame.f_back is not None and frame.f_code.co_filename.startswith(package):
-        frame = frame.f_back
-        level += 1
-    return level

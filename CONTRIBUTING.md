@@ -22,6 +22,10 @@ Bug fixes and features are added through pull requests (PRs).
 
 ## PR submission guidelines
 
+- Title your PR as a [conventional commit](https://www.conventionalcommits.org/),
+  e.g. `fix(losses): handle empty series`, using `feat`, `fix`, `docs`, `style`,
+  `refactor`, `perf`, `test`, `build`, `ci`, `chore` or `revert`. Add `!` before
+  the colon for breaking changes. The release notes are sorted by these titles.
 - Keep each PR focused. While it's more convenient, do not combine several
   unrelated fixes together. Create as many branches as needing to keep each PR
   focused.
@@ -105,6 +109,13 @@ If you're working on the local interface you can just use
 
 ```sh
 uv run pytest
+```
+
+If your change touches pandas, polars or narwhals calls, also test it on the minimum versions we support. CI runs the full suite on them.
+
+```sh
+make devenv-min  # once, and again when pyproject.toml or uv.lock change
+make test-min TESTS=tests/test_losses.py  # leave out TESTS to run everything
 ```
 
 ## Do you want to contribute to the documentation?
