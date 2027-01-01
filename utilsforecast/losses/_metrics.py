@@ -55,6 +55,8 @@ def _eager(df: Any) -> Optional[nw.DataFrame]:
 
 
 def _pinball(target: nw.Expr, pred: nw.Expr, q: float) -> nw.Expr:
+    if not 0 <= q <= 1:
+        raise ValueError(f"Expected a quantile probability in [0, 1], got {q!r}.")
     error = target - pred
     return nw.max_horizontal((q * error).alias("a"), ((q - 1) * error).alias("b"))
 
@@ -772,7 +774,7 @@ def quantile_loss(
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to str): Mapping from model name to the model predictions for the specified quantile.
-        q (float, optional): Quantile for the predictions' comparison. Defaults to 0.5.
+        q (float, optional): Quantile probability in [0, 1]. Defaults to 0.5.
         id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
@@ -824,7 +826,7 @@ def scaled_quantile_loss(
         seasonality (int): Main frequency of the time series;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
-        q (float, optional): Quantile for the predictions' comparison. Defaults to 0.5.
+        q (float, optional): Quantile probability in [0, 1]. Defaults to 0.5.
         id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
@@ -889,7 +891,7 @@ def mqloss(
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
-        quantiles (numpy array): Quantiles to compare against.
+        quantiles (numpy array): Quantile probabilities in [0, 1], in prediction column order.
         id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
@@ -951,7 +953,7 @@ def scaled_mqloss(
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
-        quantiles (numpy array): Quantiles to compare against.
+        quantiles (numpy array): Quantile probabilities in [0, 1], in prediction column order.
         seasonality (int): Main frequency of the time series;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
@@ -1133,7 +1135,7 @@ def scaled_crps(
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
-        quantiles (numpy array): Quantiles to compare against.
+        quantiles (numpy array): Quantile probabilities in [0, 1], in prediction column order.
         id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
