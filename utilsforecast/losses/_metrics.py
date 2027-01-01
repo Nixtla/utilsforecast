@@ -1262,9 +1262,18 @@ def tweedie_deviance(
             return 2 * (
                 nw.when(y > 0).then(y * (y / pred).log()).otherwise(0.0) - y + pred
             )
+        if power == 1.5:
+            # Rationalize sqrt(y) - sqrt(pred) to avoid cancellation near a perfect fit.
+            root = pred**0.5
+            diff = (y - pred) / (y**0.5 + root)
+            return 4 * (diff / root) * diff
         if power == 2:
             ratio = y / pred
             return 2 * (ratio - ratio.log() - 1)
+        if power == 3:
+            # Inverse Gaussian: (y - pred)^2 / (y * pred^2).
+            relative_error = (y - pred) / pred
+            return relative_error * (relative_error / y)
         # every term of the unit deviance carries the factor of 2
         return 2 * (
             y ** (2 - power) / ((1 - power) * (2 - power))
