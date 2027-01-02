@@ -61,8 +61,6 @@ def get_plotting_combinations():
     )
 
 
-
-
 @pytest.fixture
 def set_paths():
     ROOT_DIR = Path(__file__).resolve().parent.parent

@@ -1,6 +1,7 @@
 # ruff: noqa: ARG001
 """Loss functions for model evaluation."""
 
+import warnings
 from typing import Any, Callable, Dict, List, Optional
 
 import narwhals.stable.v2 as nw
@@ -10,6 +11,9 @@ from narwhals.stable.v2.typing import IntoDataFrameT
 from ._spec import (
     ScaleContext,
     Spec,
+    _clean,
+    _external_stacklevel,
+    _get_group_cols,
     in_sample_mean,
     loss,
     safe_div,
@@ -27,13 +31,13 @@ def _base_docstring(*args, **kwargs) -> Callable:
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actual values and predictions.
-        models (list of str): Columns that identify the models predictions.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        models (list of str): Columns that identify the models' predictions.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
     """
 
     def docstring_decorator(f: Callable):
@@ -63,6 +67,58 @@ def _squared_error(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
     return (y - pred) ** 2
 
 
+def _cumulative_error(df: Any, id_col: str, cutoff_col: str, time_col: str) -> Callable:
+    """Row of the running sum of `pred - y` over each group, in time order.
+
+    A non-finite error is missing: it must not poison the later periods.
+    """
+    over = _get_group_cols(nw.from_native(df), id_col, cutoff_col)
+
+    def row(y: nw.Expr, pred: nw.Expr) -> nw.Expr:
+        error = pred - y
+        finite = nw.when(error.is_finite()).then(error)
+        return finite.cum_sum().over(*over, order_by=time_col)
+
+    return row
+
+
+def _warn_left_out(
+    name: str,
+    df: Any,
+    models: List[str],
+    id_col: str,
+    target_col: str,
+    cutoff_col: str,
+) -> None:
+    """Warn about models scored on only part of the periods of some series."""
+    frame = _eager(df)
+    if frame is None:
+        return
+    y_ok = nw.col(target_col).is_finite()
+    ok = _clean(frame, [target_col, *models]).with_columns(
+        (y_ok & nw.col(m).is_finite()).fill_null(False).alias(m) for m in models
+    )
+    gaps = [m for m in models if not ok[m].all()]
+    if not gaps:
+        return
+    # a series with no valid period scores null, which already shows that it's
+    # missing, so it isn't reported here
+    counts = ok.group_by(_get_group_cols(ok, id_col, cutoff_col)).agg(
+        nw.len().alias("__ufl_rows"), nw.col(*gaps).sum()
+    )
+    affected = [
+        m for m in gaps if ((counts[m] > 0) & (counts[m] < counts["__ufl_rows"])).any()
+    ]
+    if affected:
+        warnings.warn(
+            f"`{name}`: missing or infinite target or forecast values for model(s) "
+            f"{affected}. The score covers only the remaining periods and can be "
+            "higher or lower than the full one.",
+            UserWarning,
+            stacklevel=_external_stacklevel(),
+        )
+
+
 def _scaled(zero_division: Optional[float]) -> Callable:
     """`combine` that divides the single component by the scale."""
     return lambda g: safe_div(g["value"], g.scale, zero_division)
@@ -79,13 +135,18 @@ def mae(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Mean Absolute Error (MAE)
+    r"""Mean Absolute Error (MAE)
 
     MAE measures the relative prediction
     accuracy of a forecasting method by calculating the
     deviation of the prediction and the true
-    value at a given time and averages these devations
-    over the length of the series."""
+    value at a given time and averages these deviations
+    over the length of the series.
+
+    ```math
+    \mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|
+    ```
+    """
     return Spec(rows=_abs_error)
 
 
@@ -100,13 +161,18 @@ def mse(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Mean Squared Error (MSE)
+    r"""Mean Squared Error (MSE)
 
     MSE measures the relative prediction
     accuracy of a forecasting method by calculating the
     squared deviation of the prediction and the true
-    value at a given time, and averages these devations
-    over the length of the series."""
+    value at a given time, and averages these deviations
+    over the length of the series.
+
+    ```math
+    \mathrm{MSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}
+    ```
+    """
     return Spec(rows=_squared_error)
 
 
@@ -121,16 +187,21 @@ def rmse(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Root Mean Squared Error (RMSE)
+    r"""Root Mean Squared Error (RMSE)
 
     RMSE measures the relative prediction
     accuracy of a forecasting method by calculating the squared deviation
     of the prediction and the observed value at a given time and
-    averages these devations over the length of the series.
+    averages these deviations over the length of the series.
     Finally the RMSE will be in the same scale
     as the original time series so its comparison with other
     series is possible only if they share a common scale.
-    RMSE has a direct connection to the L2 norm."""
+    RMSE has a direct connection to the L2 norm.
+
+    ```math
+    \mathrm{RMSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sqrt{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^{2}}
+    ```
+    """
     return Spec(rows=_squared_error, combine=lambda g: g["value"].sqrt())
 
 
@@ -145,9 +216,14 @@ def bias(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Forecast estimator bias.
+    r"""Forecast estimator bias.
 
-    Defined as prediction - actual"""
+    Mean signed error. Positive values mean over-forecast, negative ones under-forecast.
+
+    ```math
+    \mathrm{Bias}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - y_{\tau})
+    ```
+    """
     return Spec(rows=lambda y, pred: pred - y)
 
 
@@ -162,32 +238,83 @@ def cfe(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """
+    r"""
     Cumulative Forecast Error (CFE)
 
-    Total signed forecast error per series. Positive values mean under forecast; negative mean over forecast.
+    Sum of the signed forecast errors of each series. A positive total means the series
+    was over-forecast, a negative one that it was under-forecast.
+
+    ```math
+    \mathrm{CFE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sum^{t+H}_{\tau=t+1} (\hat{y}_{\tau} - y_{\tau})
+    ```
     """
     return Spec(rows=lambda y, pred: pred - y, agg="sum")
 
 
 @loss.point()
-@_base_docstring
 def pis(
     df: IntoDataFrameT,
     models: List[str],
     id_col: str = "unique_id",
     target_col: str = "y",
     cutoff_col: str = "cutoff",
+    time_col: str = "ds",
     *,
     skipna: bool = True,
+    signed: bool = False,
 ) -> Spec:
-    """
-    Compute the raw Absolute Periods In Stock (PIS) for one or multiple models.
+    r"""Absolute Periods In Stock (PIS)
 
-    The PIS metric sums the absolute forecast errors per series without any scaling,
-    yielding a scale-dependent measure of bias.
+    Accumulates the forecast error over time, as the stock left over (or missing) if
+    the forecasts had been ordered, and sums it over the horizon:
+
+    ```math
+    \mathrm{|PIS|}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|
+    ```
+
+    With `signed=True` it returns PIS (eq. 8 of [1]),
+    $\mathrm{PIS} = -\sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j})$: positive
+    values imply that stock is left over (over-forecast), negative ones refer to
+    stock-outs (under-forecast). By default it is the absolute value, a
+    scale-dependent measure of the size of the bias. An early error counts for every
+    later period, and errors that cancel out only count until they do.
+
+    With `skipna=True` a period whose target or prediction is null, NaN or infinite
+    is left out: its error isn't accumulated and its stock isn't counted. The score
+    covers only the remaining periods and can be higher or lower than the full one.
+    A `UserWarning` is emitted (not for lazy frames, which aren't collected to
+    check). Rows absent from `df` can't be detected, since the
+    frequency is unknown.
+
+    Args:
+        df (pandas or polars DataFrame): Input dataframe with id, times, actual values and predictions.
+        models (list of str): Columns that identify the models' predictions.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
+        target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+        time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+        signed (bool, optional): Return the signed PIS instead of its absolute value. Defaults to False.
+
+    Returns:
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
+
+    References:
+        [1] Petropoulos & Kourentzes (2015), "Forecast combinations for intermittent
+        demand", eq. 8. https://doi.org/10.1057/jors.2014.62
+
+        [2] Wallstrom & Segerstedt (2010), "Evaluation of forecasting error measurements
+        and techniques for intermittent demand", International Journal of Production
+        Economics 128(2), 625-636.
     """
-    return Spec(rows=_abs_error, agg="sum")
+    if not isinstance(signed, bool):
+        raise TypeError(f"signed must be a bool, got {signed!r}")
+    if skipna:
+        _warn_left_out("pis", df, models, id_col, target_col, cutoff_col)
+    return Spec(
+        rows=_cumulative_error(df, id_col, cutoff_col, time_col),
+        agg="sum",
+        combine=lambda g: g["value"] if signed else g["value"].abs(),
+    )
 
 
 @loss.point(needs_train=True)
@@ -202,29 +329,61 @@ def spis(
     *,
     skipna: bool = True,
     zero_division: Optional[float] = None,
+    signed: bool = False,
 ) -> Spec:
-    """
-    Compute the scaled Absolute Periods In Stock (sAPIS) for one or multiple models.
+    r"""Scaled Absolute Periods In Stock (sAPIS)
 
-    The sPIS metric scales the sum of absolute forecast errors by the mean in-sample demand,
-    yielding a scale-independent bias measure that can be aggregated across series.
+    `pis` divided by the mean in-sample demand, yielding a scale-independent measure
+    of the size of the bias that can be aggregated across series (eq. 10 of [1]):
+
+    ```math
+    \mathrm{sAPIS}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\left| \sum^{H}_{h=1} \sum^{h}_{j=1} (y_{t+j} - \hat{y}_{t+j}) \right|}{\bar{y}}
+    ```
+
+    where $\bar{y}=\frac{1}{t}\sum^{t}_{\tau=1} y_{\tau}$ is the mean in-sample (training) demand,
+    taken over `train_df` up to the cutoff (all of `train_df` when `df` has no cutoff
+    column). When both have a cutoff column, each cutoff uses its own `train_df` rows
+    as given.
+
+    With `signed=True` it returns $\mathrm{sPIS} = \mathrm{PIS} / \bar{y}$ (eq. 9),
+    keeping the sign of $\mathrm{PIS}$: positive when stock is left over
+    (over-forecast) and negative for stock-outs (under-forecast).
+
+    With `skipna=True` a period whose target or prediction is null, NaN or infinite
+    is left out: its error isn't accumulated and its stock isn't counted. The score
+    covers only the remaining periods and can be higher or lower than the full one.
+    A `UserWarning` is emitted (not for lazy frames, which aren't collected to
+    check). Rows absent from `df` can't be detected, since the
+    frequency is unknown.
 
     Args:
-        df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
+        models (list of str): Columns that identify the models' predictions.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
+        time_col (str, optional): Column that identifies each timestep. Defaults to 'ds'.
+        signed (bool, optional): Return the signed sPIS instead of sAPIS. Defaults to False.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
+
+    References:
+        [1] Petropoulos & Kourentzes (2015), "Forecast combinations for intermittent
+        demand", eq. 9-10. https://doi.org/10.1057/jors.2014.62
     """
+    if not isinstance(signed, bool):
+        raise TypeError(f"signed must be a bool, got {signed!r}")
+    if skipna:
+        _warn_left_out("spis", df, models, id_col, target_col, cutoff_col)
     return Spec(
-        rows=_abs_error,
+        rows=_cumulative_error(df, id_col, cutoff_col, time_col),
         agg="sum",
         scale=in_sample_mean(),
-        combine=_scaled(zero_division),
+        combine=lambda g: safe_div(
+            g["value"] if signed else g["value"].abs(), g.scale, zero_division
+        ),
     )
 
 
@@ -240,14 +399,23 @@ def mape(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Mean Absolute Percentage Error (MAPE)
+    r"""Mean Absolute Percentage Error (MAPE)
 
     MAPE measures the relative prediction
     accuracy of a forecasting method by calculating the percentual deviation
     of the prediction and the observed value at a given time and
-    averages these devations over the length of the series.
+    averages these deviations over the length of the series.
     The closer to zero an observed value is, the higher penalty MAPE loss
-    assigns to the corresponding error."""
+    assigns to the corresponding error.
+
+    ```math
+    \mathrm{MAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|}
+    ```
+
+    A period with $y_{\tau} = 0$ takes the value of `zero_division`. By default it has
+    none: with `skipna=True` it is left out of the mean, with `skipna=False` the score
+    is null.
+    """
     return Spec(rows=lambda y, pred: safe_div((y - pred).abs(), y.abs(), zero_division))
 
 
@@ -263,16 +431,21 @@ def smape(
     skipna: bool = True,
     zero_division: Optional[float] = 0.0,  # 0/0: prediction equals target
 ) -> Spec:
-    """Symmetric Mean Absolute Percentage Error (SMAPE)
+    r"""Symmetric Mean Absolute Percentage Error (SMAPE)
 
     SMAPE measures the relative prediction
     accuracy of a forecasting method by calculating the relative deviation
     of the prediction and the observed value scaled by the sum of the
     absolute values for the prediction and observed value at a
-    given time, then averages these devations over the length
+    given time, then averages these deviations over the length
     of the series. This allows the SMAPE to have bounds between
-    0% and 100% which is desirable compared to normal MAPE that
-    may be undetermined when the target is zero."""
+    0 and 1, which is desirable compared to normal MAPE that
+    may be undetermined when the target is zero.
+
+    ```math
+    \mathrm{SMAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{|y_{\tau}|+|\hat{y}_{\tau}|}
+    ```
+    """
     return Spec(
         rows=lambda y, pred: safe_div(
             (pred - y).abs(), pred.abs() + y.abs(), zero_division
@@ -294,27 +467,35 @@ def mase(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Mean Absolute Scaled Error (MASE)
+    r"""Mean Absolute Scaled Error (MASE)
 
     MASE measures the relative prediction
-    accuracy of a forecasting method by comparinng the mean absolute errors
+    accuracy of a forecasting method by comparing the mean absolute errors
     of the prediction and the observed value against the mean
     absolute errors of the seasonal naive model.
     The MASE partially composed the Overall Weighted Average (OWA),
     used in the M4 Competition.
 
+    ```math
+    \mathrm{MASE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
+    ```
+
+    where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+    the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         seasonality (int): Main frequency of the time series;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://robjhyndman.com/papers/mase.pdf
@@ -355,22 +536,28 @@ def rmae(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Relative Mean Absolute Error (RMAE)
+    r"""Relative Mean Absolute Error (RMAE)
 
-    Calculates the RAME between two sets of forecasts (from two different forecasting methods).
+    Calculates the RMAE between two sets of forecasts (from two different forecasting methods).
     A number smaller than one implies that the forecast in the
     numerator is better than the forecast in the denominator.
 
+    ```math
+    \mathrm{RMAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} \frac{|y_{\tau}-\hat{y}_{\tau}|}{\mathrm{MAE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{base}_{\tau})}
+    ```
+
+    where $\mathbf{\hat{y}}^{base}_{\tau}$ are the forecasts of the `baseline` column.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         baseline (str): Column that identifies the baseline model predictions.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
     """
     frame = _eager(df)
     if frame is not None:
@@ -406,13 +593,18 @@ def nd(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Normalized Deviation (ND)
+    r"""Normalized Deviation (ND)
 
     ND measures the relative prediction
     accuracy of a forecasting method by calculating the
     sum of the absolute deviation of the prediction and the true
     value at a given time and dividing it by the sum of the absolute
-    value of the ground truth."""
+    value of the ground truth.
+
+    ```math
+    \mathrm{ND}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
+    ```
+    """
     return _sum_ratio(zero_division)
 
 
@@ -428,9 +620,11 @@ def wape(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Weighted Absolute Percentage Error (WAPE)
+    r"""Weighted Absolute Percentage Error (WAPE)
 
-    WAPE = sum(|y - ŷ|) / sum(|y|)
+    ```math
+    \mathrm{WAPE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\sum^{t+H}_{\tau=t+1} |y_{\tau} - \hat{y}_{\tau}|}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
+    ```
 
     Unlike MAPE, which averages per-point percentage errors, WAPE normalizes
     the total absolute error by the total absolute value of the actuals. This
@@ -457,25 +651,33 @@ def msse(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Mean Squared Scaled Error (MSSE)
+    r"""Mean Squared Scaled Error (MSSE)
 
     MSSE measures the relative prediction
-    accuracy of a forecasting method by comparinng the mean squared errors
+    accuracy of a forecasting method by comparing the mean squared errors
     of the prediction and the observed value against the mean
     squared errors of the seasonal naive model.
 
+    ```math
+    \mathrm{MSSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^2}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} (y_{\tau} - y_{\tau-m})^2}
+    ```
+
+    where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+    the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         seasonality (int): Main frequency of the time series;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://otexts.com/fpp3/accuracy.html
@@ -501,25 +703,33 @@ def rmsse(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Root Mean Squared Scaled Error (RMSSE)
+    r"""Root Mean Squared Scaled Error (RMSSE)
 
-    MSSE measures the relative prediction
-    accuracy of a forecasting method by comparinng the mean squared errors
+    RMSSE, the square root of `msse`, measures the relative prediction
+    accuracy of a forecasting method by comparing the mean squared errors
     of the prediction and the observed value against the mean
     squared errors of the seasonal naive model.
 
+    ```math
+    \mathrm{RMSSE}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \sqrt{\frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} (y_{\tau} - \hat{y}_{\tau})^2}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} (y_{\tau} - y_{\tau-m})^2}}
+    ```
+
+    where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+    the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         seasonality (int): Main frequency of the time series;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://otexts.com/fpp3/accuracy.html
@@ -543,23 +753,32 @@ def quantile_loss(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Quantile Loss (QL)
+    r"""Quantile Loss (QL)
 
     QL measures the deviation of a quantile forecast.
     By weighting the absolute deviation in a non symmetric way, the
     loss pays more attention to under or over estimation.
     A common value for q is 0.5 for the deviation from the median.
 
+    ```math
+    \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q)}_{\tau}) =
+    \frac{1}{H} \sum^{t+H}_{\tau=t+1}
+    \Big( (1-q)\,( \hat{y}^{(q)}_{\tau} - y_{\tau} )_{+}
+    + q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+} \Big)
+    ```
+
+    where $(x)_{+} = \max(x, 0)$.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to str): Mapping from model name to the model predictions for the specified quantile.
         q (float, optional): Quantile for the predictions' comparison. Defaults to 0.5.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
     """
     return Spec(rows=lambda y, pred: _pinball(y, pred, q))
 
@@ -579,7 +798,7 @@ def scaled_quantile_loss(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Scaled Quantile Loss (SQL)
+    r"""Scaled Quantile Loss (SQL)
 
     SQL measures the deviation of a quantile forecast scaled by
     the mean absolute errors of the seasonal naive model.
@@ -589,6 +808,16 @@ def scaled_quantile_loss(
     This was the official measure used in the M5 Uncertainty competition
     with seasonality = 1.
 
+    ```math
+    \mathrm{SQL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q)}_{\tau}) =
+    \frac{\frac{1}{H} \sum^{t+H}_{\tau=t+1} \Big( (1-q)\,( \hat{y}^{(q)}_{\tau} - y_{\tau} )_{+} + q\,( y_{\tau} - \hat{y}^{(q)}_{\tau} )_{+} \Big)}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
+    ```
+
+    where $m$ is `seasonality` and the denominator is computed on `train_df` up to
+    the cutoff $t$ (all of `train_df` when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+    $(x)_{+} = \max(x, 0)$.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to str): Mapping from model name to the model predictions for the specified quantile.
@@ -596,12 +825,12 @@ def scaled_quantile_loss(
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
         q (float, optional): Quantile for the predictions' comparison. Defaults to 0.5.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://www.sciencedirect.com/science/article/pii/S0169207021001722
@@ -636,29 +865,37 @@ def mqloss(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Multi-Quantile loss (MQL)
+    r"""Multi-Quantile loss (MQL)
 
-    MQL calculates the average multi-quantile Loss for
+    MQL calculates the average multi-quantile loss for
     a given set of quantiles, based on the absolute
     difference between predicted quantiles and observed values.
 
-    The limit behavior of MQL allows to measure the accuracy
+    The limit behavior of MQL allows measuring the accuracy
     of a full predictive distribution with
     the continuous ranked probability score (CRPS). This can be achieved
     through a numerical integration technique, that discretizes the quantiles
     and treats the CRPS integral with a left Riemann approximation, averaging over
     uniformly distanced quantiles.
 
+    ```math
+    \mathrm{MQL}(\mathbf{y}_{\tau},
+    [\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\hat{y}^{(q_{n})}_{\tau}]) =
+    \frac{1}{n} \sum_{q_{i}} \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})
+    ```
+
+    where QL is the `quantile_loss` of one quantile.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
         quantiles (numpy array): Quantiles to compare against.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://www.jstor.org/stable/2629907
@@ -685,13 +922,13 @@ def scaled_mqloss(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Scaled Multi-Quantile loss (SMQL)
+    r"""Scaled Multi-Quantile loss (SMQL)
 
-    SMQL calculates the average multi-quantile Loss for
+    SMQL calculates the average multi-quantile loss for
     a given set of quantiles, based on the absolute
     difference between predicted quantiles and observed values
     scaled by the mean absolute errors of the seasonal naive model.
-    The limit behavior of MQL allows to measure the accuracy
+    The limit behavior of MQL allows measuring the accuracy
     of a full predictive distribution with
     the continuous ranked probability score (CRPS). This can be achieved
     through a numerical integration technique, that discretizes the quantiles
@@ -700,6 +937,17 @@ def scaled_mqloss(
     This was the official measure used in the M5 Uncertainty competition
     with seasonality = 1.
 
+    ```math
+    \mathrm{SMQL}(\mathbf{y}_{\tau},
+    [\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\hat{y}^{(q_{n})}_{\tau}]) =
+    \frac{\frac{1}{n} \sum_{q_{i}} \mathrm{QL}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}^{(q_{i})}_{\tau})}{\frac{1}{t-m} \sum^{t}_{\tau=m+1} |y_{\tau} - y_{\tau-m}|}
+    ```
+
+    where QL is the `quantile_loss` of one quantile, $m$ is `seasonality` and the
+    denominator is computed on `train_df` up to the cutoff $t$ (all of `train_df`
+    when `df` has no cutoff column).
+    When both have a cutoff column, each cutoff uses its own `train_df` rows as given.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
@@ -707,12 +955,12 @@ def scaled_mqloss(
         seasonality (int): Main frequency of the time series;
             Hourly 24, Daily 7, Weekly 52, Monthly 12, Quarterly 4, Yearly 1.
         train_df (pandas or polars DataFrame): Training dataframe with id and actual values. Must be sorted by time.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://www.sciencedirect.com/science/article/pii/S0169207021001722
@@ -742,14 +990,14 @@ def coverage(
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         level (int): Confidence level used for intervals.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://www.jstor.org/stable/2629907
@@ -768,37 +1016,47 @@ def winkler_score(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """Winkler Score
+    r"""Winkler Score
 
     The Winkler score evaluates a prediction interval by rewarding narrow
-    intervals and penalizing observations that fall outside them. For a
-    100(1-alpha)% prediction interval [lo, hi] and an observation y, with
-    alpha = 1 - level/100, it is defined as:
+    intervals and penalizing observations that fall outside them:
 
-    - The interval width (hi - lo), if the observation lies within the interval
-      (between lo and hi, inclusive).
-    - (hi - lo) + (2/alpha)(lo - y), if the observation lies below the interval.
-    - (hi - lo) + (2/alpha)(y - hi), if the observation lies above the interval.
+    ```math
+    \mathrm{Winkler}_{\alpha}(\mathbf{y}_{\tau}, \boldsymbol{\ell}_{\alpha,\tau}, \mathbf{u}_{\alpha,\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} W_{\alpha,\tau}
+    ```
+
+    where
+
+    ```math
+    W_{\alpha,\tau} =
+    \begin{cases}
+    (u_{\alpha,\tau} - \ell_{\alpha,\tau}) + \frac{2}{\alpha} (\ell_{\alpha,\tau} - y_{\tau}) & \text{if } y_{\tau} < \ell_{\alpha,\tau} \\
+    (u_{\alpha,\tau} - \ell_{\alpha,\tau}) & \text{if } \ell_{\alpha,\tau} \le y_{\tau} \le u_{\alpha,\tau} \\
+    (u_{\alpha,\tau} - \ell_{\alpha,\tau}) + \frac{2}{\alpha} (y_{\tau} - u_{\alpha,\tau}) & \text{if } y_{\tau} > u_{\alpha,\tau}
+    \end{cases}
+    ```
+
+    where $[\ell_{\alpha,\tau}, u_{\alpha,\tau}]$ is the $100(1-\alpha)\%$ prediction interval and $\alpha = 1 - \text{level}/100$.
 
     Lower scores are better. Intervals that are both narrow and well calibrated
-    are rewarded, while observations outside the interval incur on a penalty.
+    are rewarded, while observations outside the interval incur a penalty.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         level (int): Confidence level used for intervals. Must satisfy 0 < level < 100.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://otexts.com/fpppy/05-toolbox.html#winkler-score
         [2] Winkler, R. L. (1972). A decision-theoretic approach to interval estimation.
     """
-    if level <= 0 or level >= 100:
+    if not 0 < level < 100:
         raise ValueError(f"`level` must satisfy 0 < level < 100, but got {level}.")
     alpha = (100 - level) / 100
 
@@ -825,17 +1083,17 @@ def calibration(
     skipna: bool = True,
 ) -> Spec:
     """
-    Fraction of y that is lower than the model's predictions.
+    Fraction of y that is lower than or equal to the model's predictions.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to str): Mapping from model name to the model predictions.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://www.jstor.org/stable/2629907
@@ -855,23 +1113,33 @@ def scaled_crps(
     skipna: bool = True,
     zero_division: Optional[float] = None,
 ) -> Spec:
-    """Scaled Continues Ranked Probability Score
+    r"""Scaled Continuous Ranked Probability Score
 
     Calculates a scaled variation of the CRPS, as proposed by Rangapuram (2021),
     to measure the accuracy of predicted quantiles `y_hat` compared to the observation `y`.
     This metric averages percentual weighted absolute deviations as
     defined by the quantile losses.
 
+    ```math
+    \mathrm{sCRPS}(\mathbf{y}_{\tau}, [\mathbf{\hat{y}}^{(q_{1})}_{\tau}, ... ,\mathbf{\hat{y}}^{(q_{n})}_{\tau}]) =
+    \frac{2 \sum^{t+H}_{\tau=t+1} \frac{1}{n} \sum_{q_{i}} \mathrm{QL}_{q_{i}}(y_{\tau}, \hat{y}^{(q_{i})}_{\tau})}{\sum^{t+H}_{\tau=t+1} | y_{\tau} |}
+    ```
+
+    where $\mathrm{QL}_{q}(y, \hat{y}) = (1-q)\,( \hat{y} - y )_{+} + q\,( y - \hat{y} )_{+}$
+    is the quantile loss of one period and $(x)_{+} = \max(x, 0)$. The average over the
+    quantiles approximates the CRPS integral. The score is computed per series (and
+    cutoff), with no average across series.
+
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, times, actuals and predictions.
         models (dict from str to list of str): Mapping from model name to the model predictions for each quantile.
         quantiles (numpy array): Quantiles to compare against.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: dataframe with one row per id and one column per model.
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
 
     References:
         [1] https://proceedings.mlr.press/v139/rangapuram21a.html
@@ -900,32 +1168,70 @@ def tweedie_deviance(
     *,
     skipna: bool = True,
 ) -> Spec:
-    """
+    r"""
     Compute the Tweedie deviance loss for one or multiple models, grouped by an identifier.
 
-    Each group's deviance is calculated using the mean_tweedie_deviance function, which
+    Each group's deviance is the mean of the unit deviance below, which
     measures the deviation between actual and predicted values under the Tweedie distribution.
 
+    For a set of forecasts $\{\mu_i\}_{i=1}^N$ and observations
+    $\{y_i\}_{i=1}^N$, the mean Tweedie deviance with power $p$ is
+
+    ```math
+    \mathrm{TD}_{p}(\boldsymbol{\mu}, \mathbf{y})
+    = \frac{1}{N} \sum_{i=1}^{N} d_{p}(y_i, \mu_i)
+    ```
+
+    where the unit-scaled deviance for each pair $(y,\mu)$ is
+
+    ```math
+    d_{p}(y,\mu)
+    =
+    2
+    \begin{cases}
+    \displaystyle
+    \frac{y^{2-p}}{(1-p)(2-p)}
+    \;-\;
+    \frac{y\,\mu^{1-p}}{1-p}
+    \;+\;
+    \frac{\mu^{2-p}}{2-p},
+    & p \notin\{1,2\},\\[1em]
+    \displaystyle
+    y\,\ln\!\frac{y}{\mu}\;-\;(y-\mu),
+    & p = 1\quad(\text{Poisson deviance}),\\[0.5em]
+    \displaystyle
+    \frac{y}{\mu}\;-\;\ln\!\frac{y}{\mu}\;-\;1,
+    & p = 2\quad(\text{Gamma deviance}).
+    \end{cases}
+    ```
+
+    - $y_i$ are the true values, $\mu_i$ the predicted means.
+    - $p$ controls the variance relationship
+      $\mathrm{Var}(Y)\propto\mu^{p}$.
+    - When $1<p<2$, this smoothly interpolates between Poisson ($p=1$) and
+      Gamma ($p=2$) deviance.
+    - $y \ln(y/\mu)$ is taken as 0 when $y = 0$.
+
     The `power` parameter defines the specific compound distribution and the valid domain:
-      - 0: Normal (squared error), any target and predictions
-      - 1: Poisson, target >= 0 and predictions > 0
-      - (1, 2): Compound Poisson-Gamma, target >= 0 and predictions > 0
-      - 2: Gamma, target > 0 and predictions > 0
-      - >2: Positive stable (3 is Inverse Gaussian), target > 0 and predictions > 0
+      - p = 0: Normal (squared error), any target and predictions
+      - p = 1: Poisson, target >= 0 and predictions > 0
+      - 1 < p < 2: Compound Poisson-Gamma, target >= 0 and predictions > 0
+      - p = 2: Gamma, target > 0 and predictions > 0
+      - p > 2: Positive stable (3 is Inverse Gaussian), target > 0 and predictions > 0
 
     Powers in (0, 1) and negative powers are rejected. The domain is only checked
     for eager dataframes; lazy frames are not validated.
 
     Args:
         df (pandas or polars DataFrame): Input dataframe with id, actuals and predictions.
-        models (list of str): Columns that identify the models predictions.
+        models (list of str): Columns that identify the models' predictions.
         power (float, optional): Tweedie power parameter. Determines the compound distribution. Defaults to 1.5.
-        id_col (str, optional): Column that identifies each serie. Defaults to 'unique_id'.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
         target_col (str, optional): Column that contains the target. Defaults to 'y'.
         cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
 
     Returns:
-        pandas or polars DataFrame: DataFrame with one row per id and one column per model, containing the mean Tweedie deviance.
+        (pandas or polars DataFrame): DataFrame with one row per id and one column per model, containing the mean Tweedie deviance.
 
     References:
         [1] https://en.wikipedia.org/wiki/Tweedie_distribution
@@ -970,7 +1276,6 @@ def tweedie_deviance(
 
 
 @loss.point()
-@_base_docstring
 def linex(
     df: IntoDataFrameT,
     models: List[str],
@@ -986,12 +1291,24 @@ def linex(
     The Linex loss penalizes over- and under-forecasting
     asymmetrically depending on the parameter a.
 
+    ```math
+    \mathrm{Linex}(\mathbf{y}_{\tau}, \mathbf{\hat{y}}_{\tau}) = \frac{1}{H} \sum^{t+H}_{\tau=t+1} (e^{a(y_{\tau} - \hat{y}_{\tau})} - a(y_{\tau} - \hat{y}_{\tau}) - 1)
+    ```
+
     - If a > 0, under-forecasting ($y > \hat{y}$) is penalized more.
     - If a < 0, over-forecasting ($\hat{y} > y$) is penalized more.
-    - a must not be 0.
+    - $a\neq0$ is required.
 
     Args:
+        df (pandas or polars DataFrame): Input dataframe with id, actual values and predictions.
+        models (list of str): Columns that identify the models' predictions.
+        id_col (str, optional): Column that identifies each series. Defaults to 'unique_id'.
+        target_col (str, optional): Column that contains the target. Defaults to 'y'.
+        cutoff_col (str, optional): Column that identifies the cutoff point for each forecast cross-validation fold. Defaults to 'cutoff'.
         a (float, optional): Asymmetry parameter. Must be non-zero. Defaults to 1.0.
+
+    Returns:
+        (pandas or polars DataFrame): dataframe with one row per id and one column per model.
     """
     if np.isclose(a, 0.0):
         raise ValueError("Parameter a in Linex loss must be non-zero.")
